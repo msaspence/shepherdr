@@ -420,8 +420,10 @@ class Changes {
     const hunk = (r) => div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text);
     const unified = (r, i) => r.kind === "@" || r.kind === "" ? hunk(r)
       : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old)).child(div().flex_1().min_w(0).truncate().child(r.text));
-    const half = (r, side, i) => !r ? div().flex_1().min_w(0).h_full().bg(t.raised)
-      : tint(h_flex().flex_1().min_w(0).h_full().gap(6).pl(2), r.kind, rows[i - 1]?.[side]?.kind, rows[i + 1]?.[side]?.kind)
+    // The left half is exactly half, so the divider (and the right half's bars) sit still whatever either side holds.
+    const sized = (el, side) => side === "left" ? el.w_1_2().flex_none() : el.flex_1();
+    const half = (r, side, i) => !r ? sized(div().min_w(0).h_full().bg(t.raised), side)
+      : tint(sized(h_flex().min_w(0).h_full().overflow_hidden().gap(6).pl(2), side), r.kind, rows[i - 1]?.[side]?.kind, rows[i + 1]?.[side]?.kind)
         .child(num(side === "left" ? r.old : r.number)).child(div().flex_1().min_w(0).truncate().child(r.text));
     const split = (r, i) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left", i)).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right", i));
