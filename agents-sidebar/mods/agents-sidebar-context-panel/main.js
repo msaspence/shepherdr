@@ -12,13 +12,21 @@ import { initSettings, settingsView } from "./settings.js";
 
 const WIDTH = 340; // the pane's width when it first opens for an agent
 // Each agent's panel width and list column width, kept when the panel closes: agent terminal -> { width, list }.
-// Entries for agents that are gone stay (a few bytes each).
+// Entries for agents that are gone stay (a few bytes each). An agent with none takes the sizes of the last agent
+// whose panel was shown (LAST, its terminal).
 const SIZES = "agents-sidebar.context-panel-sizes";
-const sizesOf = (term) => (term && (shared(SIZES) ?? {})[term]) || {};
+const LAST = "agents-sidebar.context-panel-last";
+// The agent pane's width before the split, learned when a panel opens: lets the toggle resize the new pane in the
+// panel's init, before it first paints, so it doesn't paint at half the tab first. Stale after a window resize; sized() fixes the rest.
+const HOST = "agents-sidebar.context-panel-host";
+const sizesOf = (term) => {
+  const all = shared(SIZES) ?? {};
+  return (term && all[term]) || all[shared(LAST)] || {};
+};
 function saveSizes(term, patch) {
   if (!term) return;
   const all = shared(SIZES) ?? {};
-  const next = { ...all[term], ...patch };
+  const next = { ...sizesOf(term), ...patch };
   if (JSON.stringify(next) !== JSON.stringify(all[term])) setShared(SIZES, { ...all, [term]: next });
 }
 const POLL = 5000;
@@ -43,7 +51,11 @@ export function togglePanel() {
   const open = panelIn(tab);
   if (open) return run("pane.close", { pane: open.pane });
   const agent = agentIn(tab);
-  run("pane.split", { direction: "right", ...(agent ? { pane: agent.pane } : {}), mod: MOD, props: { tab } });
+  const host = agent && shared(HOST);
+  // How far to move the new border right: half the agent pane down to the saved width.
+  const pre = host ? Math.round(host / 2 - (sizesOf(agent.terminal).width ?? WIDTH)) : 0;
+  // The panel's init runs the resize (the split hasn't happened yet here); `at` keeps a restored pane from redoing it.
+  run("pane.split", { direction: "right", ...(agent ? { pane: agent.pane } : {}), mod: MOD, props: { tab, pre, at: Date.now() } });
 }
 
 // The base branch (origin's default, else main or master), then the change from where HEAD left it,
@@ -66,11 +78,16 @@ export default class Panel extends View {
     this.active = "summary";
     this.width = 0;
     this.stat = null; // { cwd, add, del }
-    this.scroll = ScrollHandle.new(); // the tab body's, so a mod can scroll it to the end (ctx.scrollToEnd)
+    this.scroll = ScrollHandle.new(); // the tab body's (the list column when split), so a mod can scroll it (ctx.scroll)
+    this.detailScroll = ScrollHandle.new(); // the detail column's (ctx.detailScroll)
     this.sel = {}; // panel tab -> the selected detail's key, when split
     this.keys = {}; // panel tab -> the detail keys its last render offered
     this.views = {}; // Herdr's panels, nested (cx.new) the first time their tab is shown: id -> Entity | { error }
     if (checking()) return;
+    const { pre = 0, at = 0 } = props();
+    const me = panelIn(props().tab);
+    if (me && Math.abs(pre) > 4 && Date.now() - at < 2000) run("pane.resize", { pane: me.pane, direction: pre > 0 ? "right" : "left", px: Math.abs(pre) });
+    else this.pre = 0;
     cx.spawn(async (cx) => { await scanTabMods(); await loadTabMods(cx, enabledMods()); });
     this.refresh(cx);
     cx.timer.every(POLL, (cx) => this.refresh(cx));
@@ -98,18 +115,25 @@ export default class Panel extends View {
     });
   }
 
-  // A new split is half the tab: bring it to the agent's saved width (else WIDTH) once, the first time it's
-  // measured. After that, a width that holds still for a moment is saved for the agent.
+  // A new split is half the agent pane, less the toggle's resize (props.pre) once that lands: learn the agent
+  // pane's width (HOST), then correct what's left to the saved width (else WIDTH) once. After that, a width that
+  // holds still for a moment is saved for the agent.
   sized(size, cx) {
-    const first = !this.width;
     if (size.width !== this.width) { this.width = size.width; cx.notify(); }
     const term = this.agent()?.terminal;
-    if (!first) {
+    if (this.placed) {
       const at = (this.resizedAt = Date.now());
       cx.timer.after(600, () => { if (this.resizedAt === at) saveSizes(term, { width: Math.round(this.width) }); });
       return;
     }
-    const delta = Math.round(size.width - (sizesOf(term).width ?? WIDTH));
+    const want = sizesOf(term).width ?? WIDTH;
+    const pre = this.pre ?? props()?.pre ?? 0;
+    // The toggle's resize hasn't landed yet: it will.
+    if (Math.abs(pre) > 4 && Math.abs(size.width - (want + pre)) <= 4) return;
+    this.placed = true;
+    const host = Math.round(2 * (size.width + (Math.abs(pre) > 4 ? pre : 0)));
+    if (host !== shared(HOST)) setShared(HOST, host);
+    const delta = Math.round(size.width - want);
     const me = panelIn(props()?.tab);
     if (me && Math.abs(delta) > 4) run("pane.resize", { pane: me.pane, direction: delta > 0 ? "right" : "left", px: Math.abs(delta) });
   }
@@ -119,6 +143,9 @@ export default class Panel extends View {
     if (this.variant === "toggle") return this.toggle(t);
     if (this.variant === "settings") return settingsView(this, t);
     this.active = this.shown();
+    // The focused panel's agent, once it has sizes, is what a new agent's panel copies.
+    const term = this.agent()?.terminal;
+    if (term && focused()?.tab === props()?.tab && (shared(SIZES) ?? {})[term] && shared(LAST) !== term) setShared(LAST, term);
     // The sidebar's look: its chrome background, and a 1px border line on the edge facing the agent.
     return h_flex().id("panel").size_full().bg(t.chrome).text_size(13).text_color(t.foreground)
       .on_size_change((size, cx) => this.sized(size, cx))
@@ -152,7 +179,7 @@ export default class Panel extends View {
       .on_resize((sizes) => saveSizes(term, { list: Math.round(sizes[0]) }))
       .child(resizable_panel().size(sizesOf(term).list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
         .child(column("panel-list", content, this.scroll).size_full()))
-      .child(resizable_panel().child(column("panel-detail", this.guard(key, render)).size_full()));
+      .child(resizable_panel().child(column("panel-detail", this.guard(key, render), this.detailScroll).size_full()));
   }
 
   // ctx.detail: offers a row's detail; true when it's the one shown (the selected one if the last render
@@ -214,13 +241,14 @@ export default class Panel extends View {
   // for that mod (kept while the panel lives), width the pane's, show(id) switches the panel to a tab (call
   // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout. split: the pane is wide
   // enough for a detail column; then detail(key, render) offers a row's detail (true when it's shown) and
-  // select(key) picks it (call cx.notify after).
+  // select(key) picks it (call cx.notify after). scroll / detailScroll: the tab body's (list column's) and the detail
+  // column's ScrollHandles, made in init as handles must be; each column's children are [content, an empty end].
   ctx(t, id, cx) {
     const agent = this.agent();
     this.modState ??= {};
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
       state: (this.modState[id] ??= {}), show: (tab) => { this.active = tab; },
-      scrollToEnd: () => this.scroll?.scroll_to_item(1),
+      scrollToEnd: () => this.scroll?.scroll_to_item(1), scroll: this.scroll, detailScroll: this.detailScroll,
       line: (lid, icon, text, right) => this.line(t, lid, icon, text, right),
       split: this.width >= SPLIT, detail: (key, render) => this.offer(`${id}:${key}`, render),
       select: (key) => { this.sel[this.active] = `${id}:${key}`; } };
