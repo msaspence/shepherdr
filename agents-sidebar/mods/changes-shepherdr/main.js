@@ -407,12 +407,15 @@ class Changes {
       .child(div().p(12).text_size(12).text_color(t.dim).child(this.files.length ? "Select a file to see its changes" : ""));
 
     const num = (n) => div().w(gutter).flex_none().text_right().text_color(t.dim).child(n == null ? "" : String(n));
-    const tint = (el, kind) => el.when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"));
+    // A changed line: a faint wash, and a rounded bar in the full color at its left end (a context line keeps the room).
+    const tint = (el, kind) => el.when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
+      .child(div().w(3).h(height - 4).flex_none().rounded(2)
+        .when(kind === "+", (e) => e.bg(t.ansi2)).when(kind === "-", (e) => e.bg(t.ansi1)));
     const hunk = (r) => div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text);
     const unified = (r) => r.kind === "@" || r.kind === "" ? hunk(r)
-      : tint(h_flex().w_full().h(height).flex_none().gap(10), r.kind).child(num(r.number ?? r.old)).child(div().flex_1().min_w(0).truncate().child(r.text));
+      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind).child(num(r.number ?? r.old)).child(div().flex_1().min_w(0).truncate().child(r.text));
     const half = (r, side) => !r ? div().flex_1().min_w(0).h_full().bg(t.raised)
-      : tint(h_flex().flex_1().min_w(0).h_full().gap(8), r.kind === " " ? " " : r.kind)
+      : tint(h_flex().flex_1().min_w(0).h_full().gap(6).pl(2), r.kind === " " ? " " : r.kind)
         .child(num(side === "left" ? r.old : r.number)).child(div().flex_1().min_w(0).truncate().child(r.text));
     const split = (r) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left")).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right"));
