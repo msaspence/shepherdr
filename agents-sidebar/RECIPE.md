@@ -211,6 +211,7 @@ highlighted by `syntax.js`, a line tokenizer picked by file extension (C-like, `
 markup families; one shared keyword list): keywords `ansi5`, strings `ansi3`, numbers and types `ansi6`, calls
 and tags `ansi4`, comments `dim`. Block comments carry over lines separately for the old and new sides, and
 reset at each hunk. Herdr's `Editor` highlights too, but only as a whole editor, not inside list rows. Scopes:
+The default scope is "Against base" (Unstaged when there is no base). Scopes:
 Unstaged, Staged, "Against default (origin/main)" (origin's HEAD, else main/master), "Against base (<base>)"
 (the branch's reflog "Created from", else the recent local branch whose merge-base is fewest commits behind
 HEAD, else the default), Last agent turn, then a `border` line and the commits in `<base>..HEAD`. Each scope is two trees for `git diff A B`: the index is `git write-tree`,

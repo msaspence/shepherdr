@@ -55,7 +55,8 @@ async function defaultBranch(root) {
 // The branch this one was made from: its reflog's "Created from <branch>", else the recent local branch whose
 // merge-base is fewest commits behind HEAD (not one that contains HEAD: a branch made from this one).
 async function baseBranch(root, branch, def) {
-  if (!branch) return def;
+  // The default branch is its own base (else a branch made from it would look like one).
+  if (!branch || branch === def || def?.endsWith(`/${branch}`)) return def;
   const log = await tryGit(root, ["reflog", "show", "--format=%gs", `refs/heads/${branch}`]);
   const made = /^branch: Created from (.+)$/.exec(log?.split("\n").pop() ?? "")?.[1];
   if (made && made !== "HEAD" && !/^[0-9a-f]{7,40}$/.test(made)) return made;
@@ -180,7 +181,7 @@ class Changes {
   // so a reloaded module wouldn't hear them again).
   constructor(tab, sizes) {
     this.tab = tab; this.sz = sizes;
-    this.scope = "unstaged";
+    this.scope = "base"; // against the base branch; unstaged when there is none
     this.mode = "unified"; // or "split"
     this.files = []; this.options = []; this.query = ""; this.at = 0;
     this.setDiff(null, []);
@@ -341,7 +342,7 @@ class Changes {
   // scope menu to the column's full width (less the fold button).
   toolbar(t, narrow) {
     const opt = this.options.find((o) => o.id === this.scope);
-    const label = opt ? (opt.short ? `${opt.short} ${opt.label}` : opt.label) : "Unstaged";
+    const label = opt ? (opt.short ? `${opt.short} ${opt.label}` : opt.label) : "Against base";
     const item = (o) => h_flex().id(`scope-${o.id}`).h(28).px(8).gap(8).rounded(6).items_center().cursor_pointer()
       .when(o.id === this.scope, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.setScope(o.id, cx))
@@ -416,7 +417,7 @@ class Changes {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => { this.mode = sideBySide ? "unified" : "split"; cx.notify(); })
       .child(svg(ICON(sideBySide ? "rows" : "columns")).size(14));
-    const bar = h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b_1().border_color(t.border)
+    const bar = h_flex().h(40).flex_none().px(10).gap(8).items_center().border_b_1().border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(12).child(file?.path ?? ""))
       .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
       .when(Boolean(file?.del), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
