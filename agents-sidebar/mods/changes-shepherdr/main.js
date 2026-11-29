@@ -357,7 +357,7 @@ class Changes {
       .child(h_flex().id("changes-search").absolute().top(6).h(28).right(right)
         .w(open ? Math.max(28, colW - pad - right) : 28).transition("width", { duration: 160, easing: "ease-out" })
         .overflow_hidden().px(7).gap(6).items_center().rounded(7).border_1()
-        .border_color(open ? t.accent : "transparent").when(open, (el) => el.bg(t.chrome).cursor_text())
+        .border_color(open ? t.accent : "#00000000").when(open, (el) => el.bg(t.chrome).cursor_text())
         .when(!open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Filter files (⌘K)"))
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.find(cx); })
         .on_key_down((e, cx) => { if (e.key === "escape") { this.input?.blur(); cx.stop_propagation(); } })
