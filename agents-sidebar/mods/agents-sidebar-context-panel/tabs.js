@@ -2,7 +2,7 @@
 //
 // A mod offers a tab (and/or Summary lines) by declaring `"context-panel": { "title": "My tab" }` in its mod.json
 // and registering on a global from its main.js. Mods share one JS runtime, though they can't import each other:
-//   (globalThis.contextPanel ??= {})["<mod>"] = { render?(ctx), summary?(ctx), header?, title?(ctx), badge?(ctx), fill? };
+//   (globalThis.contextPanel ??= {})["<mod>"] = { render?(ctx), summary?(ctx), header?, title?(ctx), badge?(ctx), fill?, command?(name, ctx) };
 // title names the tab for this agent (else mod.json's title); badge, a count say, shows as a pill after it (null: none).
 // render gives the tab's content, summary a line (or lines) for the Summary tab, header an optional label over
 // those lines (a string, or a function of ctx returning one or null). All get ctx = { t, cx, agent, tab, cwd, branch,
@@ -12,7 +12,8 @@
 // true when the pane is wide enough for a detail column: a row then calls detail(key, render) to offer its content
 // (it returns true when that row is the one shown, to mark it) and select(key) on click. The panel lays out the
 // list and detail columns; a tab or Summary with no detail offered stays one column. fill: true gives render the whole
-// tab body, unpadded and unscrolled, to lay out itself (no detail column).
+// tab body, unpadded and unscrolled, to lay out itself (no detail column). command gets the panel's key commands
+// (keys.json "agents-sidebar-context-panel.<name>"); returning true takes it and shows the mod's tab.
 import { appHome, closeOverlay, openOverlay, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { readdir, readFile } from "fs/promises";
 

@@ -168,8 +168,9 @@ class Changes {
     this.setDiff(null, []);
   }
 
-  // The search box's input, made on its first click (an event handler).
-  makeInput(cx) {
+  // Puts the keyboard in the search box; its input is made the first time (in an event handler or a key command).
+  find(cx) {
+    if (this.input) { this.input.focus(); this.typing = true; cx.notify(); return; }
     const input = (this.input = InputState.new({ placeholder: "Filter files" }));
     input.on("change", (_e, cx) => { this.query = input.value(); cx.notify(); });
     input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
@@ -299,7 +300,8 @@ class Changes {
       });
     if (wide) {
       return root.child(h_resizable(`changes-split-${this.tab}`).flex_1().min_h(0)
-        .child(resizable_panel().size(LIST_W).size_range(160, Math.max(160, this.w - 240))
+        .on_resize((sizes, cx) => { if (sizes[0] !== this.sz.listW) { this.sz.listW = sizes[0]; cx?.notify(); } })
+        .child(resizable_panel().size(this.sz.listW ?? LIST_W).size_range(160, Math.max(160, this.w - 240))
           .child(v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, null))))
         .child(resizable_panel().child(v_flex().size_full().min_h(0).border_l_1().border_color(t.border).child(this.diff(t)))));
     }
@@ -328,15 +330,15 @@ class Changes {
       .when(Boolean(o.short), (el) => el.child(div().flex_none().text_color(t.dim).font_family(settings().font_family ?? "JetBrains Mono").text_size(11).child(o.short)))
       .child(div().flex_1().min_w(0).truncate().child(o.label));
     const commits = this.options.filter((o) => o.short);
-    const size = (key) => (s, cx) => { if (s.width !== this.sz[key]) { this.sz[key] = s.width; cx.notify(); } };
-    const zoom = Number(settings().zoom) || 1;
-    // Where the search box starts: after the scope menu, or (focused) at the bar's start. It ends before the fold button.
-    const pad = 8, gap = 6, menuW = this.sz.menuW ? this.sz.menuW / zoom : 110;
-    const left = this.typing ? pad : pad + menuW + gap;
+    // The search: an icon button at the bar's end (before the fold button) that, focused, widens leftwards over
+    // the scope menu to the column's start. The column's width is the list column's (wide) or the tab's.
+    const pad = 8, gap = 6, right = narrow ? pad + 26 + gap : pad;
+    const colW = narrow ? this.w - 1 : (this.sz.listW ?? LIST_W);
+    const open = Boolean(this.typing);
     return h_flex().id("changes-bar").h(40).flex_none().px(pad).gap(gap).items_center().relative().border_b_1().border_color(t.border)
-      .child(div().id("changes-scope-box").flex_none().on_size_change(size("menuW")).child(Popover.new("changes-scope").anchor("top_left").open(Boolean(this.scopeOpen))
+      .child(Popover.new("changes-scope").anchor("top_left").open(Boolean(this.scopeOpen))
         .on_open_change((open, cx) => { this.scopeOpen = open; cx.notify(); })
-        .trigger(h_flex().id("changes-scope-trigger").flex_none().h(28).max_w(170).px(8).gap(4).rounded(7).items_center().cursor_pointer()
+        .trigger(h_flex().id("changes-scope-trigger").flex_none().h(28).max_w(Math.max(80, colW - right - 28 - gap - pad)).px(8).gap(4).rounded(7).items_center().cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip("What to compare")
           .child(div().min_w(0).truncate().text_size(12).child(label))
           .child(svg(CHROME("chevron-down")).size(12).flex_none().text_color(t.muted)))
@@ -345,21 +347,22 @@ class Changes {
           .children(this.options.filter((o) => !o.short).map(item))
           .when(commits.length > 0, (el) => el.child(div().h(1).my(4).flex_none().bg(t.border))
             .child(div().px(8).pt(4).pb(2).text_size(11).text_color(t.dim).child("Commits")))
-          .children(commits.map(item))))))
+          .children(commits.map(item)))))
       .child(div().flex_1())
       .when(narrow, (el) => el.child(div().id("changes-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip(this.collapsed ? "Show files" : "Hide files")
         .on_click((_e, cx) => { this.collapsed = !this.collapsed; cx.notify(); })
         .child(svg(ICON(this.collapsed ? "panel-top-open" : "panel-top-close")).size(15))))
-      .child(h_flex().id("changes-search").absolute().top(5).h(28).left(left).right(narrow ? pad + 26 + gap : pad)
-        .transition("left", { duration: 160, easing: "ease-out" })
-        .px(8).gap(6).items_center().rounded(7).border_1().bg(t.chrome)
-        .border_color(this.typing ? t.accent : t.border).cursor_text()
-        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); if (!this.input) this.makeInput(cx); })
-        .child(svg(CHROME("search")).size(13).flex_none().text_color(t.muted))
-        .child(this.input ? Input.new(this.input).flex_1().min_w(0).h_full().text_size(12)
-          : div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child("Filter files")));
+      .child(h_flex().id("changes-search").absolute().top(6).h(28).right(right)
+        .w(open ? Math.max(28, colW - pad - right) : 28).transition("width", { duration: 160, easing: "ease-out" })
+        .overflow_hidden().px(7).gap(6).items_center().rounded(7).border_1()
+        .border_color(open ? t.accent : "transparent").when(open, (el) => el.bg(t.chrome).cursor_text())
+        .when(!open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Filter files (⌘K)"))
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.find(cx); })
+        .on_key_down((e, cx) => { if (e.key === "escape") { this.input?.blur(); cx.stop_propagation(); } })
+        .child(svg(CHROME("search")).size(13).flex_none().text_color(this.query.trim() && !open ? t.accent : open ? t.muted : t.foreground))
+        .when(Boolean(this.input), (el) => el.child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(12))));
   }
 
   // The changed files that match the search; height: fixed (narrow), else it fills its column.
@@ -432,6 +435,13 @@ class Changes {
   // Lays itself out: the panel gives it the whole tab body, unscrolled.
   fill: true,
   badge: (ctx) => { trackTurn(ctx); return null; },
+  // The panel's key commands: "find" (⌘K) shows this tab with the keyboard in its search box.
+  command: (name, ctx) => {
+    if (name !== "find") return false;
+    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}));
+    ctx.state.view.find(ctx.cx);
+    return true;
+  },
   render: (ctx) => {
     // A reloaded module starts over with its new code.
     if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}));

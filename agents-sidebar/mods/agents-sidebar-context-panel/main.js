@@ -6,7 +6,7 @@
 // settings dialog (no props: the palette's mod.open).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Popover, ScrollHandle } from "gpui-base";
-import { checking, exec, focused, home, openOverlay, panes, props, run, setShared, shared, theme } from "herdr";
+import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, setShared, shared, theme } from "herdr";
 import { HERDR_TABS, MOD, config, enabledMods, herdrView, loadTabMods, registry, scanTabMods } from "./tabs.js";
 import { initSettings, settingsView } from "./settings.js";
 
@@ -90,6 +90,21 @@ export default class Panel extends View {
     cx.spawn(async (cx) => { await scanTabMods(); await loadTabMods(cx, enabledMods()); });
     this.refresh(cx);
     cx.timer.every(POLL, (cx) => this.refresh(cx));
+    cx.spawn(async (cx) => { for (;;) this.command(await nextCommand(), cx); });
+  }
+
+  // A key command for the panel (keys.json: "agents-sidebar-context-panel.<name>"): offered to each tab mod's
+  // command(name, ctx) in tab order; the first to take it (returns true) becomes the shown tab. Only the panel in
+  // the focused tab answers.
+  command(name, cx) {
+    if (focused()?.tab !== props()?.tab) return;
+    for (const x of tabs()) {
+      const fn = registry()[x.id]?.command;
+      try {
+        if (typeof fn === "function" && fn(name, this.ctx(theme(), x.id, cx))) { this.active = x.id; break; }
+      } catch {}
+    }
+    cx.notify();
   }
 
   agent() {

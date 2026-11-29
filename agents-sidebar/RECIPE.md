@@ -158,6 +158,9 @@ but they share one JS runtime. A tab mod offers itself in its `mod.json` with
 
 `header` (optional) is a label over the mod's Summary lines (13px, semibold, `dim`): a string, or `(ctx) => string | null`.
 `title` (optional) names the tab for this agent, `(ctx) => string`, else mod.json's title.
+`command` (optional), `(name, ctx) => boolean`, gets the panel's key commands (keys.json
+`"agents-sidebar-context-panel.<name>"`, read with `nextCommand()` by the panel in the focused tab), offered to
+each tab mod in order; returning true takes it and shows that mod's tab.
 `fill: true` (optional) gives `render` the whole tab body, unpadded and unscrolled, to lay out itself (no
 detail column). A tab can't nest its own View (`cx.new`): its module copy lives in the 1px loader window, and
 the entity and any timers it starts from a render are released when that closes. Draw elements from `render`,
@@ -193,9 +196,11 @@ Needs `gh` signed in. Avatars are round, check app logos
 rounded 4px (`image(...).size(n).rounded(...)` directly; a rounded parent doesn't clip an image).
 
 **changes-shepherdr** (`mods/changes-shepherdr`, tab "Changes", `fill`): the agent's changed files and the
-selected one's diff. A toolbar over the files: the scope dropdown (left; its menu 4px below the trigger), then a search box (its input
-made on first click) that filters the files, Enter opens the first. Focused, the search box slides left
-(`transition("left")`) over the scope trigger to the column's start; its right edge stays put. From
+selected one's diff. A toolbar over the files: the scope dropdown (left; its menu 4px below the trigger), and at the right end (before
+the fold button) a 28px search icon button. Clicked, or ⌘K (`agents-sidebar-context-panel.find`, which also
+shows the tab), it widens leftwards (`transition("width")`) over the scope trigger to the column's start as an
+input (made the first time) that filters the files; Enter opens the first, Escape leaves it. With a filter set
+and the box closed, the icon is `accent`. From
 560px the files are a resizable column (260px) beside the diff; narrower, they sit above it, as tall as their
 rows up to half the tab (then they scroll), with a fold button (`panel-top-close.svg` / `panel-top-open.svg`) that leaves only the toolbar, which then
 shows the list over the diff while it has the keyboard (held open while the pointer is over it). The diff bar
