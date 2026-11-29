@@ -10,6 +10,7 @@
 // Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list } from "gpui-base";
+import { langOf, tokenize } from "./syntax.js";
 import { checking, exec, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
 const MOD = "changes-shepherdr";
@@ -131,6 +132,22 @@ export function splitRows(rows) {
   return out;
 }
 
+// Each code row's tokens. Old and new lines are two streams, so each keeps its own open block comment; a hunk
+// starts both closed (a comment opened above the hunk isn't seen).
+export function highlight(rows, lang) {
+  if (!lang) return rows;
+  let old = false, next = false;
+  for (const r of rows) {
+    if (r.kind === "@") { old = next = false; continue; }
+    if (!r.kind) continue;
+    const out = tokenize(r.text, lang, r.kind === "-" ? old : next);
+    r.tokens = out.tokens;
+    if (r.kind !== "+") old = out.open;
+    if (r.kind !== "-") next = out.open;
+  }
+  return rows;
+}
+
 // ---- the last agent turn ----
 
 function trackTurn(ctx) {
@@ -151,6 +168,7 @@ function trackTurn(ctx) {
 
 // ---- the view ----
 
+const SYNTAX = (t) => ({ keyword: t.ansi5, string: t.ansi3, number: t.ansi6, comment: t.dim, type: t.ansi6, function: t.ansi4, tag: t.ansi4 });
 const STATUS_COLOR = (t, s) => (s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked);
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 
@@ -257,12 +275,12 @@ class Changes {
     const file = this.files.find((f) => f.path === path);
     const lines = out.startsWith("!") ? ["Cannot show this diff: " + out.slice(1)]
       : first < 0 ? [file?.binary ? "Binary file changed" : "No text changes"] : all.slice(first);
-    this.setDiff(key, lines.slice(0, MAX_LINES).map((l) => (l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l)));
+    this.setDiff(key, lines.slice(0, MAX_LINES).map((l) => (l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l)), path);
   }
 
-  setDiff(key, lines) {
+  setDiff(key, lines, path) {
     this.diffKey = key;
-    this.rows = diffRows(lines);
+    this.rows = highlight(diffRows(lines), path && langOf(path));
     this.pairs = null;
     this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
     this.gutterChars = Math.max(3, String(Math.max(0, ...this.rows.map((r) => r.number ?? r.old ?? 0))).length);
@@ -417,14 +435,18 @@ class Changes {
           .when(Boolean(color), (e) => e.child(div().w_full().flex_1().bg(color)
             .when(first, (e) => e.rounded_t(2)).when(last, (e) => e.rounded_b(2)))));
     };
+    // A line's text, in its syntax colors when it has them.
+    const code = (r) => !r.tokens ? div().flex_1().min_w(0).truncate().child(r.text)
+      : h_flex().flex_1().min_w(0).overflow_hidden().children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
+        .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s)));
     const hunk = (r) => div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text);
     const unified = (r, i) => r.kind === "@" || r.kind === "" ? hunk(r)
-      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old)).child(div().flex_1().min_w(0).truncate().child(r.text));
+      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old)).child(code(r));
     // The left half is exactly half, so the divider (and the right half's bars) sit still whatever either side holds.
     const sized = (el, side) => side === "left" ? el.w_1_2().flex_none() : el.flex_1();
     const half = (r, side, i) => !r ? sized(div().min_w(0).h_full().bg(t.raised), side)
       : tint(sized(h_flex().min_w(0).h_full().overflow_hidden().gap(6).pl(2), side), r.kind, rows[i - 1]?.[side]?.kind, rows[i + 1]?.[side]?.kind)
-        .child(num(side === "left" ? r.old : r.number)).child(div().flex_1().min_w(0).truncate().child(r.text));
+        .child(num(side === "left" ? r.old : r.number)).child(code(r));
     const split = (r, i) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left", i)).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right", i));
 
@@ -473,6 +495,13 @@ export function check() {
   const rows = diffRows(["@@ -10,3 +10,4 @@ fn", " a", "-b", "+B", "+C", " d"]);
   if (rows[1].old !== 10 || rows[1].number !== 10 || rows[2].old !== 11 || rows[4].number !== 12 || rows[5].old !== 12 || rows[5].number !== 13)
     throw new Error(`diffRows: ${JSON.stringify(rows)}`);
+  const js = langOf("a/b.ts");
+  const tk = tokenize(`const x = foo("a // b", 42); // done`, js).tokens;
+  const kinds = tk.filter(([, k]) => k).map(([s, k]) => `${k}:${s}`).join("|");
+  if (kinds !== "keyword:const|function:foo|string:\"a // b\"|number:42|comment:// done") throw new Error(`tokenize: ${kinds}`);
+  const blk = tokenize("a /* b", js);
+  if (!blk.open || tokenize("c */ d", js, true).tokens[0][0] !== "c */") throw new Error("tokenize: block comments");
+  if (langOf("README") !== null || !langOf("x/Component.tsx").tags) throw new Error("langOf");
   const pairs = splitRows(rows);
   if (pairs.length !== 5 || pairs[2].left?.text !== "b" || pairs[2].right?.text !== "B" || pairs[3].left || pairs[3].right?.text !== "C")
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
