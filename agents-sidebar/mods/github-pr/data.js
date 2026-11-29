@@ -26,7 +26,8 @@ const QUERY = `query($owner:String!,$repo:String!,$number:Int!){
    reviewThreads(first:100){ nodes{ isResolved path line startLine originalLine originalStartLine
     comments(first:50){ nodes{ id url body createdAt author{ login avatarUrl } } } } }
    commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{ __typename
-    ... on CheckRun{ name status conclusion detailsUrl isRequired(pullRequestNumber:$number)
+    ... on CheckRun{ name status conclusion detailsUrl databaseId isRequired(pullRequestNumber:$number)
+      steps(first:100){ nodes{ number name status conclusion } }
       checkSuite{ app{ name logoUrl } workflowRun{ workflow{ name } } } }
     ... on StatusContext{ context state targetUrl avatarUrl isRequired(pullRequestNumber:$number) } } } } } } }
   }
@@ -219,16 +220,20 @@ export function normalize(owner, repo, r) {
   const reviews = [...byAuthor.values()].map((rv) => ({ ...rv, threads: threads.filter((th) => th.comments.some((c) => c.login === rv.login)) }));
 
   const nodes = p.commits.nodes[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+  const runState = (n) => (n.status !== "COMPLETED" ? "running" : n.conclusion === "SKIPPED" ? "skipped" : PASS.has(n.conclusion) ? "passed" : "failed");
+  // A check run's steps (GitHub Actions jobs have them; other apps' runs don't), and its job id for the log.
   const checks = nodes.map((n) => n.__typename === "CheckRun"
     ? { key: n.name, name: n.checkSuite?.workflowRun?.workflow?.name ? `${n.checkSuite.workflowRun.workflow.name} / ${n.name}` : n.name,
-        state: n.status !== "COMPLETED" ? "running" : PASS.has(n.conclusion) ? "passed" : "failed",
-        required: Boolean(n.isRequired), url: n.detailsUrl, avatar: n.checkSuite?.app?.logoUrl ?? null }
+        state: runState(n) === "skipped" ? "passed" : runState(n),
+        required: Boolean(n.isRequired), url: n.detailsUrl, avatar: n.checkSuite?.app?.logoUrl ?? null,
+        job: n.checkSuite?.workflowRun ? n.databaseId : null,
+        steps: (n.steps?.nodes ?? []).map((st) => ({ number: st.number, name: st.name, state: runState(st) })) }
     : { key: n.context, name: n.context,
         state: n.state === "SUCCESS" ? "passed" : n.state === "PENDING" || n.state === "EXPECTED" ? "running" : "failed",
-        required: Boolean(n.isRequired), url: n.targetUrl, avatar: n.avatarUrl ?? null });
+        required: Boolean(n.isRequired), url: n.targetUrl, avatar: n.avatarUrl ?? null, job: null, steps: [] });
   const present = new Set(checks.map((c) => c.key));
   for (const key of p.baseRef?.branchProtectionRule?.requiredStatusCheckContexts ?? []) {
-    if (!present.has(key)) checks.push({ key, name: key, state: "missing", required: true, url: null, avatar: null });
+    if (!present.has(key)) checks.push({ key, name: key, state: "missing", required: true, url: null, avatar: null, job: null, steps: [] });
   }
 
   return {
@@ -254,6 +259,42 @@ async function conflicts(cwd, base, head) {
   } catch {
     return null;
   }
+}
+
+// A finished Actions job's output, split into its steps: { [step number]: lines } once fetched, { error } if that
+// failed, undefined while fetching. Fetched once per job (a re-run is a new job), on the asking panel's cx.
+// GitHub serves a job's log only once it finishes, and as one stream: it's split where the runner starts each
+// step, "##[group]Run …" or "Post job cleanup.", and where it completes the job. Skipped steps print nothing.
+const logs = new Map(); // job id -> as above
+export function jobLog(pr, check, cx) {
+  if (!logs.has(check.job) && !checking()) {
+    logs.set(check.job, undefined);
+    cx.spawn(async (cx) => {
+      try {
+        logs.set(check.job, splitLog(await gh(["api", `repos/${pr.owner}/${pr.repo}/actions/jobs/${check.job}/logs`]), check.steps));
+      } catch (e) {
+        logs.set(check.job, { error: String(e?.message ?? e) });
+      }
+      setShared(REV, Date.now()); // every panel showing this job, not just the one that asked
+    });
+  }
+  return logs.get(check.job);
+}
+
+export function splitLog(text, steps) {
+  const parts = [[]];
+  let completing = false;
+  for (const raw of text.replace(/^\uFEFF/, "").trimEnd().split(/\r?\n/)) {
+    const l = raw.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[\d;]*m/g, "");
+    const done = !completing && /^(Evaluate and set job outputs|Cleaning up orphan processes)/.test(l);
+    if (/^##\[group\]Run |^Post job cleanup\./.test(l) || done) parts.push([]);
+    completing ||= done;
+    if (l !== "##[endgroup]") parts.at(-1).push(l.replace(/^##\[group\]/, ""));
+  }
+  // Matched in order, so a job with an unusual shape (a step that logs a marker line) can shift the outputs.
+  const out = {};
+  steps.filter((st) => st.state !== "skipped").forEach((st, i) => { out[st.number] = parts[i] ?? []; });
+  return out;
 }
 
 // Counts the rows show, and the PR's overall state.

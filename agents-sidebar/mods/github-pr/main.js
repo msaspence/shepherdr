@@ -7,7 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, TextView } from "gpui-base";
 import { checking, closeOverlay, hc, openOverlay, panes, props, setShared, shared, spaces, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, closePr, avatarPath, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, setAutoMerge, setLink, snippet, summarize } from "./data.js";
+import { METHOD_KEY, agentPrs, attachingFor, closePr, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, setAutoMerge, setLink, snippet, summarize } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -104,7 +104,7 @@ const reviewIcon = (t, state) => {
 const checkIcon = (t, state) => {
   const c = C(t);
   return state === "passed" ? icon("circle-check", c.green) : state === "running" ? running(t)
-    : state === "failed" ? icon("circle-x", c.red) : icon("hexagon-alert", c.grey);
+    : state === "failed" ? icon("circle-x", c.red) : state === "skipped" ? icon("dot", c.grey) : icon("hexagon-alert", c.grey);
 };
 
 // A GitHub button: opens url in the browser, without the click reaching the row under it.
@@ -119,7 +119,7 @@ const entry = (t, id, onClick) => h_flex().id(id).min_h(28).px(6).gap(8).items_c
 const note = (t, text) => div().px(6).py(4).text_size(12).text_color(t.dim).child(text);
 
 // A thread or review is shown two ways. In the PR tab ("inline") it expands in place; in a dropdown ("menu") it
-// opens in a popup (openPopup). v = { t, inline, state, agent? }.
+// opens in a popup (openPopup). v = { t, inline, state, agent?, cx } (cx: the render's, for fetches).
 function expander(v, key, headFn, bodyFn) {
   const { t, state } = v;
   const open = Boolean(state.exp?.[key]);
@@ -408,15 +408,40 @@ function reviewsMenu(v, pr) {
   }));
 }
 
+// Checks, failing first. One with steps (a GitHub Actions job) expands to them, and each step to its output.
 function checksMenu(v, pr) {
   const { t } = v;
   if (!pr.checks.length) return note(t, "No checks");
   const order = { failed: 0, missing: 1, running: 2, passed: 3 };
-  return v_flex().gap(1).children([...pr.checks].sort((a, b) => order[a.state] - order[b.state]).map((ch, i) =>
-    entry(t, `pr${pr.number}-ck-${i}`, ch.url ? (_e, cx) => cx.open_url(ch.url) : null)
-      .child(checkIcon(t, ch.state)).child(avatar(t, ch.avatar, ch.name, 16, 4))
+  return v_flex().gap(1).children([...pr.checks].sort((a, b) => order[a.state] - order[b.state]).map((ch, i) => {
+    const id = `pr${pr.number}-ck-${i}`;
+    const head = (el) => el.child(checkIcon(t, ch.state)).child(avatar(t, ch.avatar, ch.name, 16, 4))
       .child(h_flex().flex_1().min_w(0).gap(6).child(div().min_w(0).truncate().text_size(12.5).child(ch.name))
-        .when(ch.required, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Required"))))));
+        .when(ch.required, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Required"))));
+    if (!ch.steps.length) return head(entry(t, id, ch.url ? (_e, cx) => cx.open_url(ch.url) : null));
+    return expander(v, id, (el) => head(el).when(Boolean(ch.url), (el) => el.child(ghButton(t, `${id}-gh`, ch.url))),
+      () => v_flex().gap(1).children(ch.steps.map((st) => {
+        const stepHead = (el) => el.child(checkIcon(t, st.state)).child(div().flex_1().min_w(0).truncate().text_size(12.5)
+          .text_color(st.state === "skipped" ? t.dim : t.foreground).child(st.name));
+        return st.state === "skipped" ? stepHead(entry(t, `${id}-st-${st.number}`, null))
+          : expander(v, `${id}-st-${st.number}`, stepHead, () => stepOutput(v, pr, ch, st, `${id}-st-${st.number}`));
+      })));
+  }));
+}
+
+// A step's output: its last lines (fewer in a dropdown, which can't scroll), as a code block.
+function stepOutput(v, pr, ch, st, id) {
+  const { t } = v;
+  if (!ch.job || ch.state === "running") return note(t, ch.job ? "Output shows once the check finishes" : "No output from this check");
+  const log = jobLog(pr, ch, v.cx);
+  if (!log) return h_flex().gap(6).px(6).py(4).items_center().child(spinner(t)).child(div().text_size(12).text_color(t.dim).child("Loading output…"));
+  if (log.error) return note(t, `Couldn't load the output: ${log.error}`);
+  const lines = log[st.number] ?? [];
+  if (!lines.length) return note(t, "No output");
+  const max = v.inline ? 300 : 40;
+  return v_flex().pt(4).gap(2)
+    .when(lines.length > max, (el) => el.child(note(t, `Last ${max} of ${lines.length} lines`)))
+    .child(TextView.markdown(`${id}-log`, `\`\`\`\`\n${lines.slice(-max).join("\n")}\n\`\`\`\``).selectable(true).text_size(11.5));
 }
 
 function conflictsMenu(v, pr) {
@@ -445,10 +470,10 @@ function rowHead(t, id, it, { active, open, flush } = {}) {
 }
 
 // The dropdown under a Summary row. The child mustn't shrink, or nothing overflows to scroll.
-function menu(t, it, state, agent) {
+function menu(t, it, state, agent, cx) {
   return v_flex().id(`menu-${it.key}`).w(300).max_h(420).p(4).rounded(8).bg(t.popover)
     .border_1().border_color(t.border).shadow_lg().text_size(13).text_color(t.foreground).overflow_y_scrollbar()
-    .child(v_flex().flex_none().child(it.body({ t, inline: false, state, agent })));
+    .child(v_flex().flex_none().child(it.body({ t, inline: false, state, agent, cx })));
 }
 
 function summaryRows(t, pr, ctx, many) {
@@ -458,14 +483,14 @@ function summaryRows(t, pr, ctx, many) {
     const id = `ghpr-${pr.number}-${it.key}`;
     if (!it.body || it.click) return rowHead(t, id, it).when(Boolean(it.click), (el) => el.on_click(it.click));
     if (ctx.split) return detailRow(t, id, pr, it, ctx, many);
-    return menuRow(t, id, it, state, ctx.agent?.terminal ?? null);
+    return menuRow(t, id, it, state, ctx.agent?.terminal ?? null, ctx.cx);
   }));
 }
 
 // Split: a row whose body shows in the panel's detail column (in place, as in the tab), under a heading.
 const rowLabel = (it) => (it.key === "status" ? "Status" : typeof it.label === "string" ? it.label : "Pull request");
 function detailRow(t, id, pr, it, ctx, many) {
-  const v = { t, inline: true, state: ctx.state, agent: ctx.agent?.terminal ?? null };
+  const v = { t, inline: true, state: ctx.state, agent: ctx.agent?.terminal ?? null, cx: ctx.cx };
   const k = `pr${pr.number}-${it.key}`;
   const active = ctx.detail(k, () => v_flex().gap(4)
     .child(div().h(30).flex().items_center().px(6).text_size(12).font_semibold().text_color(t.dim)
@@ -477,7 +502,7 @@ function detailRow(t, id, pr, it, ctx, many) {
 
 // A row whose body opens as a dropdown under it.
 // The indent goes outside the popover, so the dropdown's left edge lines up with the row, not the PR number.
-const menuRow = (t, id, it, state, agent = null) => div().when(indented(it), (el) => el.pl(8))
+const menuRow = (t, id, it, state, agent, cx) => div().when(indented(it), (el) => el.pl(8))
   .child(Popover.new(`${id}-menu`).anchor("top_left").open(state.open === id)
     .on_open_change((open, cx) => {
       if (!open && state.methodsFor) return; // a method menu is open inside: it closes first
@@ -485,13 +510,13 @@ const menuRow = (t, id, it, state, agent = null) => div().when(indented(it), (el
       cx.notify();
     })
     .trigger(rowHead(t, id, it, { flush: true }))
-    .content(div().pt(4).child(menu(t, it, state, agent)))); // 4px clear of the trigger's background
+    .content(div().pt(4).child(menu(t, it, state, agent, cx)))); // 4px clear of the trigger's background
 
 // The PR tab: narrow, each PR's rows expand in place (Status opens a dropdown, as in the Summary); wide, a list
 // beside the panel's detail column (detailRow).
 function tabView(t, prs, ctx, loading) {
   const { state } = ctx;
-  const v = { t, inline: true, state };
+  const v = { t, inline: true, state, cx: ctx.cx };
   const key = (pr, it) => `pr${pr.number}-${it.key}`;
   // The title row is the tab's heading here: nothing to open but its GitHub button. Unlink goes under the PR's rows.
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"
@@ -501,7 +526,7 @@ function tabView(t, prs, ctx, loading) {
     const k = key(pr, it), open = Boolean(state.exp?.[k]);
     if (!it.body) return rowHead(t, `tab-${k}`, it);
     if (ctx.split) return detailRow(t, `tab-${k}`, pr, it, ctx, prs.length > 1);
-    if (it.key === "status") return menuRow(t, `tab-${k}`, it, state); // a dropdown, as in the Summary
+    if (it.key === "status") return menuRow(t, `tab-${k}`, it, state, null, ctx.cx); // a dropdown, as in the Summary
     return v_flex()
       .child(rowHead(t, `tab-${k}`, { ...it, chevron: true }, { open })
         .on_click((_e, cx) => { (state.exp ??= {})[k] = !open; cx.notify(); }))
