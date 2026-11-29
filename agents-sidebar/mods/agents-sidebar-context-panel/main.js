@@ -5,13 +5,26 @@
 // Copies: the pane (props.tab, the tab it was opened in), the title bar button (props.variant "toggle"), and the
 // settings dialog (no props: the palette's mod.open).
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, Popover, ScrollHandle } from "gpui-base";
-import { checking, exec, focused, home, openOverlay, panes, props, run, shared, theme } from "herdr";
+import { h_flex, v_flex, h_resizable, resizable_panel, Popover, ScrollHandle } from "gpui-base";
+import { checking, exec, focused, home, openOverlay, panes, props, run, setShared, shared, theme } from "herdr";
 import { HERDR_TABS, MOD, config, enabledMods, herdrView, loadTabMods, registry, scanTabMods } from "./tabs.js";
 import { initSettings, settingsView } from "./settings.js";
 
-const WIDTH = 340; // the pane's width when it opens
+const WIDTH = 340; // the pane's width when it first opens for an agent
+// Each agent's panel width and list column width, kept when the panel closes: agent terminal -> { width, list }.
+// Entries for agents that are gone stay (a few bytes each).
+const SIZES = "agents-sidebar.context-panel-sizes";
+const sizesOf = (term) => (term && (shared(SIZES) ?? {})[term]) || {};
+function saveSizes(term, patch) {
+  if (!term) return;
+  const all = shared(SIZES) ?? {};
+  const next = { ...all[term], ...patch };
+  if (JSON.stringify(next) !== JSON.stringify(all[term])) setShared(SIZES, { ...all, [term]: next });
+}
 const POLL = 5000;
+const SPLIT = 560; // from this pane width, a tab whose mod offers details is a list beside a detail column
+const LIST_W = 290; // the list column's starting width when split (draggable; the window keeps where it's left)
+const MIN_COL = 200; // neither column drags narrower than this
 
 // The enabled tabs in the person's order: Summary (always), Herdr's Files and Changes, and mods that have registered.
 const tabs = () => {
@@ -54,6 +67,8 @@ export default class Panel extends View {
     this.width = 0;
     this.stat = null; // { cwd, add, del }
     this.scroll = ScrollHandle.new(); // the tab body's, so a mod can scroll it to the end (ctx.scrollToEnd)
+    this.sel = {}; // panel tab -> the selected detail's key, when split
+    this.keys = {}; // panel tab -> the detail keys its last render offered
     this.views = {}; // Herdr's panels, nested (cx.new) the first time their tab is shown: id -> Entity | { error }
     if (checking()) return;
     cx.spawn(async (cx) => { await scanTabMods(); await loadTabMods(cx, enabledMods()); });
@@ -83,13 +98,20 @@ export default class Panel extends View {
     });
   }
 
-  // A new split is half the tab: bring it to WIDTH once, the first time it's measured.
+  // A new split is half the tab: bring it to the agent's saved width (else WIDTH) once, the first time it's
+  // measured. After that, a width that holds still for a moment is saved for the agent.
   sized(size, cx) {
     const first = !this.width;
     if (size.width !== this.width) { this.width = size.width; cx.notify(); }
-    if (!first || size.width <= WIDTH + 24) return;
+    const term = this.agent()?.terminal;
+    if (!first) {
+      const at = (this.resizedAt = Date.now());
+      cx.timer.after(600, () => { if (this.resizedAt === at) saveSizes(term, { width: Math.round(this.width) }); });
+      return;
+    }
+    const delta = Math.round(size.width - (sizesOf(term).width ?? WIDTH));
     const me = panelIn(props()?.tab);
-    if (me) run("pane.resize", { pane: me.pane, direction: "right", px: Math.round(size.width - WIDTH) });
+    if (me && Math.abs(delta) > 4) run("pane.resize", { pane: me.pane, direction: delta > 0 ? "right" : "left", px: Math.abs(delta) });
   }
 
   render(cx) {
@@ -105,8 +127,42 @@ export default class Panel extends View {
       .child(this.tabs(t, cx))
       .child(HERDR_TABS.has(this.active)
         ? v_flex().id("panel-body").flex_1().min_h(0).p(4).child(this.herdrTab(t, this.active, cx))
-        : v_flex().id("panel-body").flex_1().min_h(0).py(10).px(14).gap(2).overflow_y_scrollbar().track_scroll(this.scroll)
-          .child(this.content(t, cx)).child(div().h(0)))); // the empty last child is what scrollToEnd reveals
+        : this.body(t, cx)));
+  }
+
+  // A mod's tab, or Summary. Wide, rows that offer a detail (ctx.detail) make it a list beside the selected row's
+  // detail, split by a border from the tab bar to the bottom; with none offered, one column.
+  body(t, cx) {
+    const tab = this.active;
+    this.split = this.width >= SPLIT;
+    this.offers = [];
+    this.chosen = null;
+    const content = this.content(t, cx);
+    this.keys[tab] = new Set(this.offers.map(([k]) => k));
+    // The selected row went away: show the first; its row is marked from the next render.
+    if (!this.chosen) this.chosen = this.offers[0];
+    const column = (id, child, scroll) => v_flex().id(id).h_full().min_h(0).py(10).px(14).gap(2).overflow_y_scrollbar()
+      .when(Boolean(scroll), (el) => el.track_scroll(scroll))
+      .child(child).child(div().h(0)); // the empty last child is what scrollToEnd reveals
+    if (!this.chosen) return column("panel-body", content, this.scroll).flex_1();
+    const [key, render] = this.chosen;
+    // Per agent: the window keeps a group's sizes by its id, and the saved width covers a restart.
+    const term = this.agent()?.terminal;
+    return h_resizable(`panel-split-${term}`).flex_1().min_h(0)
+      .on_resize((sizes) => saveSizes(term, { list: Math.round(sizes[0]) }))
+      .child(resizable_panel().size(sizesOf(term).list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
+        .child(column("panel-list", content, this.scroll).size_full()))
+      .child(resizable_panel().child(column("panel-detail", this.guard(key, render)).size_full()));
+  }
+
+  // ctx.detail: offers a row's detail; true when it's the one shown (the selected one if the last render
+  // offered it, else the first offered).
+  offer(key, render) {
+    if (!this.split) return false;
+    this.offers.push([key, render]);
+    const sel = this.sel[this.active];
+    if (!this.chosen && (!this.keys[this.active]?.has(sel) || key === sel)) this.chosen = [key, render];
+    return this.chosen?.[0] === key;
   }
 
   // The active tab, or Summary once it's been turned off or its mod is gone.
@@ -156,14 +212,18 @@ export default class Panel extends View {
 
   // What a registered mod's render/summary/header gets. tab is the panel's tab, state this panel's own object
   // for that mod (kept while the panel lives), width the pane's, show(id) switches the panel to a tab (call
-  // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout.
+  // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout. split: the pane is wide
+  // enough for a detail column; then detail(key, render) offers a row's detail (true when it's shown) and
+  // select(key) picks it (call cx.notify after).
   ctx(t, id, cx) {
     const agent = this.agent();
     this.modState ??= {};
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
       state: (this.modState[id] ??= {}), show: (tab) => { this.active = tab; },
       scrollToEnd: () => this.scroll?.scroll_to_item(1),
-      line: (lid, icon, text, right) => this.line(t, lid, icon, text, right) };
+      line: (lid, icon, text, right) => this.line(t, lid, icon, text, right),
+      split: this.width >= SPLIT, detail: (key, render) => this.offer(`${id}:${key}`, render),
+      select: (key) => { this.sel[this.active] = `${id}:${key}`; } };
   }
 
   tabs(t, cx) {
@@ -175,7 +235,7 @@ export default class Panel extends View {
     });
     const current = TABS.find((x) => x.id === this.active) ?? TABS[0];
     const select = (id) => (_e, cx) => { this.active = id; this.menuOpen = false; cx.notify(); };
-    const bar = h_flex().h(36).px(8).gap(2).flex_none().items_center();
+    const bar = h_flex().h(36).px(8).gap(2).flex_none().items_center().border_b_1().border_color(t.border);
     // The strip's own width is measured while it's shown (it's shown until then); narrower than that, a dropdown.
     if (this.width && this.tabsW && this.width < this.tabsW + 17) {
       const item = (x) => h_flex().id(`pick-${x.id}`).h(28).px(8).rounded(6).items_center().cursor_pointer()

@@ -1,6 +1,7 @@
 // github-pr: the agent's open pull request in the context panel (agents-sidebar-context-panel). Summary lines under
-// a "Pull Request" header, each opening a dropdown, and a PR tab with the same rows: collapsible when the pane is
-// narrow, a list and a detail pane when it's wide. A thread or review opens in a popup from a dropdown, in place in the tab.
+// a "Pull Request" header, and a PR tab with the same rows. Narrow, Summary rows open dropdowns and the tab's expand in
+// place (Status still a dropdown); wide (ctx.split), both are a list beside the panel's detail column with the
+// selected row's content. A thread or review opens in a popup from a dropdown, in place otherwise.
 // Copies: a dropdown thread's or review's popup (props.variant "popup"), and the panel's 1px loader window
 // (props["context-panel"] = "load"), which only needs this module to run and register.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
@@ -10,7 +11,6 @@ import { METHOD_KEY, agentPrs, attachingFor, closePr, avatarPath, listRepos, loa
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
-const WIDE = 560; // from this pane width, the PR tab is a list beside a detail pane
 const I = (name) => `mods/${MOD}/icons/${name}.svg`;
 const METHODS = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" };
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -451,14 +451,28 @@ function menu(t, it, state, agent) {
     .child(v_flex().flex_none().child(it.body({ t, inline: false, state, agent })));
 }
 
-function summaryRows(t, pr, ctx) {
+function summaryRows(t, pr, ctx, many) {
   const s = summarize(pr);
   const { state } = ctx;
   return v_flex().children(items(t, pr, s, ctx).filter((it) => it.key !== "conflicts" || s.conflicting).map((it) => {
     const id = `ghpr-${pr.number}-${it.key}`;
     if (!it.body || it.click) return rowHead(t, id, it).when(Boolean(it.click), (el) => el.on_click(it.click));
+    if (ctx.split) return detailRow(t, id, pr, it, ctx, many);
     return menuRow(t, id, it, state, ctx.agent?.terminal ?? null);
   }));
+}
+
+// Split: a row whose body shows in the panel's detail column (in place, as in the tab), under a heading.
+const rowLabel = (it) => (it.key === "status" ? "Status" : typeof it.label === "string" ? it.label : "Pull request");
+function detailRow(t, id, pr, it, ctx, many) {
+  const v = { t, inline: true, state: ctx.state, agent: ctx.agent?.terminal ?? null };
+  const k = `pr${pr.number}-${it.key}`;
+  const active = ctx.detail(k, () => v_flex().gap(4)
+    .child(div().h(30).flex().items_center().px(6).text_size(12).font_semibold().text_color(t.dim)
+      .child(many ? `#${pr.number} · ${rowLabel(it)}` : rowLabel(it)))
+    .child(it.body(v)));
+  return rowHead(t, id, { ...it, chevron: true }, { active })
+    .on_click((_e, cx) => { ctx.select(k); cx.notify(); });
 }
 
 // A row whose body opens as a dropdown under it.
@@ -473,8 +487,8 @@ const menuRow = (t, id, it, state, agent = null) => div().when(indented(it), (el
     .trigger(rowHead(t, id, it, { flush: true }))
     .content(div().pt(4).child(menu(t, it, state, agent)))); // 4px clear of the trigger's background
 
-// The PR tab: narrow, each PR's rows expand in place (Status opens a dropdown, as in the Summary); wide, every PR's rows in one list beside a single pane with
-// the selected row's content.
+// The PR tab: narrow, each PR's rows expand in place (Status opens a dropdown, as in the Summary); wide, a list
+// beside the panel's detail column (detailRow).
 function tabView(t, prs, ctx, loading) {
   const { state } = ctx;
   const v = { t, inline: true, state };
@@ -483,31 +497,16 @@ function tabView(t, prs, ctx, loading) {
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"
     ? { ...it, body: null, click: null } : it)) }));
   const unlink = (pr) => h_flex().mt(-4).justify_end().child(removeButton(t, pr, ctx)); // snug under the last 30px row
-  if (ctx.width < WIDE) {
-    return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(1).children(list.map((it) => {
-      const k = key(pr, it), open = Boolean(state.exp?.[k]);
-      if (it.key === "status") return menuRow(t, `tab-${k}`, it, state); // a dropdown, as in the Summary
-      return v_flex()
-        .child(rowHead(t, `tab-${k}`, { ...it, chevron: Boolean(it.body) }, { open })
-          .when(Boolean(it.body), (el) => el.on_click((_e, cx) => { (state.exp ??= {})[k] = !open; cx.notify(); })))
-        .when(open && Boolean(it.body), (el) => el.child(div().pl(22).pr(4).pb(6).child(it.body(v))));
-    })).child(unlink(pr)))).children(loading);
-  }
-  const all = groups.flatMap(({ pr, list }) => list.map((it) => ({ pr, it })));
-  const sel = all.find(({ pr, it }) => it.body && key(pr, it) === state.sel) ?? all.find(({ it }) => it.key === "status");
-  const label = (it) => (it.key === "status" ? "Status" : typeof it.label === "string" ? it.label : "Pull request");
-  return h_flex().items_stretch().gap(10) // both columns full height, content at the top
-    .child(v_flex().w(260).flex_none().gap(24)
-      .children(groups.map(({ pr, list }) => v_flex().gap(1).children(list.map((it) =>
-        rowHead(t, `tab-${key(pr, it)}`, { ...it, chevron: Boolean(it.body) }, { active: it === sel?.it })
-          .when(Boolean(it.body), (el) => el.on_click((_e, cx) => { state.sel = key(pr, it); cx.notify(); }))))
-        .child(unlink(pr))))
-      .children(loading))
-    .child(v_flex().flex_1().min_w(0).pl(10).border_l_1().border_color(t.border).gap(4)
-      .when(Boolean(sel), (el) => el
-        .child(div().h(30).flex().items_center().px(6).text_size(12).font_semibold().text_color(t.dim)
-          .child(prs.length > 1 ? `#${sel.pr.number} · ${label(sel.it)}` : label(sel.it)))
-        .child(sel.it.body(v))));
+  return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(1).children(list.map((it) => {
+    const k = key(pr, it), open = Boolean(state.exp?.[k]);
+    if (!it.body) return rowHead(t, `tab-${k}`, it);
+    if (ctx.split) return detailRow(t, `tab-${k}`, pr, it, ctx, prs.length > 1);
+    if (it.key === "status") return menuRow(t, `tab-${k}`, it, state); // a dropdown, as in the Summary
+    return v_flex()
+      .child(rowHead(t, `tab-${k}`, { ...it, chevron: true }, { open })
+        .on_click((_e, cx) => { (state.exp ??= {})[k] = !open; cx.notify(); }))
+      .when(open, (el) => el.child(div().pl(22).pr(4).pb(6).child(it.body(v))));
+  })).child(unlink(pr)))).children(loading);
 }
 
 // Unlinks the PR from this agent (it stays unlinked, even if it's the agent's branch's).
@@ -635,7 +634,7 @@ const register = {
     if (!ctx.agent?.terminal && !e?.prs?.length) return null;
     ctx.showRepo = showRepo(ctx, e?.prs);
     return v_flex()
-      .when(Boolean(e?.prs?.length), (el) => el.child(v_flex().gap(16).children(e.prs.map((pr) => summaryRows(t, pr, ctx)))))
+      .when(Boolean(e?.prs?.length), (el) => el.child(v_flex().gap(16).children(e.prs.map((pr) => summaryRows(t, pr, ctx, e.prs.length > 1)))))
       .children(loading)
       .when(Boolean(ctx.agent?.terminal) && !e?.prs?.length && !loading.length, (el) => el.child(none(t, ctx)).child(actions(t, ctx))); // the PR tab always has them
   },
