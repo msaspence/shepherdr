@@ -247,8 +247,11 @@ export default class Panel extends View {
     }
   }
 
-  line(t, id, icon, text, right) {
+  // go: a tab id to show on click (the row highlights on hover).
+  line(t, id, icon, text, right, go) {
     return h_flex().id(id).h(30).px(4).gap(8).items_center().flex_none()
+      .when(Boolean(go), (el) => el.rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.active = go; cx.notify(); }))
       .child(svg(icon).size(14).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().child(text))
       .when(Boolean(right), (el) => el.child(right));
@@ -312,14 +315,16 @@ export default class Panel extends View {
     const agent = this.agent();
     const cwd = agent?.cwd;
     const stat = this.stat?.cwd === cwd ? this.stat : null;
-    const line = (id, icon, text, right) => this.line(t, id, `mods/workspace-chrome/${icon}.svg`, text, right);
+    const line = (id, icon, text, right, go) => this.line(t, id, `mods/workspace-chrome/${icon}.svg`, text, right, go);
+    // The first enabled of these, for the folder and branch rows to open.
+    const open = (...ids) => ids.find((id) => tabs().some((x) => x.id === id));
     const extra = enabledMods().map((id) => [id, registry()[id]]).filter(([, r]) => r?.summary);
     return v_flex()
-      .child(line("summary-folder", "folder", cwd ? cwd.replace(home(), "~") : "No folder", cwd ? this.openIn(t, cwd) : null))
+      .child(line("summary-folder", "folder", cwd ? cwd.replace(home(), "~") : "No folder", cwd ? this.openIn(t, cwd) : null, cwd && open("files")))
       .child(line("summary-branch", "git-branch", agent?.branch ?? "Not a git repository",
         stat ? h_flex().gap(6).flex_none().text_size(12)
           .child(div().text_color(stat.add ? t.ansi2 : t.dim).child(`+${stat.add}`))
-          .child(div().text_color(stat.del ? t.ansi1 : t.dim).child(`-${stat.del}`)) : null))
+          .child(div().text_color(stat.del ? t.ansi1 : t.dim).child(`-${stat.del}`)) : null, agent?.branch && open("changes-shepherdr", "changes")))
       .children(extra.map(([id, r]) => this.guard(id, () => {
         const ctx = this.ctx(t, id, cx);
         const lines = r.summary(ctx);
@@ -339,7 +344,8 @@ export default class Panel extends View {
     return div().id("summary-open-in").size(24).flex().flex_none().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open In")
       .on_mouse_down("left", (e) => { if (e.bounds) this.bounds = e.bounds; })
-      .on_click(() => {
+      .on_click((_e, cx) => {
+        cx.stop_propagation(); // not the folder row's click too
         const b = this.bounds;
         openOverlay({ mod: "opens-in", kind: "popup", props: { variant: "menu", path },
           ...(b ? { at: { x: b.x + b.width - 220, y: b.y + b.height + 4 } } : { at: "pointer" }),
