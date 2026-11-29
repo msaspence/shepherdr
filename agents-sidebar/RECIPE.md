@@ -36,8 +36,8 @@ Top to bottom, left to right:
   sidebar, with a 1px `border` line on its left edge.
   The Summary tab: the agent's folder (`folder.svg`, `~` for home) with an Open In button on the right
   (opens opens-in's menu for that folder), and its git branch (`git-branch.svg`) with the change from
-  the base branch on the right, `+added` in `ansi2` and `-removed` in `ansi1` (`dim` when 0). Files and
-  Changes tabs are Herdr's own Files and Changes panels, on by default. Other mods can add their own tabs, and lines under these two (see
+  the base branch on the right, `+added` in `ansi2` and `-removed` in `ansi1` (`dim` when 0). The Files
+  tab is Herdr's own Files panel, on by default; the Changes tab is changes-shepherdr's, in place of Herdr's. Other mods can add their own tabs, and lines under these two (see
   Registering a panel tab).
 
 Every row keeps its icon in the same 14px column 16px from the sidebar's edge (8px list margin, 8px row
@@ -157,6 +157,10 @@ but they share one JS runtime. A tab mod offers itself in its `mod.json` with
 
 `header` (optional) is a label over the mod's Summary lines (13px, semibold, `dim`): a string, or `(ctx) => string | null`.
 `title` (optional) names the tab for this agent, `(ctx) => string`, else mod.json's title.
+`fill: true` (optional) gives `render` the whole tab body, unpadded and unscrolled, to lay out itself (no
+detail column). A tab can't nest its own View (`cx.new`): its module copy lives in the 1px loader window, and
+the entity and any timers it starts from a render are released when that closes. Draw elements from `render`,
+keep state in `ctx.state`, and make inputs (`InputState.new`) in an event handler.
 `ctx` is `{ t, cx, agent, cwd, branch, width, state, show, line }`: the theme, the panel's `cx` (spawn fetches
 on it; `cx.notify()` redraws the panel), the agent's pane (`panes()` entry), its folder and branch, the pane's
 width, an object the panel keeps for this mod (UI state such as an open dropdown), `show(tabId)` to switch the
@@ -187,16 +191,33 @@ Herdr has no way for a mod to give an agent tools. Merged and closed attached PR
 Needs `gh` signed in. Avatars are round, check app logos
 rounded 4px (`image(...).size(n).rounded(...)` directly; a rounded parent doesn't clip an image).
 
-**Files and Changes:** Herdr's shipped `files` and `changes` mods, nested in the panel with
+**changes-shepherdr** (`mods/changes-shepherdr`, tab "Changes", `fill`): the agent's changed files and the
+selected one's diff. A search box (its input made on first click) filters the files, Enter opens the first. From
+560px the files are a resizable column (260px) beside the diff; narrower, they sit above it, as tall as their
+rows up to half the tab (then they scroll), with a fold button that leaves only the search box, which then
+shows the list over the diff while it has the keyboard (held open while the pointer is over it). The diff bar
+has the path, counts and Unified / Side by side (`rows.svg` / `columns.svg`); side by side pairs each run of
+removed lines with the added lines after it and truncates long lines, unified scrolls sideways. A scope
+dropdown beside the search: Unstaged, Staged, Against the default branch (origin's HEAD, else main/master),
+Against the base branch (the branch's reflog "Created from", else the recent local branch whose merge-base is
+fewest commits behind HEAD; hidden when it's the default), Last agent turn, then the branch's commits since the
+default branch (else the last 20). Each scope is two trees for `git diff A B`: the index is `git write-tree`,
+the working tree a snapshot with untracked files (a copy of the index outside `.git`, `git add -A`,
+`git write-tree`), a commit is its first parent against it. The last turn: on every panel render (its `badge`
+hook) a working agent whose tab's `working_since` is newer than its saved snapshot gets one, kept in
+`shared("agents-sidebar.changes-turns")` (`{ "<terminal>": { root, tree, at } }`); only turns that start while
+the agent's panel is open are seen. Refreshes every 3s while shown; a file's diff reloads only when its trees change.
+
+**Files:** Herdr's shipped `files` mod, nested in the panel with
 `cx.new(ViewClass, {})` the first time their tab is shown (each panel keeps its own copy, which follows the
 focused pane's folder as it does in Herdr's layouts). A mod can import only its own files, so the panel copies
-each one's `main.js` (a single file importing only `gpui-kit`, `gpui-base` and `herdr`) into its own folder as
-`herdr-files.js` / `herdr-changes.js` (git-ignored) with `readTextFile` / `writeTextFile`, rewriting it when
+its `main.js` (a single file importing only `gpui-kit`, `gpui-base` and `herdr`) into its own folder as
+`herdr-files.js` (git-ignored) with `readTextFile` / `writeTextFile`, rewriting it when
 Herdr's differs, then `import()`s it. A Herdr update shows once the panel mod reloads.
 
 **Choosing tabs:** the palette's "Context panel: choose tabs" (`mod.open { name: "agents-sidebar-context-panel" }`,
 a 440×420 dialog like opens-in's) reads every `mods/*/mod.json` for `context-panel` and lists Summary (built
-in, always on), Files and Changes ("From Herdr") and each tab mod, each with a switch and a drag grip. New mods start on; the list and order are
+in, always on), Files ("From Herdr") and each tab mod, each with a switch and a drag grip. New mods start on; the list and order are
 `shared("agents-sidebar.context-panel-tabs")` (`[{ id, title, on }]`). A turned-off mod adds neither its tab nor
 its Summary lines. A mod's code only runs once a copy of it is shown, so the panel (when it opens) and the
 dialog (when it opens, or a mod is switched on) open each enabled mod that hasn't registered, or whose

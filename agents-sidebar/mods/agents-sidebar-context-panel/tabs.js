@@ -2,7 +2,7 @@
 //
 // A mod offers a tab (and/or Summary lines) by declaring `"context-panel": { "title": "My tab" }` in its mod.json
 // and registering on a global from its main.js. Mods share one JS runtime, though they can't import each other:
-//   (globalThis.contextPanel ??= {})["<mod>"] = { render?(ctx), summary?(ctx), header?, title?(ctx), badge?(ctx) };
+//   (globalThis.contextPanel ??= {})["<mod>"] = { render?(ctx), summary?(ctx), header?, title?(ctx), badge?(ctx), fill? };
 // title names the tab for this agent (else mod.json's title); badge, a count say, shows as a pill after it (null: none).
 // render gives the tab's content, summary a line (or lines) for the Summary tab, header an optional label over
 // those lines (a string, or a function of ctx returning one or null). All get ctx = { t, cx, agent, tab, cwd, branch,
@@ -11,7 +11,8 @@
 // panel's tab, scrollToEnd scrolls the tab to its end (after the next layout), line the Summary's own row. split is
 // true when the pane is wide enough for a detail column: a row then calls detail(key, render) to offer its content
 // (it returns true when that row is the one shown, to mark it) and select(key) on click. The panel lays out the
-// list and detail columns; a tab or Summary with no detail offered stays one column.
+// list and detail columns; a tab or Summary with no detail offered stays one column. fill: true gives render the whole
+// tab body, unpadded and unscrolled, to lay out itself (no detail column).
 import { appHome, closeOverlay, openOverlay, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { readdir, readFile } from "fs/promises";
 
@@ -20,10 +21,10 @@ export const MOD = "agents-sidebar-context-panel";
 export const KEY = "agents-sidebar.context-panel-tabs";
 const LOADED = "agents-sidebar.context-panel-loaded"; // bumped after mods load, so every panel redraws with them
 const LOAD_MS = 500; // how long a mod's loader window stays open
-// Built in, on until turned off: Summary (always on) and Herdr's own Files and Changes panels.
-const BUILTIN = [{ id: "summary", title: "Summary", on: true }, { id: "files", title: "Files", on: true }, { id: "changes", title: "Changes", on: true }];
+// Built in, on until turned off: Summary (always on) and Herdr's own Files panel (changes-shepherdr replaces its Changes).
+const BUILTIN = [{ id: "summary", title: "Summary", on: true }, { id: "files", title: "Files", on: true }];
 export const isBuiltin = (id) => BUILTIN.some((b) => b.id === id);
-export const HERDR_TABS = new Set(["files", "changes"]);
+export const HERDR_TABS = new Set(["files"]);
 
 export const registry = () => globalThis.contextPanel ?? {};
 // The saved list, with any built-in tab it doesn't have yet added at the end.
@@ -84,8 +85,8 @@ export async function loadTabMods(cx, mods) {
   });
 }
 
-// Herdr's Files and Changes panels as views to nest (cx.new). A mod can only import its own files, so each one's
-// main.js (one file, importing only gpui-kit, gpui-base and herdr) is copied here as herdr-<name>.js (git-ignored)
+// Herdr's Files panel as a view to nest (cx.new). A mod can only import its own files, so each one's
+// main.js (one file, importing only gpui-kit, gpui-base and herdr) is copied here as herdr-files.js (git-ignored)
 // and imported; the copy is rewritten when Herdr ships a new version, which loads when this mod next reloads.
 const views = new Map(); // name -> Promise<ViewClass>
 export function herdrView(name) {
@@ -96,7 +97,7 @@ export function herdrView(name) {
       const path = `${appHome()}/mods/${MOD}/herdr-${name}.js`;
       const old = await readTextFile(path);
       if (old !== src) await writeTextFile(path, src, old);
-      return (await (name === "files" ? import("./herdr-files.js") : import("./herdr-changes.js"))).default;
+      return (await import("./herdr-files.js")).default;
     })();
     load.catch(() => views.delete(name)); // try again next time
     views.set(name, load);

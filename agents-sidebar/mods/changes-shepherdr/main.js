@@ -1,0 +1,446 @@
+// changes-shepherdr: the agent's changes as a Changes tab in the context panel (agents-sidebar-context-panel), in
+// place of Herdr's own. A search box filters the changed files; picking one shows its diff, unified or side by side.
+// Wide, the files are a column beside the diff; narrow, they sit above it, as tall as they need up to half the tab
+// (then they scroll), and fold away to the search box, which shows them over the diff while it has the keyboard.
+// Scopes: unstaged, staged, against the default branch, against the branch this one was made from, one commit, or
+// the agent's last turn. Each is two trees for `git diff A B`; the working tree side is a snapshot of it (untracked
+// files included), written with a copy of the index outside .git, so unchanged files aren't hashed again.
+// The last turn: the badge hook (the panel calls it on every render) snapshots the working tree when the agent starts
+// working, so turns are only seen while the agent's panel is open.
+// Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
+import { View, div, svg } from "gpui-kit";
+import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list } from "gpui-base";
+import { checking, exec, panes, settings, setShared, shared, spaces, theme } from "herdr";
+
+const MOD = "changes-shepherdr";
+const TURNS = "agents-sidebar.changes-turns"; // agent terminal -> { root, tree, at }: the working tree when its turn began
+const POLL = 3000;
+const WIDE = 560; // from this tab width, the files are a column beside the diff
+const ROW = 28;
+const LIST_W = 260;
+const EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // git's empty tree
+const MAX_LINES = 5000;
+// Reads write nothing under .git that a folder watch would chase (no index refresh, lock or fsmonitor cookie).
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+const ICON = (name) => `mods/${MOD}/${name}.svg`;
+const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
+
+// ---- git ----
+
+const git = async (cwd, args) => {
+  const r = await exec("git", [...READ, ...args], { cwd });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || `git ${args[0]} failed`);
+  return r.stdout;
+};
+const tryGit = (cwd, args) => git(cwd, args).then((s) => s.trim(), () => null);
+
+const SNAPSHOT = `i=$(mktemp) || exit 1; trap 'rm -f "$i"' EXIT
+cp "$(git rev-parse --git-path index)" "$i" 2>/dev/null || rm -f "$i"
+GIT_INDEX_FILE=$i git add -A && GIT_INDEX_FILE=$i git write-tree`;
+async function snapshot(root) {
+  const r = await exec("sh", ["-c", SNAPSHOT], { cwd: root });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't read the working tree");
+  return r.stdout.trim();
+}
+
+// origin's default branch, else main or master.
+async function defaultBranch(root) {
+  const o = await tryGit(root, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
+  if (o) return o;
+  for (const b of ["main", "master"]) if (await tryGit(root, ["rev-parse", "-q", "--verify", b])) return b;
+  return null;
+}
+
+// The branch this one was made from: its reflog's "Created from <branch>", else the recent local branch whose
+// merge-base is fewest commits behind HEAD (not one that contains HEAD: a branch made from this one).
+async function baseBranch(root, branch, def) {
+  if (!branch) return def;
+  const log = await tryGit(root, ["reflog", "show", "--format=%gs", `refs/heads/${branch}`]);
+  const made = /^branch: Created from (.+)$/.exec(log?.split("\n").pop() ?? "")?.[1];
+  if (made && made !== "HEAD" && !/^[0-9a-f]{7,40}$/.test(made)) return made;
+  const head = await tryGit(root, ["rev-parse", "HEAD"]);
+  const refs = (await tryGit(root, ["for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname:short)", "refs/heads"]))
+    ?.split("\n").filter((b) => b && b !== branch && b !== def) ?? [];
+  let best = null, bestN = Infinity;
+  for (const b of def ? [def, ...refs] : refs) {
+    const mb = await tryGit(root, ["merge-base", "HEAD", b]);
+    if (!mb || mb === head) continue;
+    const n = Number(await tryGit(root, ["rev-list", "--count", `${mb}..HEAD`]));
+    if (n < bestN) { best = b; bestN = n; }
+  }
+  return best ?? def;
+}
+
+// The branch's own commits (since the default branch), else the last 20.
+async function commitsOf(root, def) {
+  const parse = (out) => (out ?? "").split("\n").filter(Boolean).map((l) => {
+    const [hash, parents, short, subject] = l.split("\x1f");
+    return { hash, parent: parents.split(" ")[0] || EMPTY, short, subject };
+  });
+  const fmt = "--format=%H%x1f%P%x1f%h%x1f%s";
+  const own = def ? parse(await tryGit(root, ["log", fmt, "-n", "50", `${def}..HEAD`])) : [];
+  return own.length ? own : parse(await tryGit(root, ["log", fmt, "-n", "20", "HEAD"]));
+}
+
+// `--name-status -z` and `--numstat -z` of the same diff -> [{ path, status, add, del, binary }].
+export function parseChanged(names, nums) {
+  const stats = {};
+  for (const rec of nums.split("\0")) {
+    const [a, d, ...p] = rec.split("\t");
+    if (p.length) stats[p.join("\t")] = { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" };
+  }
+  const parts = names.split("\0"), files = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const status = parts[i][0], path = parts[i + 1];
+    files.push({ path, status: status === "U" ? "U" : status === "D" ? "D" : status === "A" ? "A" : "M", ...(stats[path] ?? { add: 0, del: 0 }) });
+  }
+  return files;
+}
+
+// ---- diff rows ----
+
+const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+
+// Numbers each diff line once: old for removed and context lines, number (new) for added and context lines.
+export function diffRows(lines) {
+  let old = 0, next = 0;
+  return lines.map((line) => {
+    const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+    if (m) { old = +m[1]; next = +m[2]; return { kind: "@", text: line }; }
+    const kind = line[0], text = untab(line.slice(1)) || " ";
+    if (kind === "-") return { kind, old: old++, text };
+    if (kind === "+") return { kind, number: next++, text };
+    if (kind === " ") return { kind, old: old++, number: next++, text };
+    return { kind: "", text: line };
+  });
+}
+
+// Side by side: each run of removed lines beside the added lines after it.
+export function splitRows(rows) {
+  const out = [];
+  let dels = [], adds = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(dels.length, adds.length); i++) out.push({ kind: "pair", left: dels[i], right: adds[i] });
+    dels = []; adds = [];
+  };
+  for (const r of rows) {
+    if (r.kind === "-") dels.push(r);
+    else if (r.kind === "+") adds.push(r);
+    else { flush(); out.push(r.kind === " " ? { kind: "pair", left: r, right: r } : r); }
+  }
+  flush();
+  return out;
+}
+
+// ---- the last agent turn ----
+
+function trackTurn(ctx) {
+  const agent = ctx.agent, term = agent?.terminal;
+  if (!term || agent.status !== "working" || ctx.state.snapping || checking() || !agent.cwd) return;
+  const since = spaces().flatMap((s) => s.tabs).find((x) => x.id === ctx.tab)?.working_since ?? 0;
+  const saved = shared(TURNS)?.[term];
+  if (saved && saved.at >= since) return;
+  ctx.state.snapping = true;
+  ctx.cx.spawn(async () => {
+    try {
+      const root = await tryGit(agent.cwd, ["rev-parse", "--show-toplevel"]);
+      if (root) setShared(TURNS, { ...(shared(TURNS) ?? {}), [term]: { root, tree: await snapshot(root), at: Date.now() } });
+    } catch {}
+    ctx.state.snapping = false;
+  });
+}
+
+// ---- the view ----
+
+const STATUS_COLOR = (t, s) => (s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked);
+const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
+
+// One per panel (kept in its ctx.state), drawn straight into the panel's render: a View nested from a tab mod is
+// released when the panel's loader window closes, and so are timers started from a render. Handles made in event
+// handlers last, so the search box's input is made on its first click.
+class Changes {
+  constructor(tab) {
+    this.tab = tab;
+    this.scope = "unstaged";
+    this.mode = "unified"; // or "split"
+    this.files = []; this.options = []; this.query = ""; this.at = 0;
+    this.setDiff(null, []);
+  }
+
+  // The search box's input, made on its first click (an event handler).
+  makeInput(cx) {
+    const input = (this.input = InputState.new({ placeholder: "Filter files" }));
+    input.on("change", (_e, cx) => { this.query = input.value(); cx.notify(); });
+    input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    input.on("submit", (_e, cx) => { const f = this.shown()[0]; if (f) this.pick(f.path, cx); });
+    input.focus();
+    this.typing = true;
+    cx.notify();
+  }
+
+  agent() {
+    return panes().find((p) => p.tab === this.tab && p.terminal);
+  }
+
+  // What the scope compares: { a, b } for `git diff a b`.
+  async range(root, opt, worktree) {
+    const index = () => git(root, ["write-tree"]).then((s) => s.trim());
+    const head = async () => (await tryGit(root, ["rev-parse", "-q", "--verify", "HEAD"])) || EMPTY;
+    switch (opt.id) {
+      case "unstaged": return { a: await index(), b: await worktree() };
+      case "staged": return { a: await head(), b: await index() };
+      case "default": case "base": return { a: await git(root, ["merge-base", "HEAD", opt.ref]).then((s) => s.trim()), b: await worktree() };
+      case "turn": {
+        const turn = shared(TURNS)?.[this.agent()?.terminal];
+        if (!turn || turn.root !== root) throw new Error("No agent turn seen yet: one is recorded when the agent starts working with this panel open");
+        return { a: turn.tree, b: await worktree() };
+      }
+      default: return { a: opt.a, b: opt.b };
+    }
+  }
+
+  refresh(cx) {
+    if (this.busy) { this.again = true; return; }
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const agent = this.agent();
+        const root = agent?.cwd && (await tryGit(agent.cwd, ["rev-parse", "--show-toplevel"]));
+        if (!root) { this.root = null; this.files = []; this.setDiff(null, []); this.error = agent?.cwd ? "Not a git repository" : "No folder"; return; }
+        const branch = agent.branch;
+        if (this.root !== root || this.branch !== branch) {
+          this.root = root; this.branch = branch; this.files = []; this.setDiff(null, []);
+          const def = await defaultBranch(root);
+          this.refs = { def, base: await baseBranch(root, branch, def) };
+        }
+        const { def, base } = this.refs;
+        const commits = await commitsOf(root, def);
+        this.options = [
+          { id: "unstaged", label: "Unstaged" },
+          { id: "staged", label: "Staged" },
+          ...(def ? [{ id: "default", ref: def, label: `Against ${def}` }] : []),
+          ...(base && base !== def ? [{ id: "base", ref: base, label: `Against ${base} (base)` }] : []),
+          { id: "turn", label: "Last agent turn" },
+          ...commits.map((c) => ({ id: `commit:${c.hash}`, a: c.parent, b: c.hash, short: c.short, label: c.subject })),
+        ];
+        const opt = this.options.find((o) => o.id === this.scope) ?? this.options[0];
+        this.scope = opt.id;
+        let tree;
+        const { a, b } = await this.range(root, opt, async () => (tree ??= await snapshot(root)));
+        const key = `${a} ${b}`;
+        if (key !== this.key) {
+          const flags = ["diff", "--no-renames", "-z"];
+          const [names, nums] = await Promise.all([git(root, [...flags, "--name-status", a, b]), git(root, [...flags, "--numstat", a, b])]);
+          this.files = parseChanged(names, nums);
+          this.key = key;
+        }
+        this.error = null;
+        if (!this.files.some((f) => f.path === this.sel)) this.sel = this.shown()[0]?.path ?? null;
+        if (this.sel && this.diffKey !== `${key} ${this.sel}`) await this.loadDiff(root, a, b, this.sel, `${key} ${this.sel}`);
+        if (!this.sel) this.setDiff(null, []);
+      } catch (e) {
+        this.error = String(e?.message ?? e); this.files = []; this.key = null; this.setDiff(null, []);
+      } finally {
+        this.busy = false; this.at = Date.now();
+        if (this.again) { this.again = false; this.refresh(cx); }
+        cx.notify();
+      }
+    });
+  }
+
+  async loadDiff(root, a, b, path, key) {
+    const out = await git(root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", a, b, "--", path]).catch((e) => `!${e.message}`);
+    const all = out.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
+    const file = this.files.find((f) => f.path === path);
+    const lines = out.startsWith("!") ? ["Cannot show this diff: " + out.slice(1)]
+      : first < 0 ? [file?.binary ? "Binary file changed" : "No text changes"] : all.slice(first);
+    this.setDiff(key, lines.slice(0, MAX_LINES).map((l) => (l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l)));
+  }
+
+  setDiff(key, lines) {
+    this.diffKey = key;
+    this.rows = diffRows(lines);
+    this.pairs = null;
+    this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
+    this.gutterChars = Math.max(3, String(Math.max(0, ...this.rows.map((r) => r.number ?? r.old ?? 0))).length);
+  }
+
+  shown() {
+    const q = this.query.trim().toLowerCase();
+    return q ? this.files.filter((f) => f.path.toLowerCase().includes(q)) : this.files;
+  }
+
+  pick(path, cx) {
+    this.sel = path;
+    if (this.typing) this.input?.blur();
+    this.overList = false;
+    this.refresh(cx);
+    cx.notify();
+  }
+
+  setScope(id, cx) {
+    this.scope = id; this.scopeOpen = false; this.key = null; this.files = []; this.setDiff(null, []);
+    this.refresh(cx);
+    cx.notify();
+  }
+
+  render(cx, width) {
+    if (!this.busy && Date.now() - this.at > POLL && !checking()) this.refresh(cx);
+    const t = theme();
+    const zoom = Number(settings().zoom) || 1;
+    this.w = width;
+    const wide = width >= WIDE;
+    const root = v_flex().size_full().min_h(0).text_size(13).text_color(t.foreground)
+      .on_size_change((size, cx) => {
+        const h = size.height / zoom;
+        if (h !== this.h) { this.h = h; cx.notify(); }
+      });
+    if (wide) {
+      return root.child(h_resizable(`changes-split-${this.tab}`).flex_1().min_h(0)
+        .child(resizable_panel().size(LIST_W).size_range(160, Math.max(160, this.w - 240))
+          .child(v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, null))))
+        .child(resizable_panel().child(v_flex().size_full().min_h(0).border_l_1().border_color(t.border).child(this.diff(t)))));
+    }
+    // Narrow: the files above the diff, as tall as they need up to half the tab; folded, they show over the diff
+    // while the search box has the keyboard.
+    const height = Math.min(this.shown().length * ROW + 8, this.h ? this.h / 2 : Infinity);
+    const listEl = this.list(t, Math.max(height, 36));
+    return root.child(this.toolbar(t, true))
+      .when(!this.collapsed, (el) => el.child(listEl.border_b_1().border_color(t.border)))
+      .child(v_flex().flex_1().min_h(0).relative().child(this.diff(t))
+        // Held open while the pointer is over it, so a click on a file lands though the search box lost focus.
+        .when(Boolean(this.collapsed && (this.typing || this.overList)), (el) => el.child(div().id("changes-over").absolute().top(0).left(0).right(0)
+          .bg(t.chrome).border_b_1().border_color(t.border).shadow_lg()
+          .on_hover((over, cx) => { if (over !== this.overList) { this.overList = over; cx.notify(); } })
+          .child(listEl))));
+  }
+
+  // The search box, the scope menu, and narrow, the fold button.
+  toolbar(t, narrow) {
+    const opt = this.options.find((o) => o.id === this.scope);
+    const label = opt ? (opt.short ? `${opt.short} ${opt.label}` : opt.label) : "Unstaged";
+    const item = (o) => h_flex().id(`scope-${o.id}`).h(28).px(8).gap(8).rounded(6).items_center().cursor_pointer()
+      .when(o.id === this.scope, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.setScope(o.id, cx))
+      .when(Boolean(o.short), (el) => el.child(div().flex_none().text_color(t.dim).font_family(settings().font_family ?? "JetBrains Mono").text_size(11).child(o.short)))
+      .child(div().flex_1().min_w(0).truncate().child(o.label));
+    const commits = this.options.filter((o) => o.short);
+    return h_flex().h(40).flex_none().px(8).gap(6).items_center().border_b_1().border_color(t.border)
+      .child(h_flex().id("changes-search").flex_1().min_w(0).h(28).px(8).gap(6).items_center().rounded(7).border_1()
+        .border_color(this.typing ? t.accent : t.border).cursor_text()
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); if (!this.input) this.makeInput(cx); })
+        .child(svg(CHROME("search")).size(13).flex_none().text_color(t.muted))
+        .child(this.input ? Input.new(this.input).flex_1().h_full().text_size(12)
+          : div().flex_1().text_size(12).text_color(t.muted).child("Filter files")))
+      .child(Popover.new("changes-scope").anchor("top_right").open(Boolean(this.scopeOpen))
+        .on_open_change((open, cx) => { this.scopeOpen = open; cx.notify(); })
+        .trigger(h_flex().id("changes-scope-trigger").h(28).max_w(170).px(8).gap(4).rounded(7).items_center().cursor_pointer()
+          .hover((s) => s.bg(t.hover)).tooltip("What to compare")
+          .child(div().min_w(0).truncate().text_size(12).child(label))
+          .child(svg(CHROME("chevron-down")).size(12).flex_none().text_color(t.muted)))
+        .content(v_flex().id("changes-scope-menu").w(300).max_h(420).overflow_y_scroll().p(4).gap(2).rounded(8).bg(t.popover)
+          .border_1().border_color(t.border).shadow_lg()
+          .children(this.options.filter((o) => !o.short).map(item))
+          .when(commits.length > 0, (el) => el.child(div().px(8).pt(8).pb(4).text_size(11).text_color(t.dim).child("Commits")))
+          .children(commits.map(item))))
+      .when(narrow, (el) => el.child(div().id("changes-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+        .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(this.collapsed ? "Show files" : "Hide files")
+        .on_click((_e, cx) => { this.collapsed = !this.collapsed; cx.notify(); })
+        .child(svg(this.collapsed ? CHROME("chevron-down") : ICON("chevron-up")).size(14))));
+  }
+
+  // The changed files that match the search; height: fixed (narrow), else it fills its column.
+  list(t, height) {
+    const files = this.shown();
+    const empty = this.error || (this.busy && !this.root ? "Loading changes…" : this.files.length ? "No files match" : "No changes");
+    const rows = files.map((f) => {
+      const parts = f.path.split("/"), name = parts.pop();
+      return h_flex().id(`change-${f.path}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
+        .when(this.sel === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.pick(f.path, cx))
+        .child(div().w(12).flex_none().text_size(11).text_color(STATUS_COLOR(t, f.status)).child(f.status))
+        .child(h_flex().flex_1().min_w(0).child(div().flex_1().min_w(0).max_w_full().truncate().text_color(t.dim).child(parts.length ? parts.join("/") + "/" : ""))
+          .child(div().flex_none().max_w(260).truncate().child(name)))
+        .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
+        .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
+    });
+    return div().relative().min_h(0).when(height == null, (e) => e.flex_1()).when(height != null, (e) => e.h(height).flex_none())
+      .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(4)
+        .children(rows).when(!files.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim).child(empty))))
+      .child(Scrollbar.vertical("changes-list").absolute().inset_0());
+  }
+
+  // The selected file's diff, under a bar with its name, counts and the unified / side by side switch.
+  diff(t) {
+    const size = Number(settings().font_size) || 12, height = rowHeight(size);
+    const file = this.files.find((f) => f.path === this.sel);
+    const gutter = Math.ceil(this.gutterChars * charWidth(size)) + 4;
+    const modeBtn = (mode, icon, tip) => div().id(`changes-mode-${mode}`).size(24).flex_none().flex().items_center().justify_center()
+      .rounded(6).cursor_pointer().tooltip(tip)
+      .text_color(this.mode === mode ? t.foreground : t.muted).when(this.mode === mode, (el) => el.bg(t.selected))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { this.mode = mode; cx.notify(); })
+      .child(svg(ICON(icon)).size(14));
+    const bar = h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b_1().border_color(t.border)
+      .child(div().flex_1().min_w(0).truncate().text_size(12).child(file?.path ?? ""))
+      .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
+      .when(Boolean(file?.del), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
+      .child(modeBtn("unified", "rows", "Unified")).child(modeBtn("split", "columns", "Side by side"));
+    if (!file) return v_flex().flex_1().min_h(0).child(bar)
+      .child(div().p(12).text_size(12).text_color(t.dim).child(this.files.length ? "Select a file to see its changes" : ""));
+
+    const num = (n) => div().w(gutter).flex_none().text_right().text_color(t.dim).child(n == null ? "" : String(n));
+    const tint = (el, kind) => el.when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"));
+    const hunk = (r) => div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text);
+    const unified = (r) => r.kind === "@" || r.kind === "" ? hunk(r)
+      : tint(h_flex().w_full().h(height).flex_none().gap(10), r.kind).child(num(r.number ?? r.old)).child(div().flex_1().min_w(0).truncate().child(r.text));
+    const half = (r, side) => !r ? div().flex_1().min_w(0).h_full().bg(t.raised)
+      : tint(h_flex().flex_1().min_w(0).h_full().gap(8), r.kind === " " ? " " : r.kind)
+        .child(num(side === "left" ? r.old : r.number)).child(div().flex_1().min_w(0).truncate().child(r.text));
+    const split = (r) => r.kind !== "pair" ? hunk(r)
+      : h_flex().w_full().h(height).flex_none().child(half(r.left, "left")).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right"));
+
+    const rows = this.mode === "split" ? (this.pairs ??= splitRows(this.rows)) : this.rows;
+    const draw = this.mode === "split" ? split : unified;
+    const id = `changes-diff-${this.mode}-${this.diffKey}`; // a new file starts at its top
+    const listEl = v_virtual_list(id, rows.length, height, (i) => String(i), (range) => rows.slice(range.start, range.end).map(draw)).size_full();
+    const body = this.mode === "split" ? listEl
+      // Unified scrolls sideways for long lines; side by side truncates them.
+      : div().id("changes-diff-x").size_full().overflow_x_scrollbar()
+        .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + gutter + 24)).h_full().child(listEl));
+    return v_flex().flex_1().min_h(0).child(bar)
+      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+        .child(body).child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
+  }
+}
+
+(globalThis.contextPanel ??= {})[MOD] = {
+  // Lays itself out: the panel gives it the whole tab body, unscrolled.
+  fill: true,
+  badge: (ctx) => { trackTurn(ctx); return null; },
+  render: (ctx) => {
+    // A reloaded module starts over with its new code.
+    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab);
+    return ctx.state.view.render(ctx.cx, ctx.width);
+  },
+};
+
+export default class Loader extends View {
+  render() { return div(); } // the panel's loader window
+}
+
+// Run under `herdr-app check`.
+export function check() {
+  const files = parseChanged("M\0a.js\0A\0dir/b c.txt\0D\0img.png\0", "3\t1\ta.js\x0010\t0\tdir/b c.txt\0-\t-\timg.png\0");
+  const want = [{ path: "a.js", status: "M", add: 3, del: 1, binary: false }, { path: "dir/b c.txt", status: "A", add: 10, del: 0, binary: false },
+    { path: "img.png", status: "D", add: 0, del: 0, binary: true }];
+  if (JSON.stringify(files) !== JSON.stringify(want)) throw new Error(`parseChanged: ${JSON.stringify(files)}`);
+  const rows = diffRows(["@@ -10,3 +10,4 @@ fn", " a", "-b", "+B", "+C", " d"]);
+  if (rows[1].old !== 10 || rows[1].number !== 10 || rows[2].old !== 11 || rows[4].number !== 12 || rows[5].old !== 12 || rows[5].number !== 13)
+    throw new Error(`diffRows: ${JSON.stringify(rows)}`);
+  const pairs = splitRows(rows);
+  if (pairs.length !== 5 || pairs[2].left?.text !== "b" || pairs[2].right?.text !== "B" || pairs[3].left || pairs[3].right?.text !== "C")
+    throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
+}
