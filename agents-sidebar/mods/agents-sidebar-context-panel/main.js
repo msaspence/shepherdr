@@ -78,8 +78,7 @@ export default class Panel extends View {
     this.active = "summary";
     this.width = 0;
     this.stat = null; // { cwd, add, del }
-    this.scroll = ScrollHandle.new(); // the tab body's (the list column when split), so a mod can scroll it (ctx.scroll)
-    this.detailScroll = ScrollHandle.new(); // the detail column's (ctx.detailScroll)
+    this.scroll = ScrollHandle.new(); // the tab body's, so a mod can scroll it to the end (ctx.scrollToEnd)
     this.sel = {}; // panel tab -> the selected detail's key, when split
     this.keys = {}; // panel tab -> the detail keys its last render offered
     this.views = {}; // Herdr's panels, nested (cx.new) the first time their tab is shown: id -> Entity | { error }
@@ -168,9 +167,10 @@ export default class Panel extends View {
     this.keys[tab] = new Set(this.offers.map(([k]) => k));
     // The selected row went away: show the first; its row is marked from the next render.
     if (!this.chosen) this.chosen = this.offers[0];
-    const column = (id, child, scroll) => v_flex().id(id).h_full().min_h(0).py(10).px(14).gap(2).overflow_y_scrollbar()
+    const column = (id, child, scroll) => v_flex().id(id).h_full().min_h(0).pt(10).px(14).gap(2).overflow_y_scrollbar()
       .when(Boolean(scroll), (el) => el.track_scroll(scroll))
-      .child(child).child(div().h(0)); // the empty last child is what scrollToEnd reveals
+      // The empty last child is what scrollToEnd reveals; it's the bottom padding, so the very bottom is reached.
+      .child(child).child(div().h(8).flex_none());
     // Wide, the detail column is always there, blank until a row offers one.
     if (!this.split) return column("panel-body", content, this.scroll).flex_1();
     const [key, render] = this.chosen ?? ["none", () => div()];
@@ -180,7 +180,7 @@ export default class Panel extends View {
       .on_resize((sizes) => saveSizes(term, { list: Math.round(sizes[0]) }))
       .child(resizable_panel().size(sizesOf(term).list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
         .child(column("panel-list", content, this.scroll).size_full()))
-      .child(resizable_panel().child(column("panel-detail", this.guard(key, render), this.detailScroll).size_full()));
+      .child(resizable_panel().child(column("panel-detail", this.guard(key, render)).size_full()));
   }
 
   // ctx.detail: offers a row's detail; true when it's the one shown (the selected one if the last render
@@ -242,14 +242,13 @@ export default class Panel extends View {
   // for that mod (kept while the panel lives), width the pane's, show(id) switches the panel to a tab (call
   // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout. split: the pane is wide
   // enough for a detail column; then detail(key, render) offers a row's detail (true when it's shown) and
-  // select(key) picks it (call cx.notify after). scroll / detailScroll: the tab body's (list column's) and the detail
-  // column's ScrollHandles, made in init as handles must be; each column's children are [content, an empty end].
+  // select(key) picks it (call cx.notify after).
   ctx(t, id, cx) {
     const agent = this.agent();
     this.modState ??= {};
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
       state: (this.modState[id] ??= {}), show: (tab) => { this.active = tab; },
-      scrollToEnd: () => this.scroll?.scroll_to_item(1), scroll: this.scroll, detailScroll: this.detailScroll,
+      scrollToEnd: () => this.scroll?.scroll_to_item(1),
       line: (lid, icon, text, right) => this.line(t, lid, icon, text, right),
       split: this.width >= SPLIT, detail: (key, render) => this.offer(`${id}:${key}`, render),
       select: (key) => { this.sel[this.active] = `${id}:${key}`; } };
@@ -257,11 +256,17 @@ export default class Panel extends View {
 
   tabs(t, cx) {
     // A registered mod can name its tab for this agent: title(ctx) (a PR count, say); else its mod.json title.
-    const TABS = tabs().map((x) => {
-      const fn = registry()[x.id]?.title;
-      if (typeof fn !== "function") return x;
-      try { return { ...x, title: fn(this.ctx(t, x.id, cx)) || x.title }; } catch { return x; }
-    });
+    // badge(ctx) (a count, say) is drawn as a pill after the title; null for none.
+    const call = (x, name) => {
+      const fn = registry()[x.id]?.[name];
+      try { return typeof fn === "function" ? fn(this.ctx(t, x.id, cx)) : null; } catch { return null; }
+    };
+    const TABS = tabs().map((x) => ({ ...x, title: call(x, "title") || x.title, badge: call(x, "badge") }));
+    // The foreground at low opacity: lighter than the tab under it in a dark theme (darker in a light one).
+    const pillBg = /^#[0-9a-f]{6}$/i.test(t.foreground) ? `${t.foreground}2e` : t.hover;
+    const label = (x) => h_flex().gap(6).items_center().child(x.title)
+      .when(x.badge != null && x.badge !== "", (el) => el.child(div().px(6).h(17).flex().items_center().rounded_full()
+        .bg(pillBg).text_size(11).text_color(t.foreground).child(String(x.badge))));
     const current = TABS.find((x) => x.id === this.active) ?? TABS[0];
     const select = (id) => (_e, cx) => { this.active = id; this.menuOpen = false; cx.notify(); };
     const bar = h_flex().h(36).px(8).gap(2).flex_none().items_center().border_b_1().border_color(t.border);
@@ -269,12 +274,12 @@ export default class Panel extends View {
     if (this.width && this.tabsW && this.width < this.tabsW + 17) {
       const item = (x) => h_flex().id(`pick-${x.id}`).h(28).px(8).rounded(6).items_center().cursor_pointer()
         .when(x.id === this.active, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
-        .on_click(select(x.id)).child(x.title);
+        .on_click(select(x.id)).child(label(x));
       return bar.child(Popover.new("panel-tab-picker").anchor("top_left").open(Boolean(this.menuOpen))
         .on_open_change((open, cx) => { this.menuOpen = open; cx.notify(); })
         .trigger(h_flex().id("panel-tab-trigger").h(26).px(8).gap(6).rounded(6).items_center().cursor_pointer()
           .hover((s) => s.bg(t.hover))
-          .child(current.title).child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted)))
+          .child(label(current)).child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted)))
         .content(v_flex().w(160).p(4).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_lg()
           .children(TABS.map(item))));
     }
@@ -284,7 +289,7 @@ export default class Panel extends View {
       .text_color(x.id === this.active ? t.foreground : t.muted)
       .when(x.id === this.active, (el) => el.bg(t.selected))
       .when(x.id !== this.active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .on_click(select(x.id)).child(x.title))));
+      .on_click(select(x.id)).child(label(x)))));
   }
 
   summary(t, cx) {

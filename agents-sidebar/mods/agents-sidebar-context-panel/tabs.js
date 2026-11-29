@@ -2,8 +2,8 @@
 //
 // A mod offers a tab (and/or Summary lines) by declaring `"context-panel": { "title": "My tab" }` in its mod.json
 // and registering on a global from its main.js. Mods share one JS runtime, though they can't import each other:
-//   (globalThis.contextPanel ??= {})["<mod>"] = { render?(ctx), summary?(ctx), header?, title?(ctx) };
-// title names the tab for this agent (else mod.json's title).
+//   (globalThis.contextPanel ??= {})["<mod>"] = { render?(ctx), summary?(ctx), header?, title?(ctx), badge?(ctx) };
+// title names the tab for this agent (else mod.json's title); badge, a count say, shows as a pill after it (null: none).
 // render gives the tab's content, summary a line (or lines) for the Summary tab, header an optional label over
 // those lines (a string, or a function of ctx returning one or null). All get ctx = { t, cx, agent, tab, cwd, branch,
 // width, state, show(tab), scrollToEnd(), line(id, icon, text, right?), split, detail(key, render), select(key) }: cx the
