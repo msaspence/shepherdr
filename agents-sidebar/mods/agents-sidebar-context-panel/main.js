@@ -34,7 +34,7 @@ const SPLIT = 560; // from this pane width, a tab whose mod offers details is a 
 const LIST_W = 290; // the list column's starting width when split (draggable; the window keeps where it's left)
 const MIN_COL = 200; // neither column drags narrower than this
 
-// The enabled tabs in the person's order: Summary (always), Herdr's Files, and mods that have registered.
+// The enabled tabs in the person's order: Summary (always), Herdr's Files and Changes, and mods that have registered.
 const tabs = () => {
   const reg = registry();
   return config().filter((c) => c.id === "summary" || (c.on && (HERDR_TABS.has(c.id) || reg[c.id]?.render)))
@@ -199,7 +199,7 @@ export default class Panel extends View {
     return tabs().some((x) => x.id === this.active) ? this.active : "summary";
   }
 
-  // Herdr's own Files panel, the same view its layouts show (it follows the focused pane's folder).
+  // Herdr's own Files or Changes panel, the same view its layouts show (it follows the focused pane's folder).
   herdrTab(t, id, cx) {
     const v = this.views[id];
     if (!v && !checking()) {

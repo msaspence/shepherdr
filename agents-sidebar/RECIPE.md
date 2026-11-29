@@ -37,7 +37,8 @@ Top to bottom, left to right:
   The Summary tab: the agent's folder (`folder.svg`, `~` for home) with an Open In button on the right
   (opens opens-in's menu for that folder), and its git branch (`git-branch.svg`) with the change from
   the base branch on the right, `+added` in `ansi2` and `-removed` in `ansi1` (`dim` when 0). The Files
-  tab is Herdr's own Files panel, on by default; the Changes tab is changes-shepherdr's, in place of Herdr's. Other mods can add their own tabs, and lines under these two (see
+  tab is Herdr's own Files panel, on by default; the Changes tab is changes-shepherdr's. Herdr's own Changes
+  panel is there too as "Herdr Changes", off until turned on in the tab chooser. Other mods can add their own tabs, and lines under these two (see
   Registering a panel tab).
 
 Every row keeps its icon in the same 14px column 16px from the sidebar's edge (8px list margin, 8px row
@@ -192,32 +193,34 @@ Needs `gh` signed in. Avatars are round, check app logos
 rounded 4px (`image(...).size(n).rounded(...)` directly; a rounded parent doesn't clip an image).
 
 **changes-shepherdr** (`mods/changes-shepherdr`, tab "Changes", `fill`): the agent's changed files and the
-selected one's diff. A search box (its input made on first click) filters the files, Enter opens the first. From
+selected one's diff. A toolbar over the files: the scope dropdown (left; its menu 4px below the trigger), then a search box (its input
+made on first click) that filters the files, Enter opens the first. Focused, the search box slides left
+(`transition("left")`) over the scope trigger to the column's start; its right edge stays put. From
 560px the files are a resizable column (260px) beside the diff; narrower, they sit above it, as tall as their
-rows up to half the tab (then they scroll), with a fold button that leaves only the search box, which then
+rows up to half the tab (then they scroll), with a fold button (`panel-top-close.svg` / `panel-top-open.svg`) that leaves only the toolbar, which then
 shows the list over the diff while it has the keyboard (held open while the pointer is over it). The diff bar
-has the path, counts and Unified / Side by side (`rows.svg` / `columns.svg`); side by side pairs each run of
-removed lines with the added lines after it and truncates long lines, unified scrolls sideways. A scope
-dropdown beside the search: Unstaged, Staged, Against the default branch (origin's HEAD, else main/master),
-Against the base branch (the branch's reflog "Created from", else the recent local branch whose merge-base is
-fewest commits behind HEAD; hidden when it's the default), Last agent turn, then the branch's commits since the
-default branch (else the last 20). Each scope is two trees for `git diff A B`: the index is `git write-tree`,
+has the path, counts and one button toggling unified and side by side (it shows `columns.svg` or `rows.svg`,
+the layout it switches to); side by side pairs each run of
+removed lines with the added lines after it and truncates long lines, unified scrolls sideways. Scopes:
+Unstaged, Staged, "Against default (origin/main)" (origin's HEAD, else main/master), "Against base (<base>)"
+(the branch's reflog "Created from", else the recent local branch whose merge-base is fewest commits behind
+HEAD, else the default), Last agent turn, then a `border` line and the commits in `<base>..HEAD`. Each scope is two trees for `git diff A B`: the index is `git write-tree`,
 the working tree a snapshot with untracked files (a copy of the index outside `.git`, `git add -A`,
 `git write-tree`), a commit is its first parent against it. The last turn: on every panel render (its `badge`
 hook) a working agent whose tab's `working_since` is newer than its saved snapshot gets one, kept in
 `shared("agents-sidebar.changes-turns")` (`{ "<terminal>": { root, tree, at } }`); only turns that start while
 the agent's panel is open are seen. Refreshes every 3s while shown; a file's diff reloads only when its trees change.
 
-**Files:** Herdr's shipped `files` mod, nested in the panel with
+**Files and Herdr Changes:** Herdr's shipped `files` and `changes` mods, nested in the panel with
 `cx.new(ViewClass, {})` the first time their tab is shown (each panel keeps its own copy, which follows the
 focused pane's folder as it does in Herdr's layouts). A mod can import only its own files, so the panel copies
-its `main.js` (a single file importing only `gpui-kit`, `gpui-base` and `herdr`) into its own folder as
-`herdr-files.js` (git-ignored) with `readTextFile` / `writeTextFile`, rewriting it when
+each one's `main.js` (a single file importing only `gpui-kit`, `gpui-base` and `herdr`) into its own folder as
+`herdr-files.js` / `herdr-changes.js` (git-ignored) with `readTextFile` / `writeTextFile`, rewriting it when
 Herdr's differs, then `import()`s it. A Herdr update shows once the panel mod reloads.
 
 **Choosing tabs:** the palette's "Context panel: choose tabs" (`mod.open { name: "agents-sidebar-context-panel" }`,
 a 440×420 dialog like opens-in's) reads every `mods/*/mod.json` for `context-panel` and lists Summary (built
-in, always on), Files ("From Herdr") and each tab mod, each with a switch and a drag grip. New mods start on; the list and order are
+in, always on), Files and Herdr Changes ("From Herdr") and each tab mod, each with a switch and a drag grip. New mods start on; the list and order are
 `shared("agents-sidebar.context-panel-tabs")` (`[{ id, title, on }]`). A turned-off mod adds neither its tab nor
 its Summary lines. A mod's code only runs once a copy of it is shown, so the panel (when it opens) and the
 dialog (when it opens, or a mod is switched on) open each enabled mod that hasn't registered, or whose

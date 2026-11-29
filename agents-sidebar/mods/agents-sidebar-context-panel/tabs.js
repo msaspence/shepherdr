@@ -21,10 +21,11 @@ export const MOD = "agents-sidebar-context-panel";
 export const KEY = "agents-sidebar.context-panel-tabs";
 const LOADED = "agents-sidebar.context-panel-loaded"; // bumped after mods load, so every panel redraws with them
 const LOAD_MS = 500; // how long a mod's loader window stays open
-// Built in, on until turned off: Summary (always on) and Herdr's own Files panel (changes-shepherdr replaces its Changes).
-const BUILTIN = [{ id: "summary", title: "Summary", on: true }, { id: "files", title: "Files", on: true }];
+// Built in: Summary (always on) and Herdr's own Files and Changes panels. Herdr's Changes starts off:
+// changes-shepherdr's tab takes its place unless it's turned back on.
+const BUILTIN = [{ id: "summary", title: "Summary", on: true }, { id: "files", title: "Files", on: true }, { id: "changes", title: "Herdr Changes", on: false }];
 export const isBuiltin = (id) => BUILTIN.some((b) => b.id === id);
-export const HERDR_TABS = new Set(["files"]);
+export const HERDR_TABS = new Set(["files", "changes"]);
 
 export const registry = () => globalThis.contextPanel ?? {};
 // The saved list, with any built-in tab it doesn't have yet added at the end.
@@ -85,8 +86,8 @@ export async function loadTabMods(cx, mods) {
   });
 }
 
-// Herdr's Files panel as a view to nest (cx.new). A mod can only import its own files, so each one's
-// main.js (one file, importing only gpui-kit, gpui-base and herdr) is copied here as herdr-files.js (git-ignored)
+// Herdr's Files and Changes panels as views to nest (cx.new). A mod can only import its own files, so each one's
+// main.js (one file, importing only gpui-kit, gpui-base and herdr) is copied here as herdr-<name>.js (git-ignored)
 // and imported; the copy is rewritten when Herdr ships a new version, which loads when this mod next reloads.
 const views = new Map(); // name -> Promise<ViewClass>
 export function herdrView(name) {
@@ -97,7 +98,7 @@ export function herdrView(name) {
       const path = `${appHome()}/mods/${MOD}/herdr-${name}.js`;
       const old = await readTextFile(path);
       if (old !== src) await writeTextFile(path, src, old);
-      return (await import("./herdr-files.js")).default;
+      return (await (name === "files" ? import("./herdr-files.js") : import("./herdr-changes.js"))).default;
     })();
     load.catch(() => views.delete(name)); // try again next time
     views.set(name, load);

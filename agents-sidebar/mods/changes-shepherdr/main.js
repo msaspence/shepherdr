@@ -71,15 +71,14 @@ async function baseBranch(root, branch, def) {
   return best ?? def;
 }
 
-// The branch's own commits (since the default branch), else the last 20.
-async function commitsOf(root, def) {
+// The commits between the base branch and HEAD.
+async function commitsOf(root, base) {
   const parse = (out) => (out ?? "").split("\n").filter(Boolean).map((l) => {
     const [hash, parents, short, subject] = l.split("\x1f");
     return { hash, parent: parents.split(" ")[0] || EMPTY, short, subject };
   });
   const fmt = "--format=%H%x1f%P%x1f%h%x1f%s";
-  const own = def ? parse(await tryGit(root, ["log", fmt, "-n", "50", `${def}..HEAD`])) : [];
-  return own.length ? own : parse(await tryGit(root, ["log", fmt, "-n", "20", "HEAD"]));
+  return base ? parse(await tryGit(root, ["log", fmt, "-n", "100", `${base}..HEAD`])) : [];
 }
 
 // `--name-status -z` and `--numstat -z` of the same diff -> [{ path, status, add, del, binary }].
@@ -159,8 +158,10 @@ const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 
 // released when the panel's loader window closes, and so are timers started from a render. Handles made in event
 // handlers last, so the search box's input is made on its first click.
 class Changes {
-  constructor(tab) {
-    this.tab = tab;
+  // sizes: measured sizes, kept in the panel's state for this mod (an element reports only when its size changes,
+  // so a reloaded module wouldn't hear them again).
+  constructor(tab, sizes) {
+    this.tab = tab; this.sz = sizes;
     this.scope = "unstaged";
     this.mode = "unified"; // or "split"
     this.files = []; this.options = []; this.query = ""; this.at = 0;
@@ -215,12 +216,12 @@ class Changes {
           this.refs = { def, base: await baseBranch(root, branch, def) };
         }
         const { def, base } = this.refs;
-        const commits = await commitsOf(root, def);
+        const commits = await commitsOf(root, base);
         this.options = [
           { id: "unstaged", label: "Unstaged" },
           { id: "staged", label: "Staged" },
-          ...(def ? [{ id: "default", ref: def, label: `Against ${def}` }] : []),
-          ...(base && base !== def ? [{ id: "base", ref: base, label: `Against ${base} (base)` }] : []),
+          ...(def ? [{ id: "default", ref: def, label: `Against default (${def})` }] : []),
+          ...(base ? [{ id: "base", ref: base, label: `Against base (${base})` }] : []),
           { id: "turn", label: "Last agent turn" },
           ...commits.map((c) => ({ id: `commit:${c.hash}`, a: c.parent, b: c.hash, short: c.short, label: c.subject })),
         ];
@@ -316,7 +317,8 @@ class Changes {
           .child(listEl))));
   }
 
-  // The search box, the scope menu, and narrow, the fold button.
+  // The scope menu, the search box, and narrow, the fold button. Focused, the search box slides over the
+  // scope menu to the column's full width (less the fold button).
   toolbar(t, narrow) {
     const opt = this.options.find((o) => o.id === this.scope);
     const label = opt ? (opt.short ? `${opt.short} ${opt.label}` : opt.label) : "Unstaged";
@@ -326,29 +328,38 @@ class Changes {
       .when(Boolean(o.short), (el) => el.child(div().flex_none().text_color(t.dim).font_family(settings().font_family ?? "JetBrains Mono").text_size(11).child(o.short)))
       .child(div().flex_1().min_w(0).truncate().child(o.label));
     const commits = this.options.filter((o) => o.short);
-    return h_flex().h(40).flex_none().px(8).gap(6).items_center().border_b_1().border_color(t.border)
-      .child(h_flex().id("changes-search").flex_1().min_w(0).h(28).px(8).gap(6).items_center().rounded(7).border_1()
-        .border_color(this.typing ? t.accent : t.border).cursor_text()
-        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); if (!this.input) this.makeInput(cx); })
-        .child(svg(CHROME("search")).size(13).flex_none().text_color(t.muted))
-        .child(this.input ? Input.new(this.input).flex_1().h_full().text_size(12)
-          : div().flex_1().text_size(12).text_color(t.muted).child("Filter files")))
-      .child(Popover.new("changes-scope").anchor("top_right").open(Boolean(this.scopeOpen))
+    const size = (key) => (s, cx) => { if (s.width !== this.sz[key]) { this.sz[key] = s.width; cx.notify(); } };
+    const zoom = Number(settings().zoom) || 1;
+    // Where the search box starts: after the scope menu, or (focused) at the bar's start. It ends before the fold button.
+    const pad = 8, gap = 6, menuW = this.sz.menuW ? this.sz.menuW / zoom : 110;
+    const left = this.typing ? pad : pad + menuW + gap;
+    return h_flex().id("changes-bar").h(40).flex_none().px(pad).gap(gap).items_center().relative().border_b_1().border_color(t.border)
+      .child(div().id("changes-scope-box").flex_none().on_size_change(size("menuW")).child(Popover.new("changes-scope").anchor("top_left").open(Boolean(this.scopeOpen))
         .on_open_change((open, cx) => { this.scopeOpen = open; cx.notify(); })
-        .trigger(h_flex().id("changes-scope-trigger").h(28).max_w(170).px(8).gap(4).rounded(7).items_center().cursor_pointer()
+        .trigger(h_flex().id("changes-scope-trigger").flex_none().h(28).max_w(170).px(8).gap(4).rounded(7).items_center().cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip("What to compare")
           .child(div().min_w(0).truncate().text_size(12).child(label))
           .child(svg(CHROME("chevron-down")).size(12).flex_none().text_color(t.muted)))
-        .content(v_flex().id("changes-scope-menu").w(300).max_h(420).overflow_y_scroll().p(4).gap(2).rounded(8).bg(t.popover)
+        .content(div().pt(4).child(v_flex().id("changes-scope-menu").w(300).max_h(420).overflow_y_scroll().p(4).gap(2).rounded(8).bg(t.popover)
           .border_1().border_color(t.border).shadow_lg()
           .children(this.options.filter((o) => !o.short).map(item))
-          .when(commits.length > 0, (el) => el.child(div().px(8).pt(8).pb(4).text_size(11).text_color(t.dim).child("Commits")))
-          .children(commits.map(item))))
+          .when(commits.length > 0, (el) => el.child(div().h(1).my(4).flex_none().bg(t.border))
+            .child(div().px(8).pt(4).pb(2).text_size(11).text_color(t.dim).child("Commits")))
+          .children(commits.map(item))))))
+      .child(div().flex_1())
       .when(narrow, (el) => el.child(div().id("changes-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip(this.collapsed ? "Show files" : "Hide files")
         .on_click((_e, cx) => { this.collapsed = !this.collapsed; cx.notify(); })
-        .child(svg(this.collapsed ? CHROME("chevron-down") : ICON("chevron-up")).size(14))));
+        .child(svg(ICON(this.collapsed ? "panel-top-open" : "panel-top-close")).size(15))))
+      .child(h_flex().id("changes-search").absolute().top(5).h(28).left(left).right(narrow ? pad + 26 + gap : pad)
+        .transition("left", { duration: 160, easing: "ease-out" })
+        .px(8).gap(6).items_center().rounded(7).border_1().bg(t.chrome)
+        .border_color(this.typing ? t.accent : t.border).cursor_text()
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); if (!this.input) this.makeInput(cx); })
+        .child(svg(CHROME("search")).size(13).flex_none().text_color(t.muted))
+        .child(this.input ? Input.new(this.input).flex_1().min_w(0).h_full().text_size(12)
+          : div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child("Filter files")));
   }
 
   // The changed files that match the search; height: fixed (narrow), else it fills its column.
@@ -377,17 +388,18 @@ class Changes {
     const size = Number(settings().font_size) || 12, height = rowHeight(size);
     const file = this.files.find((f) => f.path === this.sel);
     const gutter = Math.ceil(this.gutterChars * charWidth(size)) + 4;
-    const modeBtn = (mode, icon, tip) => div().id(`changes-mode-${mode}`).size(24).flex_none().flex().items_center().justify_center()
-      .rounded(6).cursor_pointer().tooltip(tip)
-      .text_color(this.mode === mode ? t.foreground : t.muted).when(this.mode === mode, (el) => el.bg(t.selected))
+    // One button: shows the layout it switches to.
+    const sideBySide = this.mode === "split";
+    const modeBtn = div().id("changes-mode").size(24).flex_none().flex().items_center().justify_center()
+      .rounded(6).cursor_pointer().tooltip(sideBySide ? "Unified" : "Side by side").text_color(t.muted)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { this.mode = mode; cx.notify(); })
-      .child(svg(ICON(icon)).size(14));
+      .on_click((_e, cx) => { this.mode = sideBySide ? "unified" : "split"; cx.notify(); })
+      .child(svg(ICON(sideBySide ? "rows" : "columns")).size(14));
     const bar = h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b_1().border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(12).child(file?.path ?? ""))
       .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
       .when(Boolean(file?.del), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
-      .child(modeBtn("unified", "rows", "Unified")).child(modeBtn("split", "columns", "Side by side"));
+      .child(modeBtn);
     if (!file) return v_flex().flex_1().min_h(0).child(bar)
       .child(div().p(12).text_size(12).text_color(t.dim).child(this.files.length ? "Select a file to see its changes" : ""));
 
@@ -422,7 +434,7 @@ class Changes {
   badge: (ctx) => { trackTurn(ctx); return null; },
   render: (ctx) => {
     // A reloaded module starts over with its new code.
-    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab);
+    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}));
     return ctx.state.view.render(ctx.cx, ctx.width);
   },
 };
