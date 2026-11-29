@@ -206,7 +206,11 @@ rows up to half the tab (then they scroll), with a fold button (`panel-top-close
 shows the list over the diff while it has the keyboard (held open while the pointer is over it). The diff bar
 has the path, counts and one button toggling unified and side by side (it shows `columns.svg` or `rows.svg`,
 the layout it switches to); side by side pairs each run of
-removed lines with the added lines after it and truncates long lines, unified scrolls sideways. Scopes:
+removed lines with the added lines after it and truncates long lines, unified scrolls sideways. Code is
+highlighted by `syntax.js`, a line tokenizer picked by file extension (C-like, `#`-comment, `--`-comment and
+markup families; one shared keyword list): keywords `ansi5`, strings `ansi3`, numbers and types `ansi6`, calls
+and tags `ansi4`, comments `dim`. Block comments carry over lines separately for the old and new sides, and
+reset at each hunk. Herdr's `Editor` highlights too, but only as a whole editor, not inside list rows. Scopes:
 Unstaged, Staged, "Against default (origin/main)" (origin's HEAD, else main/master), "Against base (<base>)"
 (the branch's reflog "Created from", else the recent local branch whose merge-base is fewest commits behind
 HEAD, else the default), Last agent turn, then a `border` line and the commits in `<base>..HEAD`. Each scope is two trees for `git diff A B`: the index is `git write-tree`,
