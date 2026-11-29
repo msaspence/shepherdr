@@ -158,7 +158,7 @@ export default class Panel extends View {
   }
 
   // A mod's tab, or Summary. Wide, rows that offer a detail (ctx.detail) make it a list beside the selected row's
-  // detail, split by a border from the tab bar to the bottom; with none offered, one column.
+  // detail, split by a border from the tab bar to the bottom; with none offered, the detail column is blank.
   body(t, cx) {
     const tab = this.active;
     this.split = this.width >= SPLIT;
@@ -171,8 +171,9 @@ export default class Panel extends View {
     const column = (id, child, scroll) => v_flex().id(id).h_full().min_h(0).py(10).px(14).gap(2).overflow_y_scrollbar()
       .when(Boolean(scroll), (el) => el.track_scroll(scroll))
       .child(child).child(div().h(0)); // the empty last child is what scrollToEnd reveals
-    if (!this.chosen) return column("panel-body", content, this.scroll).flex_1();
-    const [key, render] = this.chosen;
+    // Wide, the detail column is always there, blank until a row offers one.
+    if (!this.split) return column("panel-body", content, this.scroll).flex_1();
+    const [key, render] = this.chosen ?? ["none", () => div()];
     // Per agent: the window keeps a group's sizes by its id, and the saved width covers a restart.
     const term = this.agent()?.terminal;
     return h_resizable(`panel-split-${term}`).flex_1().min_h(0)
