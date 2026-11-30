@@ -189,8 +189,7 @@ export default class SideAgents extends Agents {
     const i = order.indexOf(cur);
     const addr = order[i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n];
     this.nav = { order, addr, at: now };
-    // A pending chat (agents-base.js) has no terminal yet: its address is its pane.
-    run("pane.focus", this.order.find((a) => a.address === addr)?.pending ? { pane: addr } : { terminal: addr });
+    run("pane.focus", { terminal: addr });
   }
 
   peek(addr) {

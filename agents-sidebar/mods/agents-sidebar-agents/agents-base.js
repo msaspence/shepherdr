@@ -247,22 +247,7 @@ export default class Agents extends View {
     let list = allAgents.filter((a) => a.space === activeSpace && !settled.has(a.tab));
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const allPanes = panes();
-    // A new shepherdr-chat starts its host terminal (the agent) on its first message, so until then its tab has
-    // no agent: list the chat pane itself as an idle row. `pending` rows have a pane id for an address.
-    const hosted = new Set(allAgents.map((a) => a.tab));
-    const activeSpaceInfo = spaces().find((x) => x.id === activeSpace);
-    const activeTabs = new Map((activeSpaceInfo?.tabs ?? []).map((tab) => [tab.id, tab]));
-    const known = shared("new-menu.agents")?.[""] ?? [];
-    for (const p of allPanes) {
-      const tab = activeTabs.get(p.tab);
-      if (p.mod !== "shepherdr-chat" || !tab || tab.settled || hosted.has(p.tab)) continue;
-      hosted.add(p.tab);
-      list.push({
-        address: p.pane, pane: p.pane, tab: p.tab, space: activeSpace, space_name: activeSpaceInfo.name,
-        status: "idle", program: known.find((k) => k.key === tab.name) ?? null, title: tab.name,
-        pane_name: p.name, seq: 0, pinned: false, focused: p.focused, pending: true,
-      });
-    }
+    // A new shepherdr-chat starts its host terminal (the agent) on its first message, so it gets no row until then.
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
@@ -285,7 +270,7 @@ export default class Agents extends View {
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
     this.order = list;
-    setAgentOrder(list.filter((a) => !a.pending).map((a) => a.address));
+    setAgentOrder(list.map((a) => a.address));
     // with a mod pane focused (a chat), the shown tab's agents count as selected.
     const ft = focused()?.tab;
     const tabFocused = list.some((a) => a.tab === ft && a.focused);
@@ -357,7 +342,7 @@ export default class Agents extends View {
     const space = spaces().find((x) => x.id === (current?.space ?? activeSpace));
     const spaceTabs = new Set((space?.tabs ?? []).map((tab) => tab.id));
     const activeCwd = !space || space.machine ? null
-      : (current && !current.pending ? allPanes.find((p) => p.pane === current.pane)?.cwd
+      : (current ? allPanes.find((p) => p.pane === current.pane)?.cwd
         : allPanes.find((p) => spaceTabs.has(p.tab) && p.cwd)?.cwd || space.folder || home()) || null;
     if (shared("agents-sidebar.active-cwd") !== activeCwd) setShared("agents-sidebar.active-cwd", activeCwd);
 
@@ -448,7 +433,7 @@ export default class Agents extends View {
           : div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
-        .when(this.hovered === a.address && !a.pending, el => el.child(pin))
+        .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(div()
           .id(`archive-${a.address}`)
