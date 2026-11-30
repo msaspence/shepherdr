@@ -458,7 +458,11 @@ class Changes {
     });
     return div().relative().min_h(0).when(height == null, (e) => e.flex_1()).when(height != null, (e) => e.h(height).flex_none())
       .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(4)
-        .children(rows).when(!files.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim).child(empty))))
+        .children(rows).when(!files.length, (e) => e.child(h_flex().p(8).gap(6).items_center().text_size(12).text_color(t.dim)
+          // Loading gets the agents list's spinner (its opacity loop keeps the frames coming).
+          .when(!this.error && this.key == null, (el) => el.child(svg(CHROME("spinner")).size(12).flex_none().spin(900)
+            .loop("opacity", { from: 0.97, to: 1, period: 1000 })))
+          .child(empty))))
       .child(Scrollbar.vertical("changes-list").absolute().inset_0());
   }
 
