@@ -353,7 +353,9 @@ export default class HerdrChat extends View {
     const s = this.store.state;
     if (s.sessionName) return s.sessionName;
     if (s.title) return s.title;
-    const first = this.store.items.find((it) => it.kind === "user" && (it.text?.trim() || skillsOf(it).length));
+    // Local edit: a held chat's first message waits in pendingSends while launch runs: name the tab from it now.
+    const first = this.store.items.find((it) => it.kind === "user" && (it.text?.trim() || skillsOf(it).length))
+      ?? this.pendingSends.find((it) => it.text?.trim());
     if (first) {
       const line = (first.text.trim() ? first.text : typedText(first)).replace(/<hc [^>]*>|<\/hc>/g, "").trim().split("\n")[0].replace(/\s+/g, " ");
       return line.length > 120 ? line.slice(0, 119).trimEnd() + "…" : line;
