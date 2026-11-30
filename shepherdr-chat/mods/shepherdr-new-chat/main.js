@@ -246,8 +246,8 @@ async function stillRuns(address, cfg, group, cx) {
 class Commands {
   constructor(cx) {
     // After an install (which reloads this mod) or at start: an update that ran, chats on older
-    // code. No release lookup: upstream herdr-chat's installer would overwrite this fork's host patch
-    // (shepherdr-chat/host.patch); pull upstream changes in by hand.
+    // code. No release lookup: its Update installs upstream herdr-chat, not this fork
+    // (shepherdr-chat/RECIPE.md); pull upstream changes in by hand.
     const updates = async () => {
       try {
         await checkRunning();

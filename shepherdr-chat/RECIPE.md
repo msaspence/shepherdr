@@ -2,7 +2,8 @@
 
 A fork of [herdr-chat](https://github.com/ChmaraX/herdr-chat) 0.6.0 (MIT, see `LICENSE`): a native GUI
 chat for Claude Code, Codex and Pi in a Herdr tab. Only the mods are forked; the host (the Node program
-each chat talks to) is still herdr-chat's install, with `host.patch` applied.
+each chat talks to) is herdr-chat 0.6.0's release with `host.patch` applied, kept apart from herdr-chat's
+own install in `~/.local/share/shepherdr-chat/0.6.0` so the two run side by side.
 
 ## Mods
 
@@ -29,19 +30,23 @@ Marked `Local edit:` in the code.
 - **Agents list:** the sidebar drawer (hover the rail), a 44px rail lined up with the full list,
   shared folds, pane names first, no per-row kind icons.
 - **Menu:** a space's Folder….
-- **New chat:** agents start in the space's folder; no upstream release check (its installer would
-  undo `host.patch`).
+- **New chat:** agents start in the space's folder; no upstream release check (its Update
+  installs herdr-chat, not the fork).
 - **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
   limits passed to the footer, no cost estimate.
 
 ## Installing
 
-1. Install herdr-chat 0.6.0 once, for its host:
-   `curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-chat/main/install.sh | sh -s -- --version 0.6.0`.
-2. Patch the host: `patch -p1 -d ~/.local/share/herdr-chat/current < host.patch`.
-3. Copy (or symlink) each folder under `mods/` into `~/.config/herdr-app/mods/`, and move the installer's
-   `mods/chat/config.json` into `mods/shepherdr-chat/`.
+1. The host: unpack herdr-chat's 0.6.0 release
+   (`https://github.com/ChmaraX/herdr-chat/releases/download/v0.6.0/herdr-chat-0.6.0.tar.gz`) into
+   `~/.local/share/shepherdr-chat/0.6.0`, then
+   `patch -p1 -d ~/.local/share/shepherdr-chat/0.6.0 < host.patch`.
+2. Copy (or symlink) each folder under `mods/` into `~/.config/herdr-app/mods/`.
+3. Write `mods/shepherdr-chat/config.json`: `{"host": "~/.local/share/shepherdr-chat/0.6.0/bin/herdr-chat-host",
+   "node": …, "hc": …, "claude": …, "version": "0.6.0", "build": "de9f121ba161"}` (absolute paths; the shape
+   herdr-chat's installer writes for `mods/chat`).
 4. `herdr-app check ~/.config/herdr-app/mods/<mod>` for each.
 
-Don't run herdr-chat's update command afterwards: it replaces the host and reinstalls upstream's mods.
-To take an upstream change, diff its release against `herdr-app/mods/` in the install and port it by hand.
+Upstream herdr-chat can stay installed alongside (its `chat`, `new-chat`, …), and updating it doesn't
+touch the fork. Both hosts keep their state in `data/herdr-chat/`. To take an upstream change, diff its
+release's `herdr-app/mods/` and port it by hand.
