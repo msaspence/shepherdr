@@ -297,6 +297,9 @@ export class Connection {
     const env = { ...agent.env, ...(this.o.hostEnv ?? {}) };
     if (cfg.node) env.HERDR_CHAT_NODE = cfg.node;
     const session = this.o.session ?? entry?.sessionFile ?? null;
+    // Local edit: the registry's session resumes in the folder it ran in (a worktree launch made), not the props'
+    // folder: claude --resume only finds a session from its own folder, and the agent belongs in its worktree.
+    if (!this.o.session && entry?.sessionFile && entry.cwd) this.o.cwd = entry.cwd;
     const args = [
       // No --name: the registry and the herdr-chat.chat label identify it, and
       // Herdr's toasts then show the title the host sets (OSC 0). No herdr.*
