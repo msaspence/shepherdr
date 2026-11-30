@@ -8,7 +8,7 @@ import { div } from "gpui-kit";
 import { appHome, layout, props, setShared, shared, theme } from "herdr";
 import { readdir } from "fs/promises";
 
-// The mods installed in this Herdr home: herdr-chat's (chat-menu, new-chat) are used when present.
+// The mods installed in this Herdr home: shepherdr-chat's (shepherdr-chat-menu, shepherdr-new-chat) are used when present.
 // loadMods() reads the folder; until then hasMod() is false, so the fallbacks apply.
 const MODS = new Set();
 export async function loadMods() {
@@ -16,8 +16,8 @@ export async function loadMods() {
   for (const m of await readdir(`${appHome()}/mods`).catch(() => [])) MODS.add(m);
 }
 export const hasMod = (name) => MODS.has(name);
-// The right-click menu for a space or terminal: herdr-chat's when installed (more items), else Herdr's.
-export const menuMod = () => (hasMod("chat-menu") ? "chat-menu" : "menu");
+// The right-click menu for a space or terminal: shepherdr-chat's when installed (more items), else Herdr's.
+export const menuMod = () => (hasMod("shepherdr-chat-menu") ? "shepherdr-chat-menu" : "menu");
 
 // The rail's width (agents-base.js RAIL) and the width below which the sidebar is the rail
 // (agents-sidebar-agents EXPANDED_MIN).

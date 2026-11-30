@@ -28,7 +28,7 @@ Top to bottom, left to right:
     since its state changed (11px, `dim`), and an archive button. Pinned agents come first. Last, a
     "New agent" row with a +.
   - **Footer** (a `border` line above): Settings and Add machine.
-- **Work area:** the active tab, unframed. With herdr-chat, a chat tab is the chat itself.
+- **Work area:** the active tab, unframed. With shepherdr-chat, a chat tab is the chat itself.
 - **Context panel** (optional, per agent): a 340px pane on the right of the agent's tab, opened from the
   title bar's panel button (`workspace-chrome/panel-right.svg`, right of the Open In icons). Tabs across
   the top (36px, `selected` behind the active one, no line under them); once the pane is narrower than
@@ -139,11 +139,11 @@ of the sidebar's blocks with `props.peek`), `shared`/`setShared` (`agents-sideba
 `space.select`, `space.new`, `space.move`, `app.settings`, `mod.open`. The spaces panel runs `git` and
 `hc` like the shipped one. Icons are the shipped `mods/workspace-chrome/*.svg`.
 
-**Optional, herdr-chat:** with its `chat-menu` installed, right-click menus use it instead of the
-shipped `menu`; with `new-chat`, New agent starts Claude, Codex and Pi as chats; chat sub-agents open as
-the chat. To get herdr-chat's terminal menu and its new-chat commands in this layout, add to the root:
-`"terminal_menu": "chat-menu"` and
-`"floating": [{ "id": "new-chat-commands", "content": { "mod": "new-chat", "props": { "role": "commands" } }, "edge": "bottom", "align": "start" }]`.
+**Optional, shepherdr-chat:** with its `shepherdr-chat-menu` installed, right-click menus use it instead of the
+shipped `menu`; with `shepherdr-new-chat`, New agent starts Claude, Codex and Pi as chats; chat sub-agents open as
+the chat. To get shepherdr-chat's terminal menu and its shepherdr-new-chat commands in this layout, add to the root:
+`"terminal_menu": "shepherdr-chat-menu"` and
+`"floating": [{ "id": "shepherdr-new-chat-commands", "content": { "mod": "shepherdr-new-chat", "props": { "role": "commands" } }, "edge": "bottom", "align": "start" }]`.
 
 **Registering a panel tab** from another mod. Mods can't import each other or draw inside each other,
 but they share one JS runtime. A tab mod offers itself in its `mod.json` with
@@ -278,4 +278,4 @@ the dialog or a new panel opens. A tab or line that throws shows its error in it
   row-resize cursor and no hover flashes.
 - Squeezing the spaces panel below 72px shows the dropdown; its menu ends with New space.
 - A mod with a `"sidebar"` entry in its `mod.json` gets an item in the slot within 30 seconds.
-- Without herdr-chat installed, right-click menus and New agent still work.
+- Without shepherdr-chat installed, right-click menus and New agent still work.

@@ -18,24 +18,24 @@ let items = []; // registered sidebar items, every copy's
 
 // The last agents each machine reported (new-menu's key, so both menus warm each other).
 const KNOWN = "new-menu.agents";
-// With herdr-chat installed, these start as its GUI chat (new-chat's commands); otherwise, and for the rest
+// With shepherdr-chat installed, these start as its GUI chat (shepherdr-new-chat's commands); otherwise, and for the rest
 // and other machines' spaces, they run as terminals.
 const CHAT = new Set(["claude", "codex", "pi"]);
-const startAgent = (a, space) => CHAT.has(a.key) && !space?.machine && hasMod("new-chat")
-  ? (setShared(NEW_CHAT, { at: Date.now(), from: chatPanes() }), run(`new-chat.${a.key}`))
+const startAgent = (a, space) => CHAT.has(a.key) && !space?.machine && hasMod("shepherdr-new-chat")
+  ? (setShared(NEW_CHAT, { at: Date.now(), from: chatPanes() }), run(`shepherdr-new-chat.${a.key}`))
   : run("tab.new", { name: a.name, space: space?.id, argv: a.run, ...(space ? { folder: shared("space.dirs")?.[space.id] ?? space.folder } : {}) });
 // A new chat focuses its composer before Herdr hands its pane the keyboard, then retries 400 ms later.
 // The chat panes that existed before it started, so the main copy's render can hand it the keyboard on arrival.
 const NEW_CHAT = "agents-sidebar.new-chat";
-const chatPanes = () => panes().filter((p) => p.mod === "chat").map((p) => p.pane);
+const chatPanes = () => panes().filter((p) => p.mod === "shepherdr-chat").map((p) => p.pane);
 function focusNewChat() {
   const want = shared(NEW_CHAT);
   if (!want) return;
   const late = Date.now() - want.at > 5000; // it never came; don't grab some later chat
-  const fresh = !late && panes().find((p) => p.mod === "chat" && p.focused && !want.from.includes(p.pane));
+  const fresh = !late && panes().find((p) => p.mod === "shepherdr-chat" && p.focused && !want.from.includes(p.pane));
   if (!fresh && !late) return;
   setShared(NEW_CHAT, null);
-  if (fresh) run("chat.focus");
+  if (fresh) run("shepherdr-chat.focus");
 }
 const installed = () => (shared(KNOWN)?.[spaces().find((s) => s.active)?.machine ?? ""] ?? []).filter((a) => a.installed);
 
@@ -130,7 +130,7 @@ export function openChatPeek(addr) {
   run("overlay.close", { id: "terminal-peek" });
   if (shown) closeOverlay(shown);
   const provider = t.labels["herdr-chat.provider"];
-  shown = openOverlay({ mod: "chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: addr, ...(provider ? { provider } : {}) } });
+  shown = openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: addr, ...(provider ? { provider } : {}) } });
   return true;
 }
 

@@ -2,7 +2,7 @@
 // A host keeps the code it started with; the mods reload at once. So after an
 // install the chat compares its host (the welcome) with the install
 // (config.json) and, once the person asks (this chat's bar, /reload, or
-// new-chat's question for every chat), restarts its host on the same session
+// shepherdr-new-chat's question for every chat), restarts its host on the same session
 // as soon as the chat is quiet. A sub-agent's host is its parent's: never.
 // One try per install build: a host that comes back on another build is left.
 //
@@ -13,13 +13,13 @@
 import { shared, terminals } from "herdr";
 import { readConfig } from "./connection.js";
 
-/** The build the person asked every chat to restart on (new-chat's question sets it; the same key there). */
+/** The build the person asked every chat to restart on (shepherdr-new-chat's question sets it; the same key there). */
 const RESTART_ALL = "herdr-chat.update.restart";
 
 /**
  * Older than the install: other code, and started before the install (a host
  * started after it runs what is there; in a clone, edited code isn't an update
- * until ./install.sh). A host before 0.3 sends no build. new-chat has the same rule.
+ * until ./install.sh). A host before 0.3 sends no build. shepherdr-new-chat has the same rule.
  */
 export function older(host, cfg) {
   return Boolean(cfg?.build && host) && host.build !== cfg.build && !(host.startedAt > Number(cfg.installedAt ?? 0));

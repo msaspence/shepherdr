@@ -10,7 +10,7 @@
 // 2. "Restart N chats on X?": after an install, chats whose host started
 //    before it and runs other code (its registry's build and start, against
 //    config.json's build and installedAt). Restart sets the shared RESTART_ALL
-//    key; each chat (mods/chat/update.js) restarts its host on the same
+//    key; each chat (mods/shepherdr-chat/update.js) restarts its host on the same
 //    session as soon as it is quiet. Later leaves a bar in each of them.
 //
 // The floating block (main.js Commands) checks; the dialog is an overlay of
@@ -21,7 +21,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { appHome, closeOverlay, hc, home, notify, openOverlay, props, readTextFile, run, setShared, shared, terminals, theme } from "herdr";
 
 const REPO = "ChmaraX/herdr-chat";
-const RESTART_ALL = "herdr-chat.update.restart"; // a build every chat restarts on (mods/chat/update.js has the same key)
+const RESTART_ALL = "herdr-chat.update.restart"; // a build every chat restarts on (mods/shepherdr-chat/update.js has the same key)
 const LATER = "herdr-chat.update.later"; // a build the person said Later to: no question, the chats' bars stay
 const CHECKED = "herdr-chat.update.checked"; // ms of the last release lookup (or Later)
 const RUNNING = "herdr-chat.update.running"; // {terminal, version}: an update started from the dialog, until its terminal ends
@@ -32,7 +32,7 @@ const VERSION = /^\d+\.\d+\.\d+$/; // the only release tags offered (it goes on 
 async function readJson(path) {
   try { return JSON.parse((await readTextFile(path)) ?? "{}") ?? {}; } catch { return {}; }
 }
-const config = () => readJson(`${appHome()}/mods/chat/config.json`);
+const config = () => readJson(`${appHome()}/mods/shepherdr-chat/config.json`);
 const stateDir = () => `${appHome()}/data/herdr-chat`;
 /** The person's update settings: data/herdr-chat/settings.json "updates". {check: false} turns the lookup off; feed: another URL (a mirror, the tests). */
 async function prefs() {
@@ -52,7 +52,7 @@ export function newer(a, b) {
  * A host older than the install: other code, started before the install. (A host
  * started after it runs whatever is there: in a clone, edited code is not an
  * update until ./install.sh.) Hosts before 0.3 record no build. The chat has the
- * same rule (mods/chat/update.js).
+ * same rule (mods/shepherdr-chat/update.js).
  */
 const older = (reg, cfg) => Boolean(cfg.build) && reg.build !== cfg.build && !(reg.startedAt > Number(cfg.installedAt ?? 0));
 
@@ -67,7 +67,7 @@ async function olderChats(cfg) {
   return out;
 }
 
-const dialog = (p) => openOverlay({ mod: "new-chat", kind: "dialog", modal: true, width: 460, props: { role: "update", ...p } });
+const dialog = (p) => openOverlay({ mod: "shepherdr-new-chat", kind: "dialog", modal: true, width: 460, props: { role: "update", ...p } });
 
 /** Question 2, after an install (or at start): asked once per build; not while an update runs (its end asks). */
 export async function checkHosts() {

@@ -21,7 +21,7 @@
 // it loads, so a switch never shows a blank frame. Pinch: GPUI has
 // PinchEvent, but gpui-kit gives mods no on_pinch, so a pinch does nothing.
 //
-// Commands (`chat.viewer:<c>`, for the E2E): zoom:<pct>[:x:y] (around a
+// Commands (`shepherdr-chat.viewer:<c>`, for the E2E): zoom:<pct>[:x:y] (around a
 // frame point, default the center) · wheel:<dx>:<dy>[:cmd][:x:y] (the wheel
 // handler) · drag:<dx>:<dy> (a drag from the frame's center) · key:<k> · fit.
 // Its debug dump is debug/viewer.json.

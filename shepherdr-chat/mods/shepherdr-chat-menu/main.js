@@ -1,11 +1,11 @@
-// chat-menu: Herdr's right-click menu (menu-base.js, the shipped mods/menu/main.js
+// shepherdr-chat-menu: Herdr's right-click menu (menu-base.js, the shipped mods/menu/main.js
 // copied at install time) with two items on top for a terminal that is a
 // sub-agent's chat host (labeled herdr-chat.chat by bin/herdr-chat-subagent): Open
 // as chat (the chat dialog, in place of the Rust peek that shows its
 // transcript) and Open as a chat tab. For an agent's TUI (Pi, Claude Code or
 // Codex, idle or done), a sub-agent or a top-level TUI in its own pane:
-// Continue as chat, which hands it over to a chat on its session (new-chat's
-// continueAsChat, run by the layout's always-shown new-chat copy, since this
+// Continue as chat, which hands it over to a chat on its session (shepherdr-new-chat's
+// continueAsChat, run by the layout's always-shown shepherdr-new-chat copy, since this
 // menu closes first); disabled, with "Wait for the run to end", while it works,
 // and with "On <machine>" for another machine's agent.
 // Every other menu is the shipped one, drawn by it. The layout's root
@@ -25,11 +25,11 @@ function chatOf(p) {
 }
 
 const word = (s) => (typeof s === "string" ? s : s?.state ?? null);
-// Herdr's names for the agents (its status reports Claude Code as claude-code) → ours. A copy of new-chat's.
+// Herdr's names for the agents (its status reports Claude Code as claude-code) → ours. A copy of shepherdr-new-chat's.
 const HERDR_AGENTS = { pi: "pi", claude: "claude", "claude-code": "claude", codex: "codex" };
 const agentOf = (t) => [t?.program?.key, t?.app, t?.status?.app, t?.report?.app, t?.agent].map((a) => HERDR_AGENTS[a]).find(Boolean) ?? null;
 
-/** Why a terminal can't continue as a chat (null: it can; `note`: shown disabled with it). A copy of new-chat's. */
+/** Why a terminal can't continue as a chat (null: it can; `note`: shown disabled with it). A copy of shepherdr-new-chat's. */
 export function cantContinue(t) {
   if (!t || t.state !== "live") return { why: "not live" };
   if (t.labels?.["herdr-chat.chat"]) return { why: "already a chat" };
@@ -44,7 +44,7 @@ export function cantContinue(t) {
 }
 
 /** The machine of another computer's terminal address ("box" for "box/t7"), null for one of this computer's
- *  (hc addresses this computer's terminals by bare ID). A copy of new-chat's. */
+ *  (hc addresses this computer's terminals by bare ID). A copy of shepherdr-new-chat's. */
 export function machineOf(address) {
   const s = String(address ?? ""), at = s.indexOf("/");
   return at > 0 ? s.slice(0, at) : null;
@@ -64,14 +64,14 @@ async function dumpDebug(p) {
   const dir = `${appHome()}/data/herdr-chat/debug`;
   if ((await readTextFile(`${dir}/enabled`)) === null) return;
   const t = terminals().find((x) => x.address === p?.target?.terminal) ?? null;
-  await fs.writeFile(`${dir}/chat-menu.json`, JSON.stringify({ props: p, terminal: t, cantContinue: t && cantContinue(t) }, null, 1));
+  await fs.writeFile(`${dir}/shepherdr-chat-menu.json`, JSON.stringify({ props: p, terminal: t, cantContinue: t && cantContinue(t) }, null, 1));
 }
 
 export default class ChatMenu extends Menu {
   init(p, cx) {
     super.init(p, cx);
     cx.spawn(async () => { try { await dumpDebug(props()); } catch {} });
-    // `chat-menu.pick:<n>`: what a click on the n-th chat item runs (E2E).
+    // `shepherdr-chat-menu.pick:<n>`: what a click on the n-th chat item runs (E2E).
     cx.spawn(async () => {
       for (;;) {
         const c = await nextCommand();
@@ -85,9 +85,9 @@ export default class ChatMenu extends Menu {
   chatItems(c) {
     const base = { chat: c.chat, ...(c.provider ? { provider: c.provider } : {}) };
     return [
-      ["Open as chat", () => openOverlay({ mod: "chat", kind: "dialog", width: 0.8, height: 0.8, props: { ...base, peek: c.address } })],
+      ["Open as chat", () => openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { ...base, peek: c.address } })],
       // The chat opens as the peek dialog, whose header has ↗ Open as tab (the parent's space, the host left under its parent).
-      ["Open as a chat tab", () => openOverlay({ mod: "chat", kind: "dialog", width: 0.8, height: 0.8, props: { ...base, peek: c.address, then: "tab" } })],
+      ["Open as a chat tab", () => openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { ...base, peek: c.address, then: "tab" } })],
     ];
   }
 
@@ -107,7 +107,7 @@ export default class ChatMenu extends Menu {
     const tui = tuiOf(props());
     if (!tui) return [];
     // Another machine's agent, or while the agent works: shown, disabled (no action), with why.
-    return [tui.note ? ["Continue as chat", null, tui.note] : ["Continue as chat", () => run(`new-chat.continue:${tui.address}`)]];
+    return [tui.note ? ["Continue as chat", null, tui.note] : ["Continue as chat", () => run(`shepherdr-new-chat.continue:${tui.address}`)]];
   }
 
   pick(fn) {

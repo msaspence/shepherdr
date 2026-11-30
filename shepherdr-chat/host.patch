@@ -1,0 +1,92 @@
+--- a/host/main.js
++++ b/host/main.js
+@@ -160400,7 +160400,7 @@
+ var MAX_SNAPSHOT_BYTES = 6 * 1024 * 1024;
+ var SEND_REPLY_WAIT_MS = 1500;
+ var STARTUP_DIALOG_HINT_MS = 1e4;
+-var STARTUP_TIMEOUT_MS = 45e3;
++var STARTUP_TIMEOUT_MS = 75e3; // local edit: was 45e3, must exceed the initialize timeout
+ var COMMAND_HINT_MS = 1e4;
+ var diffLinesOf = (diff, path) => {
+   const r2 = diffLines(diff, path);
+@@ -160749,7 +160749,7 @@
+       setTimeout(() => {
+         if (gen !== this.generation || this.state.phase !== "starting") return;
+         if (this.dialogs.length) return;
+-        const msg = `${this.agent} did not answer within 45 s of starting.`;
++        const msg = `${this.agent} did not answer within ${Math.round(STARTUP_TIMEOUT_MS / 1e3)} s of starting.`;
+         this.set({ error: msg });
+         this.notice("error", msg);
+       }, STARTUP_TIMEOUT_MS)
+@@ -161241,7 +161241,8 @@
+           contextTokens: u.contextTokens,
+           contextWindow: u.contextWindow ?? this.state.model?.contextWindow ?? null,
+           percent: u.percent,
+-          cost: u.cost
++          cost: u.cost,
++          limits: u.limits ?? null
+         }
+       });
+     }).catch(() => {
+@@ -163111,7 +163112,7 @@
+     rename: true,
+     fork: true,
+     images: true,
+-    cost: true,
++    cost: false, // local edit: hide the $ estimate (was true)
+     tui: true
+   };
+   opts;
+@@ -164026,6 +164027,8 @@
+   sawStates = false;
+   running = false;
+   totalCost = 0;
++  /** Local edit: the account's limit windows, from rate_limit_event's unifiedWindows. */
++  limits = null;
+   contextWindow = null;
+   msg = null;
+   compacting = false;
+@@ -164125,6 +164128,7 @@
+       }
+       case "rate_limit_event": {
+         const info = rec.rate_limit_info ?? {};
++        if (info.unifiedWindows) this.limits = info.unifiedWindows;
+         if (!info.status || info.status === "allowed" || info.status === "allowed_warning") return [];
+         const when = typeof info.resetsAt === "number" ? ` until ${new Date(info.resetsAt * 1e3).toLocaleTimeString()}` : "";
+         return [{ type: "notice", level: "warning", source: "host", text: `Claude Code is rate limited (${info.rateLimitType ?? "limit"})${when}.`, once: "run" }];
+@@ -164820,7 +164824,7 @@
+     rename: true,
+     fork: true,
+     images: true,
+-    cost: true,
++    cost: false, // local edit: hide the $ estimate (was true)
+     tui: true
+   };
+   opts;
+@@ -164940,7 +164944,7 @@
+     };
+     this.emit({ type: "session", id, file: this.file, ...resume || fork ? {} : { name: null } });
+     this.startWatchdog();
+-    const init = await p.control({ subtype: "initialize" }, 3e4);
++    const init = await p.control({ subtype: "initialize" }, 6e4); // local edit: was 3e4
+     this.models = Array.isArray(init.models) ? init.models : [];
+     this.commandList = Array.isArray(init.commands) ? init.commands : [];
+     const version = typeof init.claude_code_version === "string" ? init.claude_code_version : null;
+@@ -165332,7 +165336,7 @@
+     const r2 = await this.require().control({ subtype: "get_context_usage", detail: "summary" }, 1e4);
+     const n = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+     const cost = this.costBase + this.mapper.totalCost;
+-    return { contextTokens: n(r2.totalTokens), contextWindow: n(r2.maxTokens), percent: n(r2.percentage), cost: cost > 0 ? cost : null };
++    return { contextTokens: n(r2.totalTokens), contextWindow: n(r2.maxTokens), percent: n(r2.percentage), cost: cost > 0 ? cost : null, limits: this.mapper.limits };
+   }
+   /** Claude Code's own guard: its live-process registry (~/.claude/sessions/<pid>.json). */
+   sessionHolder(session) {
+@@ -167998,7 +168002,7 @@
+     return {};
+   }
+ }
+-var installConfigPath = (appHome) => join17(appHome, "mods", "chat", "config.json");
++var installConfigPath = (appHome) => join17(appHome, "mods", "shepherdr-chat", "config.json"); // local edit: was mods/chat (shepherdr-chat fork)
+ var settingsPath = (appHome) => join17(appHome, "data", "herdr-chat", "settings.json");
+ var list = (v) => Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : null;
+ var strings = (v) => v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)])) : {};

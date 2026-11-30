@@ -1,33 +1,33 @@
-// new-chat: the "New chat with…" launcher, and the commands that open chats.
+// shepherdr-new-chat: the "New chat with…" launcher, and the commands that open chats.
 //
-// As an overlay (`mod.open:new-chat`, the "open" key: cmd-i): Pi, Claude
-// Code or Codex, then a new tab with the chat (mod chat, props {chat, cwd,
+// As an overlay (`mod.open:shepherdr-new-chat`, the "open" key: cmd-i): Pi, Claude
+// Code or Codex, then a new tab with the chat (mod shepherdr-chat, props {chat, cwd,
 // provider}) for the focused terminal's folder (else the space's). Keys:
 // p / c / x pick (only an agent that is installed; the launcher has no text
 // field, so letters are always picks), 1/2/3 too, ↑↓ move, Enter opens the
 // selected one (the last choice, kept in <appHome>/data/herdr-chat/launcher.json),
-// Esc closes. Its commands: `new-chat.pick:<provider>`, `new-chat.enter`.
+// Esc closes. Its commands: `shepherdr-new-chat.pick:<provider>`, `shepherdr-new-chat.enter`.
 //
 // As the layout's empty floating block (props {role: "commands"},
 // install/layout.ts): always on screen at no size, so it takes the commands a
 // key or another mod runs while no launcher is open:
-// - `new-chat.open`: the launcher (as mod.open:new-chat; again: closes it);
-// - `new-chat.pi`, `new-chat.claude`, `new-chat.codex`: that agent's chat, in a new tab
+// - `shepherdr-new-chat.open`: the launcher (as mod.open:shepherdr-new-chat; again: closes it);
+// - `shepherdr-new-chat.pi`, `shepherdr-new-chat.claude`, `shepherdr-new-chat.codex`: that agent's chat, in a new tab
 //   (not in another machine's space or terminal: it says so);
-// - `new-chat.continue:<terminal>`: chat-menu's Continue as chat (an agent's
+// - `shepherdr-new-chat.continue:<terminal>`: shepherdr-chat-menu's Continue as chat (an agent's
 //   TUI handed over to a chat on its session, see continueAsChat);
-//   `new-chat.continue`: the same on the focused terminal (the "continue" key);
-// - `new-chat.update-check`: the update questions now, the release lookup too (update.js;
-//   they also run a few seconds after this block starts, an install reloads it, and
-//   once an hour, with the lookup at most once a day).
-//   The question's dialog takes `new-chat.update:<button>` (restart, later, update, notes, output).
+//   `shepherdr-new-chat.continue`: the same on the focused terminal (the "continue" key);
+// - `shepherdr-new-chat.update-check`: the restart question now (update.js;
+//   it also runs a few seconds after this block starts, an install reloads it, and
+//   once an hour).
+//   The question's dialog takes `shepherdr-new-chat.update:<button>` (restart, later, update, notes, output).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, closeOverlay, exec, focused, hc, knownAgents, nextCommand, notify, openOverlay, panes, props, readTextFile, run, shared, spaces, terminals, theme } from "herdr";
 import * as fs from "fs/promises";
 import { randomBytes } from "crypto";
-import { UpdateDialog, checkHosts, checkRelease, checkRunning } from "./update.js";
+import { UpdateDialog, checkHosts, checkRunning } from "./update.js";
 
 const CHOICES = [
   { id: "pi", label: "Pi", icon: "pi", tint: true, letter: "p" },
@@ -48,12 +48,12 @@ async function openChat(provider) {
   // focused terminal's, so a space's agents all start in one place.
   const cwd = shared("space.dirs")?.[space?.id] || space?.folder || f?.cwd || null;
   const chat = `c-${randomBytes(4).toString("hex")}`;
-  run("tab.new", { name: provider, mod: "chat", props: { chat, provider, ...(cwd ? { cwd } : {}) } });
+  run("tab.new", { name: provider, mod: "shepherdr-chat", props: { chat, provider, ...(cwd ? { cwd } : {}) } });
   await fs.mkdir(`${appHome()}/data/herdr-chat`, { recursive: true });
   await fs.writeFile(PREFS(), JSON.stringify({ last: provider }));
 }
 
-// Each toast this mod posts, also as a JSON line in <appHome>/data/herdr-chat/debug/new-chat-toasts.jsonl while
+// Each toast this mod posts, also as a JSON line in <appHome>/data/herdr-chat/debug/shepherdr-new-chat-toasts.jsonl while
 // debug/enabled exists (the E2E: the app keeps no list of its toasts). fs/promises has no append: one writer, in order.
 let toastLog = Promise.resolve();
 function toast(n) {
@@ -62,7 +62,7 @@ function toast(n) {
   const line = JSON.stringify({ title: n.title, body: n.body, level: n.level }) + "\n";
   toastLog = toastLog.then(async () => {
     if ((await readTextFile(`${dir}/enabled`)) === null) return;
-    await fs.writeFile(`${dir}/new-chat-toasts.jsonl`, ((await readTextFile(`${dir}/new-chat-toasts.jsonl`)) ?? "") + line);
+    await fs.writeFile(`${dir}/shepherdr-new-chat-toasts.jsonl`, ((await readTextFile(`${dir}/shepherdr-new-chat-toasts.jsonl`)) ?? "") + line);
   }).catch(() => {});
 }
 
@@ -83,9 +83,9 @@ export function agentOf(t) {
  * Why a terminal can't continue as a chat (null: it can): a live agent TUI
  * (Pi, Claude Code, Codex) of this computer's, idle or done. `why` says why
  * not; `note`, when set, is an agent's TUI that can't continue now (another
- * machine's, or while it works): chat-menu shows the item disabled with it,
+ * machine's, or while it works): shepherdr-chat-menu shows the item disabled with it,
  * and `why` is the sentence to show. Which session it has open is the host's
- * to find (continueAsChat). Shared with chat-menu (a copy there: mods can't
+ * to find (continueAsChat). Shared with shepherdr-chat-menu (a copy there: mods can't
  * import each other; keep the two the same).
  */
 export function cantContinue(t) {
@@ -102,7 +102,7 @@ export function cantContinue(t) {
 }
 
 /** The machine of another computer's terminal address ("box" for "box/t7"), null for one of this computer's
- *  (hc addresses this computer's terminals by bare ID). Copied in chat-menu. */
+ *  (hc addresses this computer's terminals by bare ID). Copied in shepherdr-chat-menu. */
 export function machineOf(address) {
   const s = String(address ?? ""), at = s.indexOf("/");
   return at > 0 ? s.slice(0, at) : null;
@@ -110,8 +110,8 @@ export function machineOf(address) {
 
 async function chatConfig() {
   let cfg = {};
-  try { cfg = JSON.parse((await readTextFile(`${appHome()}/mods/chat/config.json`)) ?? "{}"); } catch {}
-  if (!cfg.host) throw new Error("mods/chat/config.json names no host (install again)");
+  try { cfg = JSON.parse((await readTextFile(`${appHome()}/mods/shepherdr-chat/config.json`)) ?? "{}"); } catch {}
+  if (!cfg.host) throw new Error("mods/shepherdr-chat/config.json names no host (install again)");
   return cfg;
 }
 
@@ -172,7 +172,7 @@ export async function continueAsChat(addr, cx) {
   for (let i = 0; i < 100 && !chat; i++) { chat = term(next)?.labels?.["herdr-chat.chat"] ?? null; if (!chat) await cx.sleep(100); }
   if (!chat) throw new Error(`the chat host ${next} didn't label itself (herdr-chat.chat)`);
   run("overlay.close", { id: "terminal-peek" });
-  openOverlay({ mod: "chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: next, provider: agent } });
+  openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: next, provider: agent } });
   return next;
 }
 
@@ -192,10 +192,10 @@ export async function continueInPlace(t, agent, cfg, cwd, found, cx) {
   if (!pane) throw new Error(`${t.address} has no pane in a tab`);
   const before = new Set(panes().map((p) => p.pane));
   const chat = `c-${randomBytes(4).toString("hex")}`;
-  run("pane.split", { direction: "right", pane: pane.pane, mod: "chat",
+  run("pane.split", { direction: "right", pane: pane.pane, mod: "shepherdr-chat",
     props: { chat, provider: agent, session: found.session, afterPid: pid, cwd, ...(found.model ? { model: found.model } : {}), ...(found.thinking ? { thinking: found.thinking } : {}) } });
   let mine = null;
-  for (let i = 0; i < 50 && !mine; i++) { mine = panes().find((p) => !before.has(p.pane) && p.mod === "chat" && p.tab === pane.tab); if (!mine) await cx.sleep(100); }
+  for (let i = 0; i < 50 && !mine; i++) { mine = panes().find((p) => !before.has(p.pane) && p.mod === "shepherdr-chat" && p.tab === pane.tab); if (!mine) await cx.sleep(100); }
   if (!mine) throw new Error("the chat's pane didn't appear beside the TUI");
   run("pane.focus", { pane: mine.pane });
   const k = await exec("kill", ["-TERM", String(pid)]);
@@ -246,11 +246,12 @@ async function stillRuns(address, cfg, group, cx) {
 class Commands {
   constructor(cx) {
     // After an install (which reloads this mod) or at start: an update that ran, chats on older
-    // code (asked first), else a newer release.
-    const updates = async (now = false) => {
+    // code. No release lookup: upstream herdr-chat's installer would overwrite this fork's host patch
+    // (shepherdr-chat/host.patch); pull upstream changes in by hand.
+    const updates = async () => {
       try {
         await checkRunning();
-        if (!(await checkHosts())) await checkRelease({ now });
+        await checkHosts();
       } catch (e) {
         toast({ title: "herdr-chat update", body: String(e?.message ?? e), level: "error" });
       }
@@ -264,10 +265,10 @@ class Commands {
       for (;;) {
         const c = await nextCommand();
         try {
-          if (c === "open") run("mod.open", { name: "new-chat" });
+          if (c === "open") run("mod.open", { name: "shepherdr-new-chat" });
           else if (CHOICES.some((x) => x.id === c)) await openChat(c);
           else if (c === "continue" || c.startsWith("continue:")) await continueAsChat(c.slice(9), cx);
-          else if (c === "update-check") await updates(true);
+          else if (c === "update-check") await updates();
         } catch (e) {
           toast({ title: c.startsWith("continue") ? "Continue as chat" : "New chat", body: String(e?.message ?? e), level: "error" });
         }
@@ -283,7 +284,7 @@ export default class NewChat extends View {
       this.handle = cx.focus_handle();
       this.update = new UpdateDialog(props(), cx);
       cx.timer.after(120, () => this.handle.focus());
-      // Its buttons by command (`new-chat.update:restart|later|update|notes|output`), as a click.
+      // Its buttons by command (`shepherdr-new-chat.update:restart|later|update|notes|output`), as a click.
       cx.spawn(async (cx) => {
         for (;;) {
           const c = await nextCommand();
@@ -364,7 +365,7 @@ export default class NewChat extends View {
     if (this.update) return this.update.render(this.handle);
     const t = theme();
     const mark = (c) => {
-      const path = `mods/chat/icons/providers/${c.icon}.svg`;
+      const path = `mods/shepherdr-chat/icons/providers/${c.icon}.svg`;
       return (c.tint ? svg(path).text_color(t.foreground) : image(path)).size(18).flex_none();
     };
     const letters = CHOICES.filter((c) => this.available(c)).map((c) => c.letter.toUpperCase()).join(" ");

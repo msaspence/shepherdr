@@ -39,7 +39,7 @@ export class CodeView extends View {
     this.dragging = false;
     this.linesW = 0; // the lines' own width (the widest), layout px
     this.viewW = 0; // the card's width, layout px
-    owners.get(this.p.owner)?.codeSel?.set(this.p.key, this); // the E2E's chat.codesel command
+    owners.get(this.p.owner)?.codeSel?.set(this.p.key, this); // the E2E's shepherdr-chat.codesel command
   }
 
   update(props) {

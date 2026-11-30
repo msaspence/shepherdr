@@ -53,12 +53,12 @@ function title(tab, l) {
   const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
   return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
-// A herdr-chat agent's pane is the chat's hidden host: focusing it leaves the chat to notice on its 400 ms tick,
+// A shepherdr-chat agent's pane is the chat's hidden host: focusing it leaves the chat to notice on its 400 ms tick,
 // move focus over and take the keyboard 150 ms later. Focus the chat and put the keyboard in its composer now.
 export function focusAgent(a) {
-  const chat = panes().find((p) => p.tab === a.tab && p.mod === "chat");
+  const chat = panes().find((p) => p.tab === a.tab && p.mod === "shepherdr-chat");
   run("pane.focus", { pane: chat?.pane ?? a.pane });
-  if (chat) run("chat.focus"); // every chat copy gets it; only the shown tab's takes the keyboard
+  if (chat) run("shepherdr-chat.focus"); // every chat copy gets it; only the shown tab's takes the keyboard
 }
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };

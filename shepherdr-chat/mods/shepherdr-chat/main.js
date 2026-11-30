@@ -1,4 +1,4 @@
-// chat (the herdr-chat mod): an agent (Pi, Claude Code, Codex) as a native chat in a Herdr tab. A `tab.new {mod: "chat",
+// chat (the herdr-chat mod): an agent (Pi, Claude Code, Codex) as a native chat in a Herdr tab. A `tab.new {mod: "shepherdr-chat",
 // props: {chat, cwd}}` pane. It finds (or starts) the chat's herdr-chat-host in
 // a herdr-core terminal whose pane sits in this tab, hidden (hostpane.js: the
 // tab and the agents list show the agent's status, nothing draws the host),
@@ -12,7 +12,7 @@
 // files (open in an editor), keymap (its key bindings, kept when Herdr rebuilds
 // the app's keymap), debug (E2E dump).
 //
-// Commands (`chat.<c>`, also how E2E drives what a click does):
+// Commands (`shepherdr-chat.<c>`, also how E2E drives what a click does):
 //   focus · toggle:<id> (an item, a group `g-…`, `code:…`) · click:<control>
 //   · scroll:up|down · scroll:by:<dy> (the timeline by dy layout px: a wheel event of dy × the UI zoom pt) · hover:<itemId> · svghover:<itemId>:<k> (a diagram's ⤢ hint) · key:<k> · drop:<paths> · clear · type:<text>
 //   · wheel:<dy> (the open menu or picker, as the mouse wheel does) · outside (a press outside it)
@@ -180,7 +180,7 @@ export default class HerdrChat extends View {
     this.groupAnims = new Map(); // work group id → {target, step, h} while it slides
     this.groupH = new Map(); // work group id → its cards' natural height (layout px)
     this.codeViews = new Map();
-    this.codeSel = new Map(); // code block key → its CodeView (codeview.js registers itself): the E2E's chat.codesel // "<item>:<block>" → {entity, props}: finished code blocks (codeview.js)
+    this.codeSel = new Map(); // code block key → its CodeView (codeview.js registers itself): the E2E's shepherdr-chat.codesel // "<item>:<block>" → {entity, props}: finished code blocks (codeview.js)
     this.uid = `v${++VIEWS}`;
     owners.set(this.uid, this);
     this.svgSizes = new Map(); // image path → {w, h} | null (loading)
@@ -220,7 +220,7 @@ export default class HerdrChat extends View {
       session: p.session ?? null,
       provider: this.provider,
       hostEnv: p.hostEnv ?? null,
-      // Continue as chat on a top-level Pi TUI (new-chat's continueInPlace): its pid, model and thinking.
+      // Continue as chat on a top-level Pi TUI (shepherdr-new-chat's continueInPlace): its pid, model and thinking.
       handOver: p.afterPid ? { pid: p.afterPid, model: p.model ?? null, thinking: p.thinking ?? null } : null,
       // Local edit: a new chat's host waits for its first message (launch).
       hold: !p.session && !p.afterPid && !this.sub,
@@ -267,7 +267,7 @@ export default class HerdrChat extends View {
     cx.timer.every(400, (cx) => this.tick(cx));
     this.composer.focus();
     cx.timer.after(400, () => this.composer.focus());
-    // The right-click menu's Open as a chat tab (chat-menu): straight on to the tab.
+    // The right-click menu's Open as a chat tab (shepherdr-chat-menu): straight on to the tab.
     if (this.peekMode && p.then === "tab") this.openAsTab(cx);
   }
 
@@ -1822,7 +1822,7 @@ export default class HerdrChat extends View {
     });
   }
 
-  // The click handlers' code, by name (also `chat.click:<name>`).
+  // The click handlers' code, by name (also `shepherdr-chat.click:<name>`).
   control(name, cx) {
     const what = name;
     const d = this.store.state.dialog;

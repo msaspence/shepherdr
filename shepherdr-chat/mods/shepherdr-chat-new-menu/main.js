@@ -5,12 +5,12 @@ import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, prop
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
 
-// herdr-chat: agents it draws open as a GUI chat (new-chat's commands); the rest, and other machines' spaces, as terminals.
+// herdr-chat: agents it draws open as a GUI chat (shepherdr-new-chat's commands); the rest, and other machines' spaces, as terminals.
 const CHAT = new Set(["claude", "codex", "pi"]);
 // Local edit: terminal agents start in the space's folder (shared "space.dirs", set from its menu's Folder…, else
-// where it was made), not the focused terminal's; new-chat does the same for chats.
+// where it was made), not the focused terminal's; shepherdr-new-chat does the same for chats.
 const start = (a, space) => CHAT.has(a.key) && !space?.machine
-  ? run(`new-chat.${a.key}`)
+  ? run(`shepherdr-new-chat.${a.key}`)
   : run("tab.new", { name: a.name, space: space?.id, argv: a.run, ...(space ? { folder: shared("space.dirs")?.[space.id] ?? space.folder } : {}) });
 
 function shortcut(name) {
@@ -68,7 +68,7 @@ export default class NewMenu extends View {
         start(agent, space);
       })
       .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
-      .child(this.row("notion-board", svg("mods/notion-board/notion.svg").size(14), "Notion board", () => run("chat-tabs.board"), shortcut("chat-tabs.board")))
+      .child(this.row("notion-board", svg("mods/notion-board/notion.svg").size(14), "Notion board", () => run("shepherdr-chat-tabs.board"), shortcut("shepherdr-chat-tabs.board")))
       .child(this.row("sessions", svg("mods/sessions/clock.svg").size(14), "Past sessions…", () => run("mod.open", { name: "sessions" }), shortcut("mod.open:sessions")))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()

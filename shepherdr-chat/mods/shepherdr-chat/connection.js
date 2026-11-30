@@ -17,7 +17,7 @@ async function readJson(path) {
 export const settingsPath = () => `${stateDir()}/settings.json`;
 
 /**
- * What install wrote (mods/chat/config.json: the host, node, hc and each agent
+ * What install wrote (mods/shepherdr-chat/config.json: the host, node, hc and each agent
  * it found) with the person's settings over it. One agent's:
  * {command, args, env, tui}, `tui` an argv or null.
  */
@@ -59,7 +59,7 @@ export function runsHost(t) {
 // labelled with the chat (a core restart reuses addresses). A chat has one host
 // (host/claim.ts), and only that host writes the registry, so a terminal that
 // only carries the chat's label (a second host from before that, one that is
-// starting or refusing) is not it. new-chat/update.js pairs them the same way.
+// starting or refusing) is not it. shepherdr-new-chat/update.js pairs them the same way.
 export function registeredHost(entry) {
   const a = entry?.terminal;
   return (a && terminals().find((t) => t.address === a && t.state === "live" && runsHost(t) && t.labels?.["herdr-chat.chat"] === entry.chat)) || null;

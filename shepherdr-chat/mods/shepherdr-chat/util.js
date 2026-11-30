@@ -4,7 +4,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { appHome, settings } from "herdr";
 
-export const MOD = "chat"; // the folder: mods/chat (also the pane title)
+export const MOD = "shepherdr-chat"; // the folder: mods/shepherdr-chat (also the pane title)
 export const icon = (name, size = 14) => svg(`mods/${MOD}/icons/${name}.svg`).size(size).flex_none();
 // Herdr's own spinner (workspace-chrome/spinner.svg, spin(900)). On its own the
 // native spin repaints at ~8 fps (a 50° jump every ~120 ms: the "laggy" look); a
@@ -20,7 +20,7 @@ const FULL_COLOR = new Set(["claude", "codex"]);
 // The agents a chat can run (host/providers/index.ts has the same ids): name and icon.
 export const PROVIDER_NAMES = { pi: "Pi", claude: "Claude Code", codex: "Codex" }; // until the host says (state.providerName)
 export const PROVIDERS = Object.keys(PROVIDER_NAMES);
-// A chat opened with no agent named (a layout block `{mod: "chat"}`) and no registry entry.
+// A chat opened with no agent named (a layout block `{mod: "shepherdr-chat"}`) and no registry entry.
 export const DEFAULT_PROVIDER = "pi";
 export function providerIcon(provider, size = 14) {
   if (!PROVIDERS.includes(provider)) return icon("terminal", size).flex_none();

@@ -1,5 +1,5 @@
 // Local edit: the sidebar drawer. On the collapsed rail, hovering opens the full sidebar over the
-// window (chat-agents opens it); the drawer's copies (props.peek) report hover so leaving closes it.
+// window (shepherdr-chat-agents opens it); the drawer's copies (props.peek) report hover so leaving closes it.
 // Copied into each sidebar mod's folder (a mod imports only its own files): keep the copies the same.
 import { div } from "gpui-kit";
 import { props, run, shared, theme } from "herdr";
@@ -13,11 +13,11 @@ const slid = new Set();
 export function drawerHover(el, narrow) {
   const p = props() ?? {};
   const peek = Boolean(p.peek);
-  const hover = (h) => (peek ? run(`chat-agents.drawer:${h ? "in" : "out"}`) : h && narrow() && run("chat-agents.drawer:rail"));
+  const hover = (h) => (peek ? run(`shepherdr-chat-agents.drawer:${h ? "in" : "out"}`) : h && narrow() && run("shepherdr-chat-agents.drawer:rail"));
   if (!peek) return div().id("drawer-hover").size_full().on_hover(hover).child(el);
   const key = JSON.stringify(p);
   const t = theme();
-  // Closing (chat-agents sets sidebar.drawer.closing to this drawer's overlay): slide back out.
+  // Closing (shepherdr-chat-agents sets sidebar.drawer.closing to this drawer's overlay): slide back out.
   const out = shared("sidebar.drawer.closing") === p.overlay;
   return div().id("drawer-hover").relative().size_full().on_hover(hover)
     // A window overlay drags on any press its mod doesn't stop.

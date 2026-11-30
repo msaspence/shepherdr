@@ -149,7 +149,7 @@ export default class ProjectBoard extends View {
     return this.heights[key] ?? CARD_H;
   }
 
-  // Remembers the session of each task's live chat agent (herdr-chat's record of the chat its host terminal runs),
+  // Remembers the session of each task's live chat agent (shepherdr-chat's record of the chat its host terminal runs),
   // so the card can resume it once the chat is closed. ponytail: chats only; a Claude TUI's session isn't recorded.
   rememberSessions(cx) {
     cx.spawn(async () => {
@@ -209,7 +209,7 @@ export default class ProjectBoard extends View {
     run("tab.new", {
       name: rec.tab || task.key,
       space: space?.id,
-      mod: "chat",
+      mod: "shepherdr-chat",
       props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: rec.provider, ...(rec.cwd ? { cwd: rec.cwd } : {}), session: rec.sessionFile },
     });
   }
@@ -294,7 +294,7 @@ export default class ProjectBoard extends View {
     // A chat still starting hasn't reported a status, so it isn't an agent yet: a task-named tab with a chat pane
     // and no agent stands in for it as "starting".
     const agentTabs = new Set(agents().map((a) => a.tab));
-    const chatPanes = panes().filter((p) => p.mod === "chat");
+    const chatPanes = panes().filter((p) => p.mod === "shepherdr-chat");
     for (const tab of spaces().flatMap((sp) => sp.tabs)) {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);
@@ -618,9 +618,9 @@ export default class ProjectBoard extends View {
       );
   }
 
-  // A Claude chat tab (herdr-chat) named after the task, so its agent shows on this card, with the bare task ID
+  // A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the bare task ID
   // (which the implement-notion-task skill picks up) typed into its composer but not sent, so the model and other
-  // settings can be changed first. `chat.type` reaches only chats on screen: the new tab is focused, and its
+  // settings can be changed first. `shepherdr-chat.type` reaches only chats on screen: the new tab is focused, and its
   // chat view needs a moment to start before it can take the text.
   startAgent(task, cx) {
     const space = spaces().find((s) => s.active);
@@ -629,11 +629,11 @@ export default class ProjectBoard extends View {
     run("tab.new", {
       name: name.length > 32 ? name.slice(0, 31) + "…" : name,
       space: space?.id,
-      mod: "chat",
+      mod: "shepherdr-chat",
       // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
       props: { chat, provider: "claude", ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
     });
-    cx.timer.after(800, () => run(`chat.type:${task.key}`));
+    cx.timer.after(800, () => run(`shepherdr-chat.type:${task.key}`));
   }
 
 

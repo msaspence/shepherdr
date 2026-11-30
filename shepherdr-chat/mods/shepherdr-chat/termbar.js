@@ -20,7 +20,7 @@ export class TermBar {
     this.p = p;
     this.overlay = props()?.overlay ?? null;
     this.confirm = false;
-    // The buttons by command too (`chat.termbar:<done|back|quit|cancel|tab>`, for the E2E).
+    // The buttons by command too (`shepherdr-chat.termbar:<done|back|quit|cancel|tab>`, for the E2E).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();

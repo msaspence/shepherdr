@@ -94,8 +94,8 @@ part of the same file, then run `./install.sh` again (it puts them in Herdr's
 { "global": { "open": "cmd-i", "pi": "cmd-j p", "claude": null, "codex": null } }
 ```
 
-`open` is the launcher (`mod.open:new-chat`), `pi`/`claude`/`codex` open that
-agent's chat at once (`new-chat.pi`…). Left out: the default (⌘I for `open`,
+`open` is the launcher (`mod.open:shepherdr-new-chat`), `pi`/`claude`/`codex` open that
+agent's chat at once (`shepherdr-new-chat.pi`…). Left out: the default (⌘I for `open`,
 ⌘J A when ⌘I is taken; on Linux Ctrl+Alt+Shift+P; the others unbound). A chord you choose replaces what
 had it, and uninstall puts that back. In the launcher, P, C and X pick.
 

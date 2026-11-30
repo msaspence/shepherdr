@@ -1,4 +1,4 @@
-// chat-agents: Herdr's agents list with one change. A sub-agent that is a chat
+// shepherdr-chat-agents: Herdr's agents list with one change. A sub-agent that is a chat
 // host (bin/herdr-chat-subagent labels its terminal herdr-chat.chat) opens as the chat,
 // in a dialog where and as large as the peek opens (0.8 × 0.8, dimmed, a click
 // beside it closes it), instead of its TUI peek. Every other row, and every
@@ -44,7 +44,7 @@ export function openChatPeek(addr) {
   run("overlay.close", { id: "terminal-peek" }); // a Rust peek open meanwhile
   if (shown) closeOverlay(shown);
   const provider = t.labels["herdr-chat.provider"];
-  shown = openOverlay({ mod: "chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: addr, ...(provider ? { provider } : {}) } });
+  shown = openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: addr, ...(provider ? { provider } : {}) } });
   return true;
 }
 
@@ -53,14 +53,14 @@ export default class ChatAgents extends Agents {
     super.init(p, cx);
     if (props()?.sortMenu) return;
     const inDrawer = Boolean(p?.peek);
-    // `chat-agents.peek:<address>`: what a sub-agent row's click runs (this.peek), for E2E and keys.
-    // `chat-agents.menu:<address>`: the right-click menu (chat-menu) for that terminal, as a right-click opens it.
+    // `shepherdr-chat-agents.peek:<address>`: what a sub-agent row's click runs (this.peek), for E2E and keys.
+    // `shepherdr-chat-agents.menu:<address>`: the right-click menu (shepherdr-chat-menu) for that terminal, as a right-click opens it.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c.startsWith("drawer:")) { if (!inDrawer) this.drawer(c.slice(7), cx); }
         else if (c.startsWith("peek:")) this.peek(c.slice(5));
-        else if (c.startsWith("menu:")) openOverlay({ mod: "chat-menu", kind: "popup", width: 240, props: { tab: "pane", target: { terminal: c.slice(5) } } });
+        else if (c.startsWith("menu:")) openOverlay({ mod: "shepherdr-chat-menu", kind: "popup", width: 240, props: { tab: "pane", target: { terminal: c.slice(5) } } });
       }
     });
   }
@@ -69,7 +69,7 @@ export default class ChatAgents extends Agents {
     if (!openChatPeek(addr)) super.peek(addr);
   }
 
-  // Local edit: `chat-agents.drawer:<rail|in|out>` (drawer.js), handled by the rail's copy.
+  // Local edit: `shepherdr-chat-agents.drawer:<rail|in|out>` (drawer.js), handled by the rail's copy.
   // rail: open it; in/out: count the drawer blocks under the pointer, close 200 ms after none is.
   drawer(what, cx) {
     if (what === "rail") {

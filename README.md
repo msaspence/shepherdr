@@ -9,6 +9,7 @@ home (`layouts/`, `mods/`), with a `RECIPE.md` (the brief another agent can buil
 | [agents-sidebar](agents-sidebar/) | A layout: spaces and the active space's agents in one collapsible sidebar, the selected agent's chat filling the window. |
 | [opens-in](opens-in/) | A mod: open a folder in the apps you choose (Finder, editors, terminals), as icons, a list or a dropdown button. |
 | [project-board](project-board/) | A mod: your Notion tasks as a whiteboard, with blocker arrows, the agents working each task, and their PR checks. |
+| [shepherdr-chat](shepherdr-chat/) | Mods: a fork of herdr-chat, the native chat for Claude Code, Codex and Pi, with a Worktree box, plan limits and the sidebar drawer. |
 
 ## Installing an entry
 

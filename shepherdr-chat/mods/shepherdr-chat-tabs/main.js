@@ -31,15 +31,15 @@ function label(tab, lead) {
 // `focus` command once the app has handed the pane the keyboard (as the chat's refocus does: 150 ms,
 // again at 500). Only the chat in the shown tab takes it. No chat in the tab: nothing.
 function focusChat(tabId, cx) {
-  const chat = panes().find(p => p.tab === tabId && p.mod === "chat");
+  const chat = panes().find(p => p.tab === tabId && p.mod === "shepherdr-chat");
   if (!chat) return;
   run("pane.focus", { pane: chat.pane });
-  for (const ms of [150, 500]) cx.timer.after(ms, () => run("chat.focus"));
+  for (const ms of [150, 500]) cx.timer.after(ms, () => run("shepherdr-chat.focus"));
 }
 
 export default class Tabs extends View {
   init(_props, cx) {
-    // `chat-tabs.board` (⌘⇧B, the + menu): show this space's Notion board tab, opening one if there isn't one.
+    // `shepherdr-chat-tabs.board` (⌘⇧B, the + menu): show this space's Notion board tab, opening one if there isn't one.
     if (!checking())
       cx.spawn(async (cx) => {
         for (;;) {
@@ -184,10 +184,10 @@ export default class Tabs extends View {
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "chat-new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(button("tab-new", "+", () => openOverlay({ mod: "shepherdr-chat-new-menu", kind: "popup", width: 250, height: 512 })))
       .when(!onBoard && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(!onBoard && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))      .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/chat-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
-        .child(button("maximize", w.platform === "windows" ? svg(`mods/chat-tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
-        .child(button("close-window", w.platform === "windows" ? svg("mods/chat-tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
+      .when(!onBoard && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))      .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/shepherdr-chat-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
+        .child(button("maximize", w.platform === "windows" ? svg(`mods/shepherdr-chat-tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
+        .child(button("close-window", w.platform === "windows" ? svg("mods/shepherdr-chat-tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
   }
 }
