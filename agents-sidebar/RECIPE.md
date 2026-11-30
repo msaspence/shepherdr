@@ -25,8 +25,9 @@ Top to bottom, left to right:
     Under an "Agents" label, the active space's agents in priority sections: Needs you (`blocked`),
     Done (`done`), Working (`working`), Idle (`dim`), each with a count. A row (30px) is the status
     indicator in a 14px column on the left, the agent's name (filling the width, truncated), how long
-    since its state changed (11px, `dim`), and an archive button. Pinned agents come first. Last, a
-    "New agent" row with a +.
+    since its state changed (11px, `dim`), and an archive button. Pinned agents come first. A
+    shepherdr-chat that hasn't started its host yet (no message sent) is listed as Idle too, with no pin
+    button. Last, a "New agent" row with a +.
   - **Footer** (a `border` line above): Settings and Add machine.
 - **Work area:** the active tab, unframed. With shepherdr-chat, a chat tab is the chat itself.
 - **Context panel** (optional, per agent): a 340px pane on the right of the agent's tab, opened from the
