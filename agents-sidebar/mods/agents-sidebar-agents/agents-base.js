@@ -249,20 +249,20 @@ export default class Agents extends View {
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const allPanes = panes();
     // A new shepherdr-chat starts its host terminal (the agent) on its first message, and that only joins agents()
-    // once it's placed, seconds later. Until the first message (shared "chat.held") the chat gets no row; after
-    // it, list the chat pane itself as an idle row until the agent's arrives. `pending` rows have a pane id for an address.
+    // once it's placed, seconds later. Until the first message (shared "chat.started") the chat gets no row; after
+    // it, list the chat pane itself as a working row until the agent's arrives. `pending` rows have a pane id for an address.
     const hosted = new Set(allAgents.map((a) => a.tab));
-    const held = shared("chat.held") ?? {};
+    const started = shared("chat.started") ?? {};
     const activeSpaceInfo = spaces().find((x) => x.id === activeSpace);
     const activeTabs = new Map((activeSpaceInfo?.tabs ?? []).map((tab) => [tab.id, tab]));
     const known = shared("new-menu.agents")?.[""] ?? [];
     for (const p of allPanes) {
       const tab = activeTabs.get(p.tab);
-      if (p.mod !== "shepherdr-chat" || !tab || tab.settled || hosted.has(p.tab) || held[p.pane]) continue;
+      if (p.mod !== "shepherdr-chat" || !tab || tab.settled || hosted.has(p.tab) || !started[p.pane]) continue;
       hosted.add(p.tab);
       list.push({
         address: p.pane, pane: p.pane, tab: p.tab, space: activeSpace, space_name: activeSpaceInfo.name,
-        status: "idle", program: known.find((k) => k.key === tab.name) ?? null, title: tab.name,
+        status: "working", program: known.find((k) => k.key === started[p.pane]) ?? null, title: tab.name,
         pane_name: p.name, seq: 0, pinned: false, focused: p.focused, pending: true,
       });
     }

@@ -389,16 +389,15 @@ export default class HerdrChat extends View {
     setShared("chat.dirs", { ...Object.fromEntries(Object.entries(dirs).filter(([pane]) => live.has(pane))), [me.pane]: this.cwd });
   }
 
-  // Local edit: whether this chat is still held (no first message yet) in shared "chat.held" by pane id, so the
-  // agents sidebar leaves it out until then. Entries for closed panes drop on the next write.
-  publishHeld() {
-    const me = this.myPane(), held = shared("chat.held") ?? {};
-    const now = Boolean(this.conn.hold && !this.launching);
-    if (!me || Boolean(held[me.pane]) === now) return;
+  // Local edit: chats past their first message (or never held) in shared "chat.started", pane id → provider. The
+  // agents sidebar lists only these until their agent shows, with the provider's icon: a chat that hasn't reported
+  // yet gets no row to lose.
+  // Entries for closed panes drop on the next write.
+  publishStarted() {
+    const me = this.myPane(), started = shared("chat.started") ?? {}, provider = this.provider ?? DEFAULT_PROVIDER;
+    if (!me || started[me.pane] === provider || (this.conn.hold && !this.launching)) return;
     const live = new Set(panes().map((p) => p.pane));
-    const next = Object.fromEntries(Object.entries(held).filter(([pane]) => live.has(pane) && pane !== me.pane));
-    if (now) next[me.pane] = true;
-    setShared("chat.held", next);
+    setShared("chat.started", { ...Object.fromEntries(Object.entries(started).filter(([pane]) => live.has(pane))), [me.pane]: provider });
   }
 
   myPane() {
@@ -451,8 +450,8 @@ export default class HerdrChat extends View {
   tick(cx) {
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
-    if (!this.peekMode) { this.publishDir(); this.publishHeld(); }
-    if (this.store.loaded && !this.sub) this.renameTab();
+    if (!this.peekMode) { this.publishDir(); this.publishStarted(); }
+    if ((this.store.loaded || this.pendingSends.length) && !this.sub) this.renameTab();
     const me = this.myPane();
     let changed = false;
     const zk = `${Boolean(me?.zoomed)}:${panes().find((p) => p.tab === me?.tab && p.zoomed)?.pane ?? ""}`;
