@@ -295,9 +295,10 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
+  // At the right-click itself: "pointer" can be where an earlier click was.
+  menu(w, e) {
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: menuMod(), kind: "popup", width: 220, height: 300, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: menuMod(), kind: "popup", width: 220, height: 300, at: e?.position ?? "pointer", props: { tab: "space", target: { id: w.id } } });
   }
 
   orderingDue(now) {
@@ -486,7 +487,7 @@ export default class Spaces extends View {
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", (e) => this.menu(w, e))
       .child(
         h_flex()
           .gap(9)
@@ -500,15 +501,15 @@ export default class Spaces extends View {
       );
   }
 
-  // The dropdown's popup: every space, the active one marked.
-  // The dropdown's popup: every space, the active one marked, then New space.
+  // The dropdown's popup: every space, the active one marked, then New space. Right-click a space for its menu.
   picker(t) {
-    const pick = (id, icon, label, on, action) => h_flex().id(id).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
+    const pick = (id, icon, label, on, action, w) => h_flex().id(id).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
       .text_color(t.foreground).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => (sidebarIdle() ? s.bg(t.hover) : s)))
       .on_click(() => { closeOverlay(props().overlay); action(); })
+      .when(Boolean(w), (el) => el.on_mouse_down("right", (e) => { closeOverlay(props().overlay); this.menu(w, e); }))
       .child(icon).child(div().flex_1().truncate().child(label));
     return v_flex().w_full().p(5).gap(2).bg(t.popover).text_size(12.8).overflow_y_scrollbar()
-      .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }))))
+      .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }), w)))
       .child(div().h(1).mx(4).my(3).flex_none().bg(t.border))
       .child(pick("pick-new", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/plus.svg").size(14)),
         "New space", false, () => run("space.new")));
@@ -539,7 +540,7 @@ export default class Spaces extends View {
       return this.trackHeight(h_flex().size_full().min_h(0).px(8).items_center().bg(t.chrome).text_size(13)
         .child(h_flex().id("space-dropdown").flex_1().min_w(0).h(30).px(8).gap(9).rounded(8).items_center().cursor_pointer()
           .text_color(t.foreground).hover((s) => (sidebarIdle() ? s.bg(t.hover) : s))
-          .when(Boolean(active), (el) => el.on_mouse_down("right", () => this.menu(active)))
+          .when(Boolean(active), (el) => el.on_mouse_down("right", (e) => this.menu(active, e)))
           .on_mouse_down("left", (e) => { if (e.bounds) this.dropdownBounds = e.bounds; })
           .on_click(openPicker)
           .overflow_hidden()
