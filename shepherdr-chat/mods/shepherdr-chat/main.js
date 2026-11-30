@@ -110,6 +110,20 @@ function rememberPrefill(provider, fn) {
   }).catch(() => {});
 }
 
+// Local edit: a held chat's unsent text, per folder ({folder: text}), so a new chat there opens with it. Each new chat
+// is a new chat id, so the folder is the key. Read, change, write, one at a time (every chat's queue, as rememberPrefill).
+const draftsPath = () => `${stateDir()}/drafts.json`;
+const loadDrafts = () => fs.readFile(draftsPath(), "utf8").then((s) => JSON.parse(s) ?? {}).catch(() => ({}));
+let draftWrites = Promise.resolve();
+function saveDraft(folder, text) {
+  draftWrites = draftWrites.then(async () => {
+    const d = await loadDrafts();
+    if (text.trim()) d[folder] = text;
+    else delete d[folder];
+    await fs.writeFile(draftsPath(), JSON.stringify(d));
+  }).catch(() => {});
+}
+
 // The @ menu's files for a held chat: git's tracked and untracked (not ignored) files whose path has the query,
 // those whose name starts with it first. Null if git fails. The listing is reused for 30 s.
 async function searchFiles(v, query, limit = 50) {
@@ -256,6 +270,14 @@ export default class HerdrChat extends View {
       this.debug.mark();
       cx.notify();
     });
+    // Local edit: the folder's unsent draft (saveDraft), unless something's typed already.
+    if (this.conn.hold) cx.spawn(async (cx) => {
+      const draft = (await loadDrafts())[this.draftKey()];
+      if (!draft || !this.conn.hold || this.composer.value) return;
+      this.composer.set(draft);
+      this.debug.mark();
+      cx.notify();
+    });
     // The Worktree box shows only in a git repo (worktreeBox).
     if (this.cwd && !this.sub) cx.spawn(async (cx) => { this.inRepo = (await exec("git", ["rev-parse", "--git-dir"], { cwd: this.cwd })).code === 0; cx.notify(); });
     this.updater = new Updater({ sub: Boolean(this.sub), log: (m) => this.log(m) }); // a host older than the install (update.js)
@@ -269,6 +291,10 @@ export default class HerdrChat extends View {
     cx.timer.after(400, () => this.composer.focus());
     // The right-click menu's Open as a chat tab (shepherdr-chat-menu): straight on to the tab.
     if (this.peekMode && p.then === "tab") this.openAsTab(cx);
+  }
+
+  draftKey() {
+    return this.cwd ?? home();
   }
 
   log(m) {
@@ -1007,6 +1033,7 @@ export default class HerdrChat extends View {
     }
     const typed = this.composer.value;
     this.composer.clear();
+    if (this.conn.hold) saveDraft(this.draftKey(), "");
     this.timeline.toBottom();
     // Local edit: a held chat goes straight to the conversation, its message in the timeline, while launch runs.
     const pending = this.conn.hold || this.launching ? { id: `pending-${Date.now()}`, kind: "user", source: "composer", text, ts: Date.now(), imagePaths: images } : null;
@@ -2468,6 +2495,13 @@ export default class HerdrChat extends View {
 
   renderChat(cx) {
     this.renders = (this.renders ?? 0) + 1;
+    // Local edit: a held chat's text, saved for the folder (saveDraft). Here, not on the field's change event: a
+    // set() (a recalled prompt, an @file, a command) doesn't fire that.
+    const typed = this.composer.value;
+    if (this.conn.hold && !this.launching && typed !== (this.savedDraft ?? "")) {
+      this.savedDraft = typed;
+      saveDraft(this.draftKey(), typed);
+    }
     const t = theme();
     const s = this.store.state;
     // A held chat's session starts empty, so its n-th user item is the n-th pending send.
