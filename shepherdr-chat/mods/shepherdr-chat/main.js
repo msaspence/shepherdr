@@ -782,6 +782,9 @@ export default class HerdrChat extends View {
       this.docPanes = modPanes(doc, MOD);
       this.docAt = Date.now();
       const chats = new Set(this.docPanes.map((x) => x.props?.chat).filter(Boolean));
+      // Local edit: upstream herdr-chat's panes (mod "chat") share the host labels, so their hosts aren't orphans.
+      // Upstream's own sweep has no such check: an open "chat" pane ends this fork's hosts (RECIPE.md).
+      const theirs = new Set(modPanes(doc, "chat").map((x) => x.props?.chat).filter(Boolean));
       const registries = new Map(); // chat → its registry entry, read once per sweep
       const toEnd = new Map(); // terminal → why it goes
       for (const t of terminals()) {
@@ -791,6 +794,7 @@ export default class HerdrChat extends View {
         if (runsHost(t) && (t.parent || t.labels?.["herdr-chat.role"] !== "host")) continue;
         let why = null;
         if (!runsHost(t)) why = `${t.address} is a shell restored in chat ${chat}'s host's place`;
+        else if (theirs.has(chat) && !chats.has(chat)) continue;
         else if (!chats.has(chat)) why = `orphan host ${t.address} (chat ${chat} has no pane)`;
         else {
           if (!registries.has(chat)) registries.set(chat, await readRegistry(chat));

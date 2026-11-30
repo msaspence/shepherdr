@@ -50,3 +50,9 @@ Marked `Local edit:` in the code.
 Upstream herdr-chat can stay installed alongside (its `chat`, `new-chat`, …), and updating it doesn't
 touch the fork. Both hosts keep their state in `data/herdr-chat/`. To take an upstream change, diff its
 release's `herdr-app/mods/` and port it by hand.
+
+Don't keep upstream `chat` panes open. Both hosts carry the same labels, and upstream's 30 s orphan sweep
+ends any host whose chat has no `chat` pane, so every `shepherdr-chat` host stops within a minute
+("The chat's host stopped"). The fork's sweep leaves hosts of `chat` panes alone. Panes left from before
+the rename can be moved by setting `content.mod` from `chat` to `shepherdr-chat` in the core's `herdr-app`
+layout document (`doc.get` / `doc.set` over `hc connect`).
