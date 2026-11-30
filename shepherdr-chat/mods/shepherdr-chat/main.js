@@ -465,7 +465,6 @@ export default class HerdrChat extends View {
       this.keepHostHidden(me, cx);
       if (this.redirectFocus(cx)) changed = true;
     }
-    if (shown) this.markSeen(me, cx);
     if (this.sub && this.subKey() !== this.lastSubKey) { this.lastSubKey = this.subKey(); changed = true; } // the header bar
     // The hand-off's terminal (in its dialog): finished, back to the chat (the
     // host resumes the agent by itself).
@@ -762,10 +761,12 @@ export default class HerdrChat extends View {
   }
 
   // Herdr marks an agent seen only when its terminal is drawn, and the host
-  // never is: while the person looks at the chat (the window active, its tab
-  // shown), the host's turn is labeled seen (herdr.seen, shared by every
-  // client), so "done" becomes "idle" as for any agent you look at.
+  // never is: when the person uses the chat (a press, key or scroll in it, the
+  // window active, its tab shown), the host's turn is labeled seen (herdr.seen,
+  // shared by every client), so "done" becomes "idle". Local edit: on input,
+  // not on render, so a chat left open stays "done" until it's touched.
   markSeen(me, cx) {
+    if (!me) return;
     const term = this.conn.hostTerminal();
     if (!term || term.turn == null || !appWindow()?.active || focused()?.tab !== me.tab) return;
     const key = `${term.address}:${term.turn}`;
@@ -2509,6 +2510,9 @@ export default class HerdrChat extends View {
     let root = v_flex().id("herdr-chat").key_context("HerdrChat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.widthPt) > 0.5) { this.widthPt = sz.width; this.sized(this.width); cx.notify(); } })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
+      .on_mouse_down("left", (_e, cx) => this.markSeen(this.myPane(), cx))
+      .on_key_down((_e, cx) => this.markSeen(this.myPane(), cx))
+      .on_scroll_wheel((_e, cx) => this.markSeen(this.myPane(), cx))
       .children(this.sub ? [this.subBar(t)] : [])
       .children(banner ? [div().flex_none().pt(10).child(this.column(div().child(banner)))] : []);
     for (const a of Object.keys(SHORTCUTS)) root = root.on_action(actionName(a), (_e, cx) => this.shortcut(a, cx));
