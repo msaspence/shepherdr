@@ -10,7 +10,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { readdir, readFile } from "fs/promises";
-import { archiveDialog, initArchive } from "./archive.js";
+import { archiveDialog, hiding, initArchive } from "./archive.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, sidebarIdle } from "./drawer.js";
 
 let shown = null; // the chat dialog this list opened last
@@ -137,6 +137,12 @@ export function openChatPeek(addr) {
 const popup = () => props()?.harness || props()?.archive;
 
 export default class SideAgents extends Agents {
+  // The archive dialog going any way (Archive settles the tab first, so its row stays out).
+  async close() {
+    const tab = props()?.archive?.tab;
+    if (tab) hiding(tab, false);
+  }
+
   init(p, cx) {
     super.init(p, cx);
     if (props()?.archive) initArchive(this, cx);

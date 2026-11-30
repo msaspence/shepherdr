@@ -6,7 +6,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, exec, notify, openOverlay, panes, props, run, spaces } from "herdr";
+import { checking, closeOverlay, exec, notify, openOverlay, panes, props, run, setShared, shared, spaces } from "herdr";
 
 const MOD = "agents-sidebar-agents";
 const prMod = () => globalThis.contextPanel?.["github-pr"];
@@ -21,17 +21,30 @@ async function findPrs(info) {
 
 // Looks first: with nothing to clean up, the tab just settles and no dialog opens. The git checks are quick;
 // PRs are only looked for here when git has nothing to offer (usually the PR panel's cached answer).
+// The row hides at the click (agents-sidebar.archiving, filtered out by the list) and stays hidden through the
+// look and the dialog; once settled, the settled tab keeps it out. Cancel or Esc brings it back (main.js close()).
 const opening = new Set();
+export const hiding = (tab, on) => {
+  const now = (shared("agents-sidebar.archiving") ?? []).filter((t) => t !== tab);
+  setShared("agents-sidebar.archiving", on ? [...now, tab] : now);
+};
 export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
+  hiding(a.tab, true);
   try {
     const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null };
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);
     const prs = git ? undefined : await findPrs(info).catch(() => []);
-    if (!git && !prs.length) return run("tab.settle", { id: a.tab });
+    if (!git && !prs.length) {
+      run("tab.settle", { id: a.tab });
+      return hiding(a.tab, false);
+    }
     openOverlay({ mod: MOD, kind: "dialog", width: 400, height: 410, props: { archive: { ...arch, info, prs } } });
+  } catch (e) {
+    hiding(a.tab, false);
+    throw e;
   } finally {
     opening.delete(a.tab);
   }
@@ -54,12 +67,15 @@ async function inspect(arch) {
   const git = gitIn(on);
   let top, gitDir, common;
   try {
-    top = await git(cwd, "rev-parse", "--show-toplevel");
-    gitDir = await git(cwd, "rev-parse", "--path-format=absolute", "--git-dir");
-    common = await git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    [top, gitDir, common] = (await git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")).split("\n");
   } catch { return null; }
-  const branch = await git(top, "symbolic-ref", "--short", "HEAD").catch(() => null); // null: detached
-  const base = (await git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").catch(() => "")).replace(/^origin\//, "");
+  // Each exec is a process (an ssh round trip on a remote machine): ask at once, not one after another.
+  const [branch, baseRef, status] = await Promise.all([
+    git(top, "symbolic-ref", "--short", "HEAD").catch(() => null), // null: detached
+    git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").catch(() => ""),
+    git(top, "status", "--porcelain").catch(() => ""),
+  ]);
+  const base = baseRef.replace(/^origin\//, "");
   const inside = (p) => p.cwd === top || p.cwd?.startsWith(`${top}/`);
   return {
     on, cwd, top, terminal: pane.terminal, rawBranch: branch,
@@ -67,7 +83,7 @@ async function inspect(arch) {
     worktree: gitDir !== common,
     // The base branch is never offered: deleting main on origin is never a clean-up.
     branch: branch && branch !== base && !["main", "master"].includes(branch) ? branch : null,
-    dirty: Boolean(await git(top, "status", "--porcelain").catch(() => "")),
+    dirty: Boolean(status),
     sharedWith: panes().some((p) => p.tab !== arch.tab && p.terminal && inside(p)),
   };
 }

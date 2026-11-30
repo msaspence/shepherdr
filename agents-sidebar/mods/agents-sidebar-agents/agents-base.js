@@ -243,6 +243,7 @@ export default class Agents extends View {
     const activeSpace = spaces().find((x) => x.active)?.id;
     // Archived agents are their settled tab's; one needing you unsettles it and comes back.
     const settled = new Set(spaces().flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
+    for (const tab of shared("agents-sidebar.archiving") ?? []) settled.add(tab); // archive clicked: gone already
     const allAgents = agents();
     let list = allAgents.filter((a) => a.space === activeSpace && !settled.has(a.tab));
     // Read the pane snapshot once: every host read copies the whole list into JS.
