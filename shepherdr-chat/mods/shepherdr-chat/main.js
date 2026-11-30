@@ -389,6 +389,18 @@ export default class HerdrChat extends View {
     setShared("chat.dirs", { ...Object.fromEntries(Object.entries(dirs).filter(([pane]) => live.has(pane))), [me.pane]: this.cwd });
   }
 
+  // Local edit: whether this chat is still held (no first message yet) in shared "chat.held" by pane id, so the
+  // agents sidebar leaves it out until then. Entries for closed panes drop on the next write.
+  publishHeld() {
+    const me = this.myPane(), held = shared("chat.held") ?? {};
+    const now = Boolean(this.conn.hold && !this.launching);
+    if (!me || Boolean(held[me.pane]) === now) return;
+    const live = new Set(panes().map((p) => p.pane));
+    const next = Object.fromEntries(Object.entries(held).filter(([pane]) => live.has(pane) && pane !== me.pane));
+    if (now) next[me.pane] = true;
+    setShared("chat.held", next);
+  }
+
   myPane() {
     return this.place ? panes().find((p) => p.pane === this.place.pane) ?? null : null;
   }
@@ -439,7 +451,7 @@ export default class HerdrChat extends View {
   tick(cx) {
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
-    if (!this.peekMode) this.publishDir();
+    if (!this.peekMode) { this.publishDir(); this.publishHeld(); }
     if (this.store.loaded && !this.sub) this.renameTab();
     const me = this.myPane();
     let changed = false;

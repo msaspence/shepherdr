@@ -6,7 +6,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, exec, notify, openOverlay, panes, props, run, setShared, shared, spaces } from "herdr";
+import { checking, closeOverlay, exec, focused, notify, openOverlay, panes, props, run, setShared, shared, spaces } from "herdr";
 
 const MOD = "agents-sidebar-agents";
 const prMod = () => globalThis.contextPanel?.["github-pr"];
@@ -28,12 +28,20 @@ export const hiding = (tab, on) => {
   const now = (shared("agents-sidebar.archiving") ?? []).filter((t) => t !== tab);
   setShared("agents-sidebar.archiving", on ? [...now, tab] : now);
 };
+// Not archived after all: the row comes back, and the agent's chat if archiving put it away.
+export function restore(arch) {
+  hiding(arch.tab, false);
+  if (arch.shown) run("tab.select", { id: arch.tab }); // showing a settled tab unsettles it
+}
 export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
   hiding(a.tab, true);
+  // Shown: settle it now so its chat goes at the click too; Cancel or Esc shows it again (restore).
+  const shown = focused()?.tab === a.tab;
+  if (shown) run("tab.settle", { id: a.tab });
   try {
-    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null };
+    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null, shown };
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);
     const prs = git ? undefined : await findPrs(info).catch(() => []);
@@ -43,7 +51,7 @@ export async function openArchive(a) {
     }
     openOverlay({ mod: MOD, kind: "dialog", width: 400, height: 410, props: { archive: { ...arch, info, prs } } });
   } catch (e) {
-    hiding(a.tab, false);
+    restore({ tab: a.tab, shown });
     throw e;
   } finally {
     opening.delete(a.tab);
@@ -196,6 +204,7 @@ export function archiveDialog(view, t) {
       .child(button("archive-go", "Archive", true, () => {
         // Snapshot what counts now: the dialog's view goes with it.
         const chosen = Object.fromEntries(Object.keys(can).map((k) => [k, can[k] && o[k]]));
+        view.archived = true;
         closeOverlay(props().overlay);
         run("tab.settle", { id: arch.tab });
         if (info && Object.values(chosen).some(Boolean)) cleanUp(info, prs ?? [], chosen);

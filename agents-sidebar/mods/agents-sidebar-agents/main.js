@@ -10,7 +10,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { readdir, readFile } from "fs/promises";
-import { archiveDialog, hiding, initArchive } from "./archive.js";
+import { archiveDialog, hiding, initArchive, restore } from "./archive.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, sidebarIdle } from "./drawer.js";
 
 let shown = null; // the chat dialog this list opened last
@@ -137,10 +137,12 @@ export function openChatPeek(addr) {
 const popup = () => props()?.harness || props()?.archive;
 
 export default class SideAgents extends Agents {
-  // The archive dialog going any way (Archive settles the tab first, so its row stays out).
+  // The archive dialog going any way: Archive settled the tab, so its row stays out; otherwise it comes back.
   async close() {
-    const tab = props()?.archive?.tab;
-    if (tab) hiding(tab, false);
+    const arch = props()?.archive;
+    if (!arch) return;
+    if (this.archived) hiding(arch.tab, false);
+    else restore(arch);
   }
 
   init(p, cx) {
@@ -195,7 +197,8 @@ export default class SideAgents extends Agents {
     const i = order.indexOf(cur);
     const addr = order[i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n];
     this.nav = { order, addr, at: now };
-    run("pane.focus", { terminal: addr });
+    // A pending chat (agents-base.js) has no terminal yet: its address is its pane.
+    run("pane.focus", this.order.find((a) => a.address === addr)?.pending ? { pane: addr } : { terminal: addr });
   }
 
   peek(addr) {
