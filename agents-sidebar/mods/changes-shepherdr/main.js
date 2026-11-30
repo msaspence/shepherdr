@@ -268,7 +268,7 @@ class Changes {
         if (!root) { this.root = null; this.files = []; this.setDiff(null, []); this.error = agent?.cwd ? "Not a git repository" : "No folder"; return; }
         const branch = agent.branch;
         if (this.root !== root || this.branch !== branch) {
-          this.root = root; this.branch = branch; this.files = []; this.setDiff(null, []);
+          this.root = root; this.branch = branch; this.files = []; this.key = null; this.setDiff(null, []);
           const def = await defaultBranch(root);
           this.refs = { def, base: await baseBranch(root, branch, def) };
         }
@@ -443,7 +443,8 @@ class Changes {
   // The changed files that match the search; height: fixed (narrow), else it fills its column.
   list(t, height) {
     const files = this.shown();
-    const empty = this.error || (this.busy && !this.root ? "Loading changes…" : this.files.length ? "No files match" : "No changes");
+    // this.key is the scope's last answer: until there is one, it's loading (not empty).
+    const empty = this.error || (this.key == null ? "Loading changes…" : this.files.length ? "No files match" : "No changes");
     const rows = files.map((f) => {
       const parts = f.path.split("/"), name = parts.pop();
       return h_flex().id(`change-${f.path}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
