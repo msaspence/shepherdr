@@ -352,6 +352,9 @@ export async function agentPrs(cwd, branch, terminal) {
   const prs = e?.prs ?? await fetchPrs(cwd, branch, terminal);
   return prs.filter((pr) => pr.state === "OPEN");
 }
+// For the Changes tab's scope menu: an agent's PRs as already fetched, without fetching (this mod's tab title and
+// Summary lines keep that fresh while its panel is open).
+export const cachedPrs = (cwd, branch, terminal) => entries.get(`${terminal}\n${cwd}\n${branch}`)?.prs ?? [];
 export async function closePr(pr) {
   await gh(["pr", "close", pr.url]);
   invalidate();

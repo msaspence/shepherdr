@@ -215,7 +215,10 @@ reset at each hunk. Herdr's `Editor` highlights too, but only as a whole editor,
 The default scope is "Against base" (Unstaged when there is no base). Scopes:
 Unstaged, Staged, "Against default (origin/main)" (origin's HEAD, else main/master), "Against base (<base>)"
 (the branch's reflog "Created from", else the recent local branch whose merge-base is fewest commits behind
-HEAD, else the default), Last agent turn, then a `border` line and the commits in `<base>..HEAD`. Each scope is two trees for `git diff A B`: the index is `git write-tree`,
+HEAD, else the default), Last agent turn, then under a `border` line and a heading each, "Pull requests" (the
+agent's PRs as github-pr last fetched them, from its registration's `cachedPrs`; `#n title`, with its state when
+not open) and "Commits" (`<base>..HEAD`). A PR's files and diff come from `gh pr diff <url>` (so a PR attached
+from another repo works), parsed per file and fetched again after 30s. Each scope is two trees for `git diff A B`: the index is `git write-tree`,
 the working tree a snapshot with untracked files (a copy of the index outside `.git`, `git add -A`,
 `git write-tree`), a commit is its first parent against it. The last turn: on every panel render (its `badge`
 hook) a working agent whose tab's `working_since` is newer than its saved snapshot gets one, kept in

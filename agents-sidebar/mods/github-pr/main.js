@@ -7,7 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, TextView } from "gpui-base";
 import { checking, closeOverlay, hc, openOverlay, panes, props, setShared, shared, spaces, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, closePr, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, setAutoMerge, setLink, snippet, summarize } from "./data.js";
+import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, setAutoMerge, setLink, snippet, summarize } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -643,6 +643,7 @@ const none = (t, ctx) => msgLine(ctx.branch ? `No open pull request for ${ctx.br
 
 const register = {
   agentPrs, closePr, // the archive dialog's (agents-sidebar-agents/archive.js)
+  cachedPrs, // changes-shepherdr's scope menu
   title: (ctx) => prLabel(ctx),
   header: (ctx) => (prCount(ctx) || ctx.agent?.terminal || (ctx.cwd && !load(ctx)) ? prLabel(ctx) : null),
   summary: (ctx) => {

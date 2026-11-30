@@ -11,7 +11,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list } from "gpui-base";
 import { langOf, tokenize } from "./syntax.js";
-import { checking, exec, panes, settings, setShared, shared, spaces, theme } from "herdr";
+import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
 const MOD = "changes-shepherdr";
 const TURNS = "agents-sidebar.changes-turns"; // agent terminal -> { root, tree, at }: the working tree when its turn began
@@ -98,6 +98,41 @@ export function parseChanged(names, nums) {
   return files;
 }
 
+// A unified patch (`gh pr diff`) -> [{ path, status, add, del, binary, lines }], lines from the first hunk on.
+export function parsePatch(text) {
+  const files = [];
+  let f = null;
+  for (const line of text.replace(/\n$/, "").split("\n")) {
+    const m = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
+    if (m) { files.push((f = { path: m[2], status: "M", add: 0, del: 0, binary: false, lines: [] })); continue; }
+    if (!f) continue;
+    if (!f.lines.length && !line.startsWith("@@")) { // the file's header
+      if (line.startsWith("new file mode")) f.status = "A";
+      else if (line.startsWith("deleted file mode")) f.status = "D";
+      else if (line.startsWith("Binary files")) f.binary = true;
+      else if (line.startsWith("rename to ")) f.path = line.slice(10);
+      continue;
+    }
+    f.lines.push(line);
+    if (line[0] === "+") f.add++;
+    else if (line[0] === "-") f.del++;
+  }
+  return files;
+}
+
+// A pull request's files, from GitHub (so a PR from another repo works too), fetched again after PR_POLL.
+const PR_POLL = 30000;
+const patches = new Map(); // PR url -> { at, files }
+async function prPatch(url) {
+  const hit = patches.get(url);
+  if (hit && Date.now() - hit.at < PR_POLL) return hit;
+  const r = await exec("gh", ["pr", "diff", url, "--color", "never"], { cwd: home(), timeout: 60000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || "Couldn't load the pull request's diff");
+  const next = { at: Date.now(), files: parsePatch(r.stdout) };
+  patches.set(url, next);
+  return next;
+}
+
 // ---- diff rows ----
 
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
@@ -169,6 +204,8 @@ function trackTurn(ctx) {
 
 // ---- the view ----
 
+// At most MAX_LINES lines of at most 4000 characters, so one huge file can't stall the panel.
+const clip = (lines) => lines.slice(0, MAX_LINES).map((l) => (l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l));
 const SYNTAX = (t) => ({ keyword: t.ansi5, string: t.ansi3, number: t.ansi6, comment: t.dim, type: t.ansi6, function: t.ansi4, tag: t.ansi4 });
 const STATUS_COLOR = (t, s) => (s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked);
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
@@ -243,22 +280,38 @@ class Changes {
           ...(def ? [{ id: "default", ref: def, label: `Against default (${def})` }] : []),
           ...(base ? [{ id: "base", ref: base, label: `Against base (${base})` }] : []),
           { id: "turn", label: "Last agent turn" },
-          ...commits.map((c) => ({ id: `commit:${c.hash}`, a: c.parent, b: c.hash, short: c.short, label: c.subject })),
+          // The agent's PRs, as github-pr last fetched them: its branch's and ones attached to it.
+          ...(globalThis.contextPanel?.["github-pr"]?.cachedPrs?.(agent.cwd, branch, agent.terminal) ?? []).map((pr) => ({
+            id: `pr:${pr.url}`, group: "prs", pr, short: `#${pr.number}`,
+            label: pr.state === "OPEN" ? pr.title : `${pr.title} (${pr.state.toLowerCase()})` })),
+          ...commits.map((c) => ({ id: `commit:${c.hash}`, group: "commits", a: c.parent, b: c.hash, short: c.short, label: c.subject })),
         ];
         const opt = this.options.find((o) => o.id === this.scope) ?? this.options[0];
         this.scope = opt.id;
-        let tree;
-        const { a, b } = await this.range(root, opt, async () => (tree ??= await snapshot(root)));
-        const key = `${a} ${b}`;
-        if (key !== this.key) {
-          const flags = ["diff", "--no-renames", "-z"];
-          const [names, nums] = await Promise.all([git(root, [...flags, "--name-status", a, b]), git(root, [...flags, "--numstat", a, b])]);
-          this.files = parseChanged(names, nums);
-          this.key = key;
+        // A PR's files come from its patch; every other scope is `git diff a b`.
+        let tree, a, b, key, patch;
+        if (opt.pr) {
+          patch = await prPatch(opt.pr.url);
+          key = `pr ${opt.pr.url} ${patch.at}`;
+          if (key !== this.key) { this.files = patch.files.map(({ lines, ...f }) => f); this.key = key; }
+        } else {
+          ({ a, b } = await this.range(root, opt, async () => (tree ??= await snapshot(root))));
+          key = `${a} ${b}`;
+          if (key !== this.key) {
+            const flags = ["diff", "--no-renames", "-z"];
+            const [names, nums] = await Promise.all([git(root, [...flags, "--name-status", a, b]), git(root, [...flags, "--numstat", a, b])]);
+            this.files = parseChanged(names, nums);
+            this.key = key;
+          }
         }
         this.error = null;
         if (!this.files.some((f) => f.path === this.sel)) this.sel = this.shown()[0]?.path ?? null;
-        if (this.sel && this.diffKey !== `${key} ${this.sel}`) await this.loadDiff(root, a, b, this.sel, `${key} ${this.sel}`);
+        const diffKey = `${key} ${this.sel}`;
+        if (this.sel && this.diffKey !== diffKey) {
+          const f = patch?.files.find((x) => x.path === this.sel);
+          if (patch) this.setDiff(diffKey, clip(f?.lines.length ? f.lines : [f?.binary ? "Binary file changed" : "No text changes"]), this.sel);
+          else await this.loadDiff(root, a, b, this.sel, diffKey);
+        }
         if (!this.sel) this.setDiff(null, []);
       } catch (e) {
         this.error = String(e?.message ?? e); this.files = []; this.key = null; this.setDiff(null, []);
@@ -276,7 +329,7 @@ class Changes {
     const file = this.files.find((f) => f.path === path);
     const lines = out.startsWith("!") ? ["Cannot show this diff: " + out.slice(1)]
       : first < 0 ? [file?.binary ? "Binary file changed" : "No text changes"] : all.slice(first);
-    this.setDiff(key, lines.slice(0, MAX_LINES).map((l) => (l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l)), path);
+    this.setDiff(key, clip(lines), path);
   }
 
   setDiff(key, lines, path) {
@@ -348,7 +401,8 @@ class Changes {
       .on_click((_e, cx) => this.setScope(o.id, cx))
       .when(Boolean(o.short), (el) => el.child(div().flex_none().text_color(t.dim).font_family(settings().font_family ?? "JetBrains Mono").text_size(11).child(o.short)))
       .child(div().flex_1().min_w(0).truncate().child(o.label));
-    const commits = this.options.filter((o) => o.short);
+    // The scopes, then each group under a line and its heading.
+    const groups = [["prs", "Pull requests"], ["commits", "Commits"]].map(([id, title]) => [title, this.options.filter((o) => o.group === id)]);
     // The search: an icon button at the bar's end (before the fold button) that, focused, widens leftwards over
     // the scope menu to the column's start. The column's width is the list column's (wide) or the tab's.
     const pad = 8, gap = 6, right = narrow ? pad + 26 + gap : pad;
@@ -363,10 +417,12 @@ class Changes {
           .child(svg(CHROME("chevron-down")).size(12).flex_none().text_color(t.muted)))
         .content(div().pt(4).child(v_flex().id("changes-scope-menu").w(300).max_h(420).overflow_y_scroll().p(4).gap(2).rounded(8).bg(t.popover)
           .border_1().border_color(t.border).shadow_lg()
-          .children(this.options.filter((o) => !o.short).map(item))
-          .when(commits.length > 0, (el) => el.child(div().h(1).my(4).flex_none().bg(t.border))
-            .child(div().px(8).pt(4).pb(2).text_size(11).text_color(t.dim).child("Commits")))
-          .children(commits.map(item)))))
+          .children(this.options.filter((o) => !o.group).map(item))
+          .children(groups.filter(([, list]) => list.length).flatMap(([title, list]) => [
+            div().h(1).my(4).flex_none().bg(t.border),
+            div().px(8).pt(4).pb(2).text_size(11).text_color(t.dim).child(title),
+            ...list.map(item),
+          ])))))
       .child(div().flex_1())
       .when(narrow, (el) => el.child(div().id("changes-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -503,6 +559,9 @@ export function check() {
   const blk = tokenize("a /* b", js);
   if (!blk.open || tokenize("c */ d", js, true).tokens[0][0] !== "c */") throw new Error("tokenize: block comments");
   if (langOf("README") !== null || !langOf("x/Component.tsx").tags) throw new Error("langOf");
+  const pf = parsePatch("diff --git a/x.js b/x.js\nindex 1..2 100644\n--- a/x.js\n+++ b/x.js\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/n.txt b/n.txt\nnew file mode 100644\n@@ -0,0 +1 @@\n+n\n");
+  if (pf.length !== 2 || pf[0].add !== 2 || pf[0].del !== 1 || pf[0].lines[0] !== "@@ -1 +1,2 @@" || pf[1].status !== "A" || pf[1].lines.length !== 2)
+    throw new Error(`parsePatch: ${JSON.stringify(pf)}`);
   const pairs = splitRows(rows);
   if (pairs.length !== 5 || pairs[2].left?.text !== "b" || pairs[2].right?.text !== "B" || pairs[3].left || pairs[3].right?.text !== "C")
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
