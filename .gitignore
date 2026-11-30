@@ -10,3 +10,6 @@ agents-sidebar/mods/agents-sidebar-context-panel/herdr-*.js
 
 # github-pr: PRs attached to and removed from agents (per machine)
 agents-sidebar/mods/github-pr/.links.json
+
+# shepherdr-chat: written by the herdr-chat installer (this machine's paths)
+shepherdr-chat/mods/shepherdr-chat/config.json
