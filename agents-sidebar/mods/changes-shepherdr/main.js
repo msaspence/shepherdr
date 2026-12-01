@@ -398,6 +398,7 @@ class Changes {
   setDiff(key, lines, path) {
     if (key !== this.diffKey) this.sx = 0; // a new diff starts at its left
     this.diffKey = key;
+    this.diffPath = path ?? null; // the diff pane shows this file, not this.sel, until the picked one's diff is in
     this.rows = highlight(diffRows(lines), path && langOf(path));
     this.pairs = null;
     this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
@@ -577,7 +578,7 @@ class Changes {
   // The selected file's diff, under a bar with its name, counts and the unified / side by side switch.
   diff(t) {
     const size = Number(settings().font_size) || 12, height = rowHeight(size);
-    const file = this.files.find((f) => f.path === this.sel);
+    const file = this.files.find((f) => f.path === this.diffPath);
     const gutter = Math.ceil(this.gutterChars * charWidth(size)) + 4;
     // One button: shows the layout it switches to.
     const sideBySide = this.mode === "split";
