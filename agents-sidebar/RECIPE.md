@@ -121,7 +121,7 @@ themselves (Herdr's dividers can't snap, and can't be dragged inside a window ov
   fades (`drawerFade`), the drawer's grow animation, the edge and split handles, the drag cursor cover,
   and which optional mods are installed.
 
-**Mod commands:** `agents-sidebar-agents.collapse` (toggle), `agents-sidebar-agents.open` (open the
+**Mod commands:** `agents-sidebar-agents.collapse` (toggle), `agents-sidebar-agents.undo` (unarchive the last archived agent, ⌘Z), `agents-sidebar-agents.open` (open the
 drawer), `agents-sidebar-agents.peek:<address>`, `agents-sidebar-agents.menu:<address>`.
 
 **Registering an item** from another mod's `mod.json`:

@@ -10,7 +10,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { readdir, readFile } from "fs/promises";
-import { archiveDialog, hiding, initArchive, restore } from "./archive.js";
+import { archiveDialog, hiding, initArchive, restore, undoArchive } from "./archive.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, sidebarIdle } from "./drawer.js";
 
 let shown = null; // the chat dialog this list opened last
@@ -177,6 +177,7 @@ export default class SideAgents extends Agents {
         // next/prev: agent.next/prev, but wrapping within the listed agents. Herdr appends unlisted
         // ones (archived, other spaces) after the published order, so agent.next runs into them.
         else if (c === "next" || c === "prev") { if (!inDrawer) this.step(c === "next" ? 1 : -1); }
+        else if (c === "undo") { if (!inDrawer) undoArchive(); }
         else if (c.startsWith("peek:")) this.peek(c.slice(5));
         else if (c.startsWith("menu:")) openOverlay({ mod: menuMod(), kind: "popup", width: 240, props: { tab: "pane", target: { terminal: c.slice(5) } } });
       }

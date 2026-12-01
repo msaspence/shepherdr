@@ -33,6 +33,17 @@ export function restore(arch) {
   hiding(arch.tab, false);
   if (arch.shown) run("tab.select", { id: arch.tab }); // showing a settled tab unsettles it
 }
+// Cmd-Z (agents-sidebar-agents.undo): the last archived agent comes back. Only the tab: clean-up already done stays done.
+const UNDO = "agents-sidebar.archived";
+const archived = (arch) => setShared(UNDO, [...(shared(UNDO) ?? []).slice(-19), { tab: arch.tab, shown: arch.shown }]);
+export function undoArchive() {
+  const stack = [...(shared(UNDO) ?? [])];
+  const settled = new Set(spaces().flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
+  let last;
+  while ((last = stack.pop()) && !settled.has(last.tab)); // closed or back already: try the one before
+  setShared(UNDO, stack);
+  if (last) run(last.shown ? "tab.select" : "tab.unsettle", { id: last.tab });
+}
 export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
@@ -47,6 +58,7 @@ export async function openArchive(a) {
     const prs = git ? undefined : await findPrs(info).catch(() => []);
     if (!git && !prs.length) {
       run("tab.settle", { id: a.tab });
+      archived(arch);
       return hiding(a.tab, false);
     }
     openOverlay({ mod: MOD, kind: "dialog", width: 400, height: 410, props: { archive: { ...arch, info, prs } } });
@@ -207,6 +219,7 @@ export function archiveDialog(view, t) {
         view.archived = true;
         closeOverlay(props().overlay);
         run("tab.settle", { id: arch.tab });
+        archived(arch);
         if (info && Object.values(chosen).some(Boolean)) cleanUp(info, prs ?? [], chosen);
       })));
 }
