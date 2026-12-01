@@ -517,7 +517,24 @@ export default class HerdrChat extends View {
     else this.composer.focus();
   }
 
+  // Brought to the front on this pane (a held chat has no host pane for redirectFocus to catch): into the composer.
+  // Only as the tab comes to the front, so a click into another field here keeps its focus. From render and tick: a
+  // tab in the background may not render as it's left, so render alone can miss it going and coming back.
+  checkFront(cx) {
+    const me = !this.peekMode && !this.sub ? this.myPane() : null;
+    const front = Boolean(me) && focused()?.pane === me.pane;
+    const was = this.wasFront;
+    this.wasFront = Boolean(me) && focused()?.tab === me.tab;
+    if (!front || was) return false;
+    this.log("to the front");
+    // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
+    if (this.task && this.conn.hold && !this.launching && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
+    this.refocus(cx);
+    return true;
+  }
+
   tick(cx) {
+    if (this.checkFront(cx)) cx.notify();
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
     if (!this.peekMode) { this.publishDir(); this.publishStarted(); }
@@ -2583,16 +2600,7 @@ export default class HerdrChat extends View {
     // The host's hidden pane took the focus (agent.focus, the agents list, cmd-]): a
     // focus change re-renders, so give it back now, not on the next tick.
     const fp = focused()?.pane;
-    // Brought to the front on this pane (a held chat has no host pane for redirectFocus to catch): into the composer.
-    // Only as the tab comes to the front, so a click into another field here keeps its focus.
-    const me = !this.peekMode && !this.sub ? this.myPane() : null;
-    const front = Boolean(me) && fp === me.pane;
-    if (front && !this.wasFront) {
-      // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
-      if (this.task && this.conn.hold && !this.launching && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
-      this.refocus(cx);
-    }
-    this.wasFront = Boolean(me) && focused()?.tab === me.tab;
+    this.checkFront(cx);
     if (fp && fp === this.hide?.pane && !this.handoff) cx.spawn(async (cx) => { await cx.sleep(1); if (this.redirectFocus(cx)) { this.redirectsFromRender = (this.redirectsFromRender ?? 0) + 1; this.debug.mark(); cx.notify(); } });
     const t0 = Date.now();
     let el;
