@@ -184,6 +184,32 @@ export function highlight(rows, lang) {
   return rows;
 }
 
+// The files as a tree: [{ dir, path, name, depth, open } | { file, depth }], folders first, each folder's files in
+// the order given. A folder holding only one folder is one row ("src/lib"). Closed folders' contents are left out.
+export function treeRows(files, closed) {
+  const top = { dirs: new Map(), files: [] };
+  for (const f of files) {
+    let n = top;
+    for (const p of f.path.split("/").slice(0, -1)) {
+      if (!n.dirs.has(p)) n.dirs.set(p, { dirs: new Map(), files: [] });
+      n = n.dirs.get(p);
+    }
+    n.files.push(f);
+  }
+  const out = [];
+  const walk = (n, prefix, depth) => {
+    for (let [name, d] of [...n.dirs].sort(([a], [b]) => a.localeCompare(b))) {
+      while (!d.files.length && d.dirs.size === 1) { const [[k, c]] = d.dirs; name += "/" + k; d = c; }
+      const path = prefix + name, open = !closed.has(path);
+      out.push({ dir: true, path, name, depth, open });
+      if (open) walk(d, path + "/", depth + 1);
+    }
+    for (const file of n.files) out.push({ file, depth });
+  };
+  walk(top, "", 0);
+  return out;
+}
+
 // ---- the last agent turn ----
 
 function trackTurn(ctx) {
@@ -220,6 +246,7 @@ class Changes {
     this.tab = tab; this.sz = sizes;
     this.scope = "base"; // against the base branch; unstaged when there is none
     this.mode = "unified"; // or "split"
+    this.closed = new Set(); // the tree's closed folders (sizes.tree: the list is a tree)
     this.files = []; this.options = []; this.query = ""; this.at = 0;
     this.setDiff(null, []);
   }
@@ -345,6 +372,12 @@ class Changes {
     return q ? this.files.filter((f) => f.path.toLowerCase().includes(q)) : this.files;
   }
 
+  // The list's rows: the shown files, flat or as a tree (all open while searching).
+  listRows() {
+    const files = this.shown();
+    return this.sz.tree ? treeRows(files, this.query.trim() ? new Set() : this.closed) : files.map((file) => ({ file, depth: 0 }));
+  }
+
   pick(path, cx) {
     this.sel = path;
     if (this.typing) this.input?.blur();
@@ -379,7 +412,7 @@ class Changes {
     }
     // Narrow: the files above the diff, as tall as they need up to half the tab; folded, they show over the diff
     // while the search box has the keyboard.
-    const height = Math.min(this.shown().length * ROW + 8, this.h ? this.h / 2 : Infinity);
+    const height = Math.min(this.listRows().length * ROW + 8, this.h ? this.h / 2 : Infinity);
     const listEl = this.list(t, Math.max(height, 36));
     return root.child(this.toolbar(t, true))
       .when(!this.collapsed, (el) => el.child(listEl.border_b_1().border_color(t.border)))
@@ -391,7 +424,7 @@ class Changes {
           .child(listEl))));
   }
 
-  // The scope menu, the search box, and narrow, the fold button. Focused, the search box slides over the
+  // The scope menu, the search box, the list / tree switch and, narrow, the fold button. Focused, the search box slides over the
   // scope menu to the column's full width (less the fold button).
   toolbar(t, narrow) {
     const opt = this.options.find((o) => o.id === this.scope);
@@ -405,7 +438,7 @@ class Changes {
     const groups = [["prs", "Pull requests"], ["commits", "Commits"]].map(([id, title]) => [title, this.options.filter((o) => o.group === id)]);
     // The search: an icon button at the bar's end (before the fold button) that, focused, widens leftwards over
     // the scope menu to the column's start. The column's width is the list column's (wide) or the tab's.
-    const pad = 8, gap = 6, right = narrow ? pad + 26 + gap : pad;
+    const pad = 8, gap = 6, right = pad + (narrow ? 2 : 1) * (26 + gap);
     const colW = narrow ? this.w - 1 : (this.sz.listW ?? LIST_W);
     const open = Boolean(this.typing);
     return h_flex().id("changes-bar").h(40).flex_none().px(pad).gap(gap).items_center().relative().border_b_1().border_color(t.border)
@@ -424,6 +457,13 @@ class Changes {
             ...list.map(item),
           ])))))
       .child(div().flex_1())
+      .child(div().id("changes-tree").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+        .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        // Shows the current layout; hovered, the one a click changes to.
+        .tooltip(this.sz.tree ? "Change to list" : "Change to tree")
+        .on_hover((over, cx) => { if (over !== this.overTree) { this.overTree = over; cx.notify(); } })
+        .on_click((_e, cx) => { this.sz.tree = !this.sz.tree; cx.notify(); })
+        .child(svg(ICON(Boolean(this.sz.tree) !== Boolean(this.overTree) ? "list-tree" : "list")).size(15)))
       .when(narrow, (el) => el.child(div().id("changes-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip(this.collapsed ? "Show files" : "Hide files")
@@ -443,16 +483,25 @@ class Changes {
   // The changed files that match the search; height: fixed (narrow), else it fills its column.
   list(t, height) {
     const files = this.shown();
+    const indent = (depth) => 8 + depth * 14;
     // this.key is the scope's last answer: until there is one, it's loading (not empty).
     const empty = this.error || (this.key == null ? "Loading changes…" : this.files.length ? "No files match" : "No changes");
-    const rows = files.map((f) => {
-      const parts = f.path.split("/"), name = parts.pop();
-      return h_flex().id(`change-${f.path}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
+    const rows = this.listRows().map(({ dir, path, name, open, file: f, depth }) => {
+      if (dir) return h_flex().id(`change-dir-${path}`).h(ROW).flex_none().pl(indent(depth)).pr(8).gap(6).items_center().rounded(7)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.closed[open ? "add" : "delete"](path); cx.notify(); })
+        .child(svg(CHROME(open ? "chevron-down" : "chevron-right")).size(12).flex_none().text_color(t.dim))
+        .child(svg(CHROME("folder")).size(13).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(name));
+      const parts = f.path.split("/"), fname = parts.pop();
+      return h_flex().id(`change-${f.path}`).h(ROW).flex_none().pl(this.sz.tree ? indent(depth) + 18 : 8).pr(8).gap(8).items_center().rounded(7).cursor_pointer()
         .when(this.sel === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.pick(f.path, cx))
         .child(div().w(12).flex_none().text_size(11).text_color(STATUS_COLOR(t, f.status)).child(f.status))
-        .child(h_flex().flex_1().min_w(0).child(div().flex_1().min_w(0).max_w_full().truncate().text_color(t.dim).child(parts.length ? parts.join("/") + "/" : ""))
-          .child(div().flex_none().max_w(260).truncate().child(name)))
+        // A tree row is just the name; a flat one, its folder (dim, cut first) before it.
+        .child(this.sz.tree ? div().flex_1().min_w(0).truncate().child(fname)
+          : h_flex().flex_1().min_w(0).child(div().flex_1().min_w(0).max_w_full().truncate().text_color(t.dim).child(parts.length ? parts.join("/") + "/" : ""))
+            .child(div().flex_none().max_w(260).truncate().child(fname)))
         .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
         .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
     });
@@ -567,6 +616,9 @@ export function check() {
   const pf = parsePatch("diff --git a/x.js b/x.js\nindex 1..2 100644\n--- a/x.js\n+++ b/x.js\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/n.txt b/n.txt\nnew file mode 100644\n@@ -0,0 +1 @@\n+n\n");
   if (pf.length !== 2 || pf[0].add !== 2 || pf[0].del !== 1 || pf[0].lines[0] !== "@@ -1 +1,2 @@" || pf[1].status !== "A" || pf[1].lines.length !== 2)
     throw new Error(`parsePatch: ${JSON.stringify(pf)}`);
+  const tr = treeRows([{ path: "src/lib/a.js" }, { path: "src/lib/b.js" }, { path: "src/c.js" }, { path: "top.md" }, { path: "x/y/z.js" }], new Set(["x/y"]));
+  const trs = tr.map((r) => `${r.depth}${r.dir ? r.name + "/" : r.file.path}`).join();
+  if (trs !== "0src/,1lib/,2src/lib/a.js,2src/lib/b.js,1src/c.js,0x/y/,0top.md") throw new Error(`treeRows: ${trs}`);
   const pairs = splitRows(rows);
   if (pairs.length !== 5 || pairs[2].left?.text !== "b" || pairs[2].right?.text !== "B" || pairs[3].left || pairs[3].right?.text !== "C")
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
