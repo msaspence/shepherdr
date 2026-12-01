@@ -58,6 +58,9 @@ export function togglePanel() {
   run("pane.split", { direction: "right", ...(agent ? { pane: agent.pane } : {}), mod: MOD, props: { tab, pre, at: Date.now() } });
 }
 
+// Other mods open the panel (when it's shut) in the focused tab: shepherdr-chat's comment chips, jumping into Changes.
+globalThis.contextPanelShow = (tab) => { if (tab && tab === focused()?.tab && !panelIn(tab)) togglePanel(); };
+
 // The base branch (origin's default, else main or master), then the change from where HEAD left it,
 // working tree included: "<added> <removed>". Untracked files aren't counted.
 const GIT_STAT = `
@@ -156,6 +159,9 @@ export default class Panel extends View {
     const t = theme();
     if (this.variant === "toggle") return this.toggle(t);
     if (this.variant === "settings") return settingsView(this, t);
+    // Another mod asked this agent's panel to show a tab (changes-shepherdr's jump from a PR comment), lately.
+    const go = shared("agents-sidebar.changes-goto");
+    if (go && go.at !== this.goneAt && go.agent === this.agent()?.terminal && Date.now() - go.at < 5000) { this.goneAt = go.at; this.active = go.tab; }
     this.active = this.shown();
     // The focused panel's agent, once it has sizes, is what a new agent's panel copies.
     const term = this.agent()?.terminal;
@@ -221,7 +227,7 @@ export default class Panel extends View {
       this.views[id] = { loading: true };
       cx.spawn(async (cx) => {
         try {
-          this.views[id] = cx.new(await herdrView(id), {});
+          this.views[id] = cx.new(await herdrView(id), { tab: props()?.tab });
         } catch (e) {
           this.views[id] = { error: String(e?.message ?? e) };
         }

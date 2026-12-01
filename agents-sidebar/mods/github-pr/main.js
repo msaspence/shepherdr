@@ -5,9 +5,9 @@
 // Copies: a dropdown thread's or review's popup (props.variant "popup"), and the panel's 1px loader window
 // (props["context-panel"] = "load"), which only needs this module to run and register.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, Popover, Popup, TextView } from "gpui-base";
-import { checking, closeOverlay, hc, openOverlay, panes, props, setShared, shared, spaces, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, setAutoMerge, setLink, snippet, summarize } from "./data.js";
+import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
+import { checking, closeOverlay, hc, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
+import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -126,7 +126,8 @@ function expander(v, key, headFn, bodyFn) {
   return v_flex()
     .child(headFn(entry(t, `exp-${key}`, (_e, cx) => { (state.exp ??= {})[key] = !open; cx.notify(); }))
       .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12)))
-    .when(open, (el) => el.child(div().pl(14).child(bodyFn())));
+    // Its body lines up with the row's title and subtitle: past the row's avatar (18) and gap (8).
+    .when(open, (el) => el.child(div().pl(26).child(bodyFn())));
 }
 
 // "just now", "5m ago", "3h ago", "2d ago", then a date. Worked out at render, which the panel's refresh keeps current.
@@ -144,22 +145,223 @@ function ago(iso) {
 const agoLink = (t, id, c) => stop(div().id(id).flex_none().text_size(11.5).text_color(t.dim).cursor_pointer()
   .hover((s) => s.text_color(t.foreground)).tooltip("Open on GitHub")
   .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(c.url); })
-  .child(c.at ? ago(c.at) : "on GitHub"));
+  .child(c.pending ? "Sending…" : c.at ? ago(c.at) : "on GitHub"));
 
 const replies = (n) => `${n} ${n === 1 ? "reply" : "replies"}`;
 const where = (th) => `${th.path}${lineRange(th.start, th.line)}`;
 
-// A thread in full: its file and line, then each comment under its author.
-function threadBody(t, th, id) {
+// A comment's markdown without the HTML that indents it: bots' icons (<picture>, <img>) leave a gap before the
+// text, and <dl>/<dd>/<details> blocks are drawn indented. A <summary> becomes a plain line.
+const mdBody = (body) => (body ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/(<picture>[\s\S]*?<\/picture>|<img[^>]*>)[ \t]*/g, "")
+  .replace(/<\/?(details|dl|dd|dt)>/g, "").replace(/<summary>([\s\S]*?)<\/summary>/g, "$1\n").trim() || "_No text_";
+
+// A review thread's state: Resolved or Unresolved, with its icon (a conversation comment has none).
+const resolvedTag = (t, th) => th.threadId && h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)
+  .child(icon(th.resolved ? "circle-check" : "circle", th.resolved ? C(t).green : t.dim, 13))
+  .child(th.resolved ? "Resolved" : "Unresolved");
+
+// A thread in full: its file and line, then each comment under its author. With reply ({ store, pr }), a Reply row
+// under it that opens a text box in place. tag: its resolved state beside the file (not when its row shows it).
+// The file and line, with reply.agent, open the Changes tab there (reply.close: the popup, first).
+function threadBody(t, th, id, reply = null, tag = true) {
+  const jump = th.path && reply?.agent && globalThis.contextPanel?.["changes-shepherdr"]?.goto;
   return v_flex().gap(10).p(6)
     .when(Boolean(th.path), (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
-      .child(icon("file", t.dim, 12)).child(div().flex_1().min_w(0).truncate().child(where(th)))
-      .when(th.resolved, (el) => el.child(div().flex_none().child("Resolved")))))
+      .child(icon("file", t.dim, 12))
+      .child(div().id(`where-${id}`).min_w(0).truncate().child(where(th))
+        .when(Boolean(jump), (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground).underline()).tooltip("Show in Changes")
+          .on_click((_e, cx) => { cx.stop_propagation(); reply.close?.(); jump(reply.agent, reply.pr.url, th.path, th.line); })))
+      .child(div().flex_1())
+      .when(tag, (el) => el.child(resolvedTag(t, th) || div()))))
     .children(th.comments.map((c, i) => v_flex().gap(4)
       .child(h_flex().gap(8).items_center()
         .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
         .child(agoLink(t, `at-${id}-${i}`, c)))
-      .child(div().pl(26).child(TextView.markdown(`md-${id}-${i}`, c.body || "_No text_").text_size(12.5)))));
+      .child(div().child(TextView.markdown(`md-${id}-${i}`, mdBody(c.body)).text_size(12.5)))))
+    .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id)));
+}
+
+// A PR's id and address, as a popup needs them to reply.
+const prRef = (pr) => ({ id: pr.id, url: pr.url, number: pr.number });
+
+// Replies being written, per thread id: { draft, sending, error }, in a store the caller keeps (the panel's state,
+// a popup, another mod's view). The text box is made on the Reply click: a render can't make one.
+export function startReply(store, pr, th, cx) {
+  viewer(); // fetched now, so a reply sent soon shows under the person's name
+  if (!store[th.id]) {
+    const draft = TextareaState.new({ placeholder: "Reply…", rows: 2 });
+    draft.set_auto_grow(2, 8);
+    draft.on("submit", (_e, cx) => sendReply(store, pr, th, cx));
+    draft.on("change", (_e, cx) => cx.notify()); // a list row holding it sizes to its text (replyHeight)
+    store[th.id] = { draft };
+  }
+  store[th.id].draft.focus();
+  cx.notify();
+}
+export function cancelReply(store, th, cx) {
+  store[th.id]?.draft.release();
+  delete store[th.id];
+  cx.notify();
+}
+// Posts it, optimistically: the reply shows in its thread at once (marked sending) and the form closes. GitHub's copy
+// then takes its place (and every panel fetches again); a refusal takes it out and reopens the form with its text
+// and the error.
+export function sendReply(store, pr, th, cx) {
+  const r = store[th.id], body = r?.draft.value().trim();
+  if (!body) return;
+  const me = viewer();
+  const pending = { id: `pending-${Date.now()}`, body, snippet: snippet(body), at: new Date().toISOString(),
+    login: me?.login ?? "You", avatar: me?.avatar ?? null, pending: true };
+  th.comments = [...th.comments, pending];
+  r.draft.release();
+  delete store[th.id];
+  cx.spawn(async (cx) => {
+    try {
+      const c = await reply(pr.id, th, body);
+      th.comments = th.comments.map((x) => (x === pending ? c : x));
+    } catch (e) {
+      th.comments = th.comments.filter((x) => x !== pending);
+      startReply(store, pr, th, cx);
+      store[th.id].draft.set_value(body);
+      store[th.id].error = String(e?.message ?? e);
+    }
+    cx.notify();
+  });
+  cx.notify();
+}
+
+const replyField = (t, r) => Textarea.new(r.draft).w_full().px(8).py(6).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5);
+const replyHint = (t, r, th, extra = "") => div().flex_1().min_w(0).text_size(11.5).text_color(r.error ? t.blocked : t.dim)
+  .child(r.error ?? `${th.path ? "Replies in this review thread" : "Comments on the pull request"} · ⌘↩ to send${extra}`);
+const button = (t, id, label, primary, onClick) => div().id(id).h(26).px(12).flex().flex_none().items_center().rounded(6).text_size(12.5)
+  .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground)).when(!primary, (el) => el.border_1().border_color(t.border))
+  .when(Boolean(onClick), (el) => hoverable(t, el, primary).on_click(onClick))
+  .when(!onClick, (el) => el.opacity(0.6)).child(label);
+// A button's hover: a lighter fill for the primary, the hover background for an outlined one. Also for buttons in
+// another mod's list rows, whose click is the list's (onClick null there, so no handler).
+const hoverable = (t, el, primary) => el.cursor_pointer().hover((s) => (primary ? s.opacity(0.85) : s.bg(t.hover)));
+
+// Resolving or reopening a review thread on GitHub, shown at once and put back if GitHub refuses: the thread ids
+// in flight (a click then waits), and the last failure per thread.
+const resolving = new Set(), resolveErrors = new Map();
+const resolveLabel = (th) => (th.resolved ? "Unresolve" : "Resolve");
+function toggleResolved(th, cx) {
+  if (!th.threadId || resolving.has(th.id)) return;
+  const was = th.resolved;
+  th.resolved = !was;
+  resolving.add(th.id);
+  resolveErrors.delete(th.id);
+  cx.spawn(async (cx) => {
+    try { await setResolved(th, !was); } catch (e) { th.resolved = was; resolveErrors.set(th.id, String(e?.message ?? e)); }
+    resolving.delete(th.id);
+    cx.notify();
+  });
+  cx.notify();
+}
+
+// Reply (and, on a review thread, Resolve or Unresolve), or the open reply: its text box, then Cancel and Reply.
+function replyArea(t, store, pr, th, id) {
+  const r = store[th.id];
+  const err = resolveErrors.get(th.id);
+  if (!r) return v_flex().pt(6).gap(4)
+    .child(h_flex().ml(-6).gap(2).items_center()
+      .child(entry(t, `reply-${id}`, (_e, cx) => { cx.stop_propagation(); startReply(store, pr, th, cx); })
+        .child(icon("message", t.dim, 12)).child(div().text_size(12).text_color(t.muted).child("Reply")))
+      .when(Boolean(th.threadId), (el) => el.child(entry(t, `resolve-${id}`, (_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })
+        .child(icon("check", t.dim, 12)).child(div().text_size(12).text_color(t.muted).child(resolveLabel(th))))))
+    .when(Boolean(err), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(err)));
+  return stop(v_flex().id(`reply-box-${id}`).pt(6).gap(6)
+    .child(replyField(t, r))
+    .child(h_flex().gap(6).items_center().child(replyHint(t, r, th))
+      .child(button(t, `reply-cancel-${id}`, "Cancel", false, r.sending ? null : (_e, cx) => cancelReply(store, th, cx)))
+      .child(button(t, `reply-send-${id}`, r.sending ? "Sending…" : "Reply", true, r.sending ? null : (_e, cx) => sendReply(store, pr, th, cx)))));
+}
+
+// A thread in another mod's measured list (a diff, a file), whose rows can't have handlers: items { key, el(t),
+// click?(cx, x) } for the list to draw and to call from its on_item_click, x being where the press was from the
+// list's left. They draw one card, as the PR tab's thread: its comments, then Reply and Resolve at its bottom left;
+// replying, the text box and Cancel / Reply at the right. w: the card's row width on screen; ml: its offset, to stay
+// on screen in a list scrolled sideways.
+// An action button's width: its padding, icon and gap, and its label at about 6.4px a character (12px Geist), so
+// it hugs its label and the click's x can be matched to it.
+const actW = (label) => Math.round(16 + 12 + 6 + label.length * 6.4);
+const CARD_PAD = 10, CARD_INNER = 12;
+// The reply form's buttons, as wide as their labels (12px text, 8px a side), like changes-shepherdr's comment form; the
+// same widths place their clicks.
+const btnW = (label) => Math.ceil(label.length * 6.4) + 18;
+const sendLabel = (r) => (r.sending ? "Sending…" : "Reply");
+// The reply box's height in a list row, from its text at the card's width (2 to 8 lines, as its auto-grow): a list
+// needs a row's height before drawing it, so the row says it (item.h) and the box takes exactly that.
+const REPLY_LINE = 22;
+const REPLY_GAP = 16; // under a thread's comments: above its Reply / Resolve buttons, or above the reply box in their place
+function replyHeight(r, w) {
+  const room = Math.max(80, w - 2 * (CARD_PAD + CARD_INNER) - 16);
+  const lines = (r.draft.value() || "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 6.8) / room)), 0);
+  return Math.min(8, Math.max(2, lines)) * REPLY_LINE + 12 + 2; // its py(6) and border
+}
+export function threadListItems(store, pr, th, { w = 640, ml = 0 } = {}) {
+  const r = store[th.id], ui = settings().ui_font ?? "Geist";
+  // One slice of the card: top (rounded, open below), middle, or bottom (rounded, open above).
+  const slice = (t, part, inner) => div().w_full().child(div().ml(ml).w(w).px(CARD_PAD).font_family(ui).text_size(12.5)
+    .when(part === "top", (e) => e.pt(4)).when(part === "bottom", (e) => e.pb(6))
+    .child(v_flex().w_full().px(CARD_INNER).bg(t.chrome).border_color(t.border).border_l_1().border_r_1()
+      .when(part === "top", (e) => e.pt(10).rounded_t(8).border_t_1()).when(part === "bottom", (e) => e.pb(10).rounded_b(8).border_b_1())
+      .child(inner)));
+  // Outlined, as the reply form's Cancel.
+  const act = (t, name, label, width) => h_flex().w(width).h(26).px(8).gap(6).flex_none().items_center().justify_center().rounded(6)
+    .border_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+    .child(icon(name, t.muted, 12)).child(div().text_size(12).text_color(t.foreground).child(label));
+  const left = CARD_PAD + CARD_INNER;
+  // One row per comment (the first opens the card): a click on its time opens it on GitHub (agoAt places it).
+  const items = th.comments.map((c, i) => ({ key: `t${th.id}-${c.id}`,
+    // `at`: where the pointer is in this row ({ x, y }), when the list says (rows can't hover by themselves).
+    el: (t, at) => slice(t, i ? "mid" : "top", div().when(i > 0, (e) => e.pt(10)).child(commentRow(t, c, Boolean(at && agoAt(c, at.x, at.y, i ? 10 : 15))))),
+    click: (cx, x, y) => { if (agoAt(c, x, y, i ? 10 : 15)) cx.open_url(c.url); } }));
+  if (!r) items.push({ key: `a${th.id}`,
+    el: (t) => slice(t, "bottom", v_flex().pt(REPLY_GAP).gap(4)
+      .child(h_flex().gap(6).items_center().child(act(t, "message", "Reply", actW("Reply")))
+        .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th))))))
+      .when(resolveErrors.has(th.id), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(resolveErrors.get(th.id))))),
+    click: (cx, x) => {
+      const at = x - left;
+      const rw = actW("Reply"), sw = actW(resolveLabel(th));
+      if (at >= 0 && at <= rw) startReply(store, pr, th, cx);
+      else if (th.threadId && at > rw + 6 && at <= rw + 6 + sw) toggleResolved(th, cx);
+    } });
+  else items.push({ key: `w${th.id}`, h: REPLY_GAP + replyHeight(r, w), el: (t) => slice(t, "mid", div().pt(REPLY_GAP).child(replyField(t, r).h(replyHeight(r, w)))) },
+    { key: `s${th.id}`,
+      el: (t) => slice(t, "bottom", h_flex().pt(8).gap(6).items_center().child(replyHint(t, r, th))
+        .child(hoverable(t, button(t, `c${th.id}`, "Cancel", false, null).w(btnW("Cancel")).px(0).text_size(12).justify_center().opacity(1), false))
+        .child(button(t, `s${th.id}`, sendLabel(r), true, null).w(btnW(sendLabel(r))).px(0).text_size(12).justify_center()
+          .when(!r.sending, (el) => hoverable(t, el.opacity(1), true)))),
+      click: (cx, x) => {
+        const right = w - left; // the buttons end CARD_PAD + CARD_INNER in from the row's right
+        const sw = btnW(sendLabel(r)), cw = btnW("Cancel");
+        if (x >= right - sw && x <= right) sendReply(store, pr, th, cx);
+        else if (x >= right - sw - 6 - cw && x < right - sw - 6) cancelReply(store, th, cx);
+      } });
+  return items;
+}
+
+// A thread's comments, each under its author (the PR tab's threadBody, without its file line or reply row).
+// A comment in a thread card: its author, when (grey, as agoLink; agoAt finds it for a click), and its text.
+const HEAD_H = 20;
+function commentRow(t, c, hot = false) {
+  return v_flex().gap(4)
+    .child(h_flex().h(HEAD_H).gap(8).items_center()
+      .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
+      .child(div().flex_none().text_size(11.5).text_color(hot ? t.foreground : t.dim).when(Boolean(c.url && !c.pending), (e) => e.cursor_pointer())
+        .child(c.pending ? "Sending…" : c.at ? ago(c.at) : "")))
+    .child(TextView.markdown(`card-md-${c.id}`, mdBody(c.body)).text_size(12.5));
+}
+
+// Whether a press at x, y (from its row's left and top) is on a comment row's time: after the card's padding, the
+// avatar and the name (its width estimated from its length). `top`: where the row's header starts. A list that can't
+// say where in a row the press was passes no y: no link there.
+function agoAt(c, x, y, top) {
+  if (!c.url || c.pending || !c.at || y == null) return false;
+  const start = CARD_PAD + CARD_INNER + 18 + 8 + c.login.length * 7.3 + 8, end = start + ago(c.at).length * 6.3;
+  return y >= top - 2 && y <= top + HEAD_H + 2 && x >= start - 4 && x <= end + 4;
 }
 
 // In a dropdown, a thread or review opens in a popup: a dropdown can't scroll a long one (in a Popover, a scroll
@@ -169,7 +371,7 @@ function threadBody(t, th, id) {
 function openPopup(v, what, title, lines, cx) {
   const back = { agent: v.agent, open: v.state.open, title };
   v.state.open = null;
-  openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 380, height: Math.min(480, 40 + lines * 20),
+  openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 380, height: Math.min(520, 40 + lines * 20 + (what.pr ? 30 : 0)),
     props: { variant: "popup", ...what, back } });
   cx.notify();
 }
@@ -177,10 +379,9 @@ const textLines = (body) => 2 + Math.ceil(body.length / 48);
 const threadLines = (th) => th.comments.reduce((n, c) => n + textLines(c.body), th.path ? 1 : 0);
 
 // Comment threads, open ones first: who started each, what they said, where, and how many replies.
-function commentList(v, threads, scope, back = "Comments") {
+function commentList(v, threads, scope, back = "Comments", pr = null) {
   const { t } = v;
   if (!threads.length) return note(t, "No comments");
-  const firstResolved = threads.findIndex((th) => th.resolved);
   return v_flex().gap(2).children(threads.flatMap((th, i) => {
     const id = `${scope}-${th.id}`;
     const [first, ...rest] = th.comments;
@@ -189,10 +390,12 @@ function commentList(v, threads, scope, back = "Comments") {
       .child(div().mt(1).flex_none().child(avatar(t, first.avatar, first.login)))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().truncate().text_size(12.5).text_color(th.resolved ? t.dim : t.foreground).child(first.snippet))
-        .child(div().truncate().text_size(11).text_color(t.dim).child(meta.filter(Boolean).join(" · "))));
-    const row = v.inline ? expander(v, id, head, () => threadBody(t, th, id))
-      : head(entry(t, `c-${id}`, (_e, cx) => openPopup(v, { kind: "thread", items: threads, index: i }, back, threadLines(th), cx))).child(icon("chevron-right", t.dim, 12));
-    return i === firstResolved ? [note(t, "Resolved"), row] : [row];
+        .child(h_flex().gap(8).items_center()
+          .when(Boolean(th.threadId), (el) => el.child(resolvedTag(t, th)))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(meta.filter(Boolean).join(" · ")))));
+    const row = v.inline ? expander(v, id, head, () => threadBody(t, th, id, pr && { store: (v.state.replies ??= {}), pr, agent: v.agent }, false))
+      : head(entry(t, `c-${id}`, (_e, cx) => openPopup(v, { kind: "thread", items: threads, index: i, pr: pr && prRef(pr) }, back, threadLines(th), cx))).child(icon("chevron-right", t.dim, 12));
+    return [row];
   }));
 }
 
@@ -215,7 +418,10 @@ function items(t, pr, s, ctx) {
       click: (_e, cx) => cx.open_url(`https://github.com/${pr.owner}/${pr.repo}`) },
     { key: "status", icon: indicator(t, pr, s), label: s.text, right: [], chevron: true,
       body: (v) => statusMenu(v, pr, s) },
+    // Opens the Changes tab on this PR's files.
     { key: "changes", icon: icon("file-diff", t.muted), label: "Changes",
+      click: ctx.agent?.terminal && globalThis.contextPanel?.["changes-shepherdr"]?.goto
+        ? (_e, cx) => { cx.stop_propagation(); globalThis.contextPanel["changes-shepherdr"].goto(ctx.agent.terminal, pr.url, null, null); } : null,
       right: [h_flex().gap(3).items_center().child(icon("file", t.dim, 13)).child(num(pr.files, t.muted)),
         num(`+${pr.additions}`, pr.additions ? c.green : c.grey), num(`-${pr.deletions}`, pr.deletions ? c.red : c.grey)] },
     { key: "reviews", icon: reviewsIcon(t, pr, s), label: "Reviews", chevron: true,
@@ -223,7 +429,7 @@ function items(t, pr, s, ctx) {
       body: (v) => reviewsMenu(v, pr) },
     { key: "comments", icon: icon("message", t.muted), label: "Comments", chevron: true,
       right: [num(pr.threads.filter((th) => !th.resolved).length, t.muted), ...counted("check", t.dim, pr.threads.filter((th) => th.resolved).length)],
-      body: (v) => commentList(v, pr.threads, `${p}-all`) },
+      body: (v) => commentList(v, pr.threads, `${p}-all`, "Comments", pr) },
     { key: "checks", icon: checksIcon(t, pr, s), label: "Checks", chevron: true,
       right: [[s.checks.passed, c.green], [s.checks.running, c.gold], [s.checks.failed, c.red], [s.checks.missing, c.grey]]
         .filter(([n]) => n).map(([n, color]) => num(n, color)),
@@ -516,7 +722,7 @@ const menuRow = (t, id, it, state, agent, cx) => div().when(indented(it), (el) =
 // beside the panel's detail column (detailRow).
 function tabView(t, prs, ctx, loading) {
   const { state } = ctx;
-  const v = { t, inline: true, state, cx: ctx.cx };
+  const v = { t, inline: true, state, agent: ctx.agent?.terminal ?? null, cx: ctx.cx };
   const key = (pr, it) => `pr${pr.number}-${it.key}`;
   // The title row is the tab's heading here: nothing to open but its GitHub button. Unlink goes under the PR's rows.
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"
@@ -524,7 +730,7 @@ function tabView(t, prs, ctx, loading) {
   const unlink = (pr) => h_flex().mt(-4).justify_end().child(removeButton(t, pr, ctx)); // snug under the last 30px row
   return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(1).children(list.map((it) => {
     const k = key(pr, it), open = Boolean(state.exp?.[k]);
-    if (!it.body) return rowHead(t, `tab-${k}`, it);
+    if (!it.body) return rowHead(t, `tab-${k}`, it).when(Boolean(it.click), (el) => el.on_click(it.click));
     if (ctx.split) return detailRow(t, `tab-${k}`, pr, it, ctx, prs.length > 1);
     if (it.key === "status") return menuRow(t, `tab-${k}`, it, state, null, ctx.cx); // a dropdown, as in the Summary
     return v_flex()
@@ -644,6 +850,7 @@ const none = (t, ctx) => msgLine(ctx.branch ? `No open pull request for ${ctx.br
 const register = {
   agentPrs, closePr, // the archive dialog's (agents-sidebar-agents/archive.js)
   cachedPrs, // changes-shepherdr's scope menu
+  threadsOn, threadListItems, // inline comments in changes-shepherdr's diffs and the Files tab
   title: (ctx) => prLabel(ctx),
   header: (ctx) => (prCount(ctx) || ctx.agent?.terminal || (ctx.cwd && !load(ctx)) ? prLabel(ctx) : null),
   summary: (ctx) => {
@@ -686,7 +893,11 @@ export default class GithubPr extends View {
     const p = props() ?? {};
     this.variant = p.variant ?? null;
     if (this.variant === "attach") this.initAttach(p, cx);
-    if (this.variant === "popup") this.index = p.index ?? 0;
+    if (this.variant === "popup") {
+      this.index = p.index ?? 0;
+      this.items = p.items; // a reply is added to its thread here, before the refetch
+      this.replies = {};
+    }
   }
 
   render() {
@@ -797,18 +1008,20 @@ export default class GithubPr extends View {
   // thread or review. Each one starts scrolled to the top.
   popup(t) {
     const p = props();
-    const n = p.items.length, i = this.index;
+    const n = this.items.length, i = this.index;
     const step = (to, name, label) => div().id(`popup-${name}`).size(22).flex().flex_none().items_center().justify_center()
       .rounded(5).tooltip(label).when(to >= 0 && to < n, (el) => el.cursor_pointer().text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.index = to; cx.notify(); }))
       .when(!(to >= 0 && to < n), (el) => el.text_color(t.border))
       .child(svg(I(name)).size(13));
+    const back = () => { setShared(REOPEN, { ...p.back, at: Date.now() }); closeOverlay(p.overlay); };
     return v_flex().id(`popup-${i}`).size_full().p(4).bg(t.popover).text_color(t.foreground).text_size(13).overflow_y_scrollbar()
       .child(h_flex().gap(2).items_center()
-        .child(entry(t, "popup-back", () => { setShared(REOPEN, { ...p.back, at: Date.now() }); closeOverlay(p.overlay); })
+        .child(entry(t, "popup-back", back)
           .flex_1().min_w(0).child(icon("chevron-left", t.dim, 12)).child(div().flex_1().truncate().text_color(t.muted).child(p.back.title ?? "Back")))
         .when(n > 1, (el) => el.child(div().flex_none().px(4).text_size(11.5).text_color(t.dim).child(`${i + 1} of ${n}`))
           .child(step(i - 1, "chevron-left", "Previous")).child(step(i + 1, "chevron-right", "Next"))))
-      .child(p.kind === "review" ? reviewBody(t, p.items[i], `pop-${i}`) : threadBody(t, p.items[i], `pop-${i}`));
+      .child(p.kind === "review" ? reviewBody(t, this.items[i], `pop-${i}`)
+        : threadBody(t, this.items[i], `pop-${i}`, p.pr && { store: this.replies, pr: p.pr, agent: p.back?.agent, close: () => closeOverlay(p.overlay) }));
   }
 }

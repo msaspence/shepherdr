@@ -8,9 +8,11 @@
 // The last turn: the badge hook (the panel calls it on every render) snapshots the working tree when the agent starts
 // working, so turns are only seen while the agent's panel is open.
 // Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
-import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list } from "gpui-base";
+import { View, div, list, svg } from "gpui-kit";
+import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { langOf, tokenize } from "./syntax.js";
+import { actionHit, cardAction, updateComment, cardHeight, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments,
+  formHeights, formHit, lineSpan, resolvedToggle, submitComment } from "./comments.js";
 import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
 const MOD = "changes-shepherdr";
@@ -128,7 +130,10 @@ async function prPatch(url) {
   if (hit && Date.now() - hit.at < PR_POLL) return hit;
   const r = await exec("gh", ["pr", "diff", url, "--color", "never"], { cwd: home(), timeout: 60000 });
   if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || "Couldn't load the pull request's diff");
-  const next = { at: Date.now(), files: parsePatch(r.stdout) };
+  // sig: the patch's text, hashed, so fetching an unchanged PR again keeps its diff (and its scroll) as it was.
+  let sig = 0;
+  for (let i = 0; i < r.stdout.length; i++) sig = (sig * 31 + r.stdout.charCodeAt(i)) | 0;
+  const next = { at: Date.now(), sig, files: parsePatch(r.stdout) };
   patches.set(url, next);
   return next;
 }
@@ -184,6 +189,20 @@ export function highlight(rows, lang) {
   return rows;
 }
 
+// The diff rows ({ key, row, i }) with each thread ({ key, th, pr }) after the line it's on: RIGHT threads on new
+// line numbers (added or context lines), LEFT ones on old (removed lines).
+export function threadItems(rows, found) {
+  const on = (side, n) => n != null && found.filter(({ th }) => (th.side ?? "RIGHT") === side && th.line === n);
+  const out = [], seen = new Set();
+  rows.forEach((r, i) => {
+    out.push({ key: `r${i}`, row: r, i });
+    const left = r.kind === "pair" ? r.left : r, right = r.kind === "pair" ? r.right : r;
+    const hits = [...(left?.kind === "-" && on("LEFT", left.old) || []), ...(right && right.kind !== "-" && on("RIGHT", right.number) || [])];
+    for (const f of hits) if (!seen.has(f.th.id)) { seen.add(f.th.id); out.push({ key: `t${f.th.id}`, ...f }); }
+  });
+  return out;
+}
+
 // The files as a tree: [{ dir, path, name, depth, open } | { file, depth }], folders first, each folder's files in
 // the order given. A folder holding only one folder is one row ("src/lib"). Closed folders' contents are left out.
 export function treeRows(files, closed) {
@@ -234,6 +253,15 @@ function trackTurn(ctx) {
 const clip = (lines) => lines.slice(0, MAX_LINES).map((l) => (l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l));
 const SYNTAX = (t) => ({ keyword: t.ansi5, string: t.ansi3, number: t.ansi6, comment: t.dim, type: t.ansi6, function: t.ansi4, tag: t.ansi4 });
 const STATUS_COLOR = (t, s) => (s === "A" ? t.ansi2 : s === "D" || s === "U" ? t.ansi1 : t.blocked);
+// A diff row's line number on one side ("old": the file before, "new": after), or null. Unified: a context line
+// counts as "new" (its number there), a removed line as "old".
+export function lineOf(r, side, mode) {
+  if (!r) return null;
+  if (mode === "split") return r.kind !== "pair" ? null : side === "old" ? r.left?.old ?? null : r.right?.number ?? null;
+  if (r.kind === "@" || r.kind === "") return null;
+  return (r.number != null ? "new" : "old") === side ? r.number ?? r.old : null;
+}
+
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 
 // One per panel (kept in its ctx.state), drawn straight into the panel's render: a View nested from a tab mod is
@@ -319,7 +347,7 @@ class Changes {
         let tree, a, b, key, patch;
         if (opt.pr) {
           patch = await prPatch(opt.pr.url);
-          key = `pr ${opt.pr.url} ${patch.at}`;
+          key = `pr ${opt.pr.url} ${patch.sig}`;
           if (key !== this.key) { this.files = patch.files.map(({ lines, ...f }) => f); this.key = key; }
         } else {
           ({ a, b } = await this.range(root, opt, async () => (tree ??= await snapshot(root))));
@@ -360,6 +388,7 @@ class Changes {
   }
 
   setDiff(key, lines, path) {
+    if (key !== this.diffKey) this.sx = 0; // a new diff starts at its left
     this.diffKey = key;
     this.rows = highlight(diffRows(lines), path && langOf(path));
     this.pairs = null;
@@ -392,7 +421,29 @@ class Changes {
     cx.notify();
   }
 
+  // Scroll handles go with the mod whose handler made them: a jump's (goto, revealComment) are made in github-pr's or
+  // the chat's click, so reloading that mod releases them. A released one is dropped; the next pointer move over the
+  // diff (mouseMove) makes new ones.
+  dropReleased() {
+    for (const k of ["scroll", "xscroll"]) {
+      try { this[k]?.offset(); } catch (e) { if (/releas/i.test(String(e?.message ?? e))) this[k] = null; else throw e; }
+    }
+  }
+
   render(cx, width) {
+    this.dropReleased();
+    // A jump from the PR tab (goto, below): its scope and file, then its line once the diff is drawn.
+    // A comment's jump (revealComment) has an absolute path: it waits for the repo's root, and keeps the scope unless
+    // the file isn't in it (then: against the base branch, which has the working tree's changes).
+    const g = gotos.get(this.agent()?.terminal);
+    if (g && !(g.abs && !this.root)) {
+      gotos.delete(this.agent()?.terminal);
+      this.scroll ??= g.scroll; this.xscroll ??= g.xscroll;
+      const path = g.abs ? (g.abs.startsWith(`${this.root}/`) ? g.abs.slice(this.root.length + 1) : null) : g.path;
+      this.sel = path ?? this.sel; this.gotoLine = g.line ?? null; this.gotoSide = g.side ?? "new";
+      const scope = g.scope ?? (path && !this.files.some((f) => f.path === path) ? "base" : this.scope);
+      if (scope !== this.scope) this.setScope(scope, cx); else this.refresh(cx);
+    }
     if (!this.busy && Date.now() - this.at > POLL && !checking()) this.refresh(cx);
     const t = theme();
     const zoom = Number(settings().zoom) || 1;
@@ -483,7 +534,7 @@ class Changes {
   // The changed files that match the search; height: fixed (narrow), else it fills its column.
   list(t, height) {
     const files = this.shown();
-    const indent = (depth) => 8 + depth * 14;
+    const indent = (depth) => 8 + depth * 8;
     // this.key is the scope's last answer: until there is one, it's loading (not empty).
     const empty = this.error || (this.key == null ? "Loading changes…" : this.files.length ? "No files match" : "No changes");
     const rows = this.listRows().map(({ dir, path, name, open, file: f, depth }) => {
@@ -531,11 +582,28 @@ class Changes {
       .child(div().flex_1().min_w(0).truncate().text_size(12).child(file?.path ?? ""))
       .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
       .when(Boolean(file?.del), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
+      .children([file && this.root ? resolvedToggle(t, `${this.root}/${file.path}`, "changes-resolved") : null].filter(Boolean))
+      .when(Boolean(file && this.root && file.status !== "D"), (el) => el.child(div().id("changes-vscode").size(24).flex_none().flex().items_center()
+        .justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open in VS Code at the first change")
+        .on_click(() => this.openInVSCode(file.path)).child(svg(ICON("vscode")).size(14))))
       .child(modeBtn);
     if (!file) return v_flex().flex_1().min_h(0).child(bar)
       .child(div().p(12).text_size(12).text_color(t.dim).child(this.files.length ? "Select a file to see its changes" : ""));
 
-    const num = (n) => div().w(gutter).flex_none().text_right().text_color(t.dim).child(n == null ? "" : String(n));
+    // Comments for the chat: press a line number and drag (or Shift+press) for a range; the comment form opens under
+    // it. Rows can't have handlers (virtual lists), so the body's mouse handlers find the row from the pointer (hitAt).
+    const pk = this.picked?.path === file.path ? this.picked : null;
+    const inPick = (side, n) => pk && n != null && pk.side === side && n >= Math.min(pk.a, pk.b) && n <= Math.max(pk.a, pk.b);
+    const hv = this.hover;
+    // Picked numbers are one block (rounded only at its ends); a hovered one shows the comment icon, until a drag.
+    const num = (n, side, i) => {
+      const picked = Boolean(inPick(side, n)), hovered = n != null && !this.dragging && hv?.i === i && hv.side === side;
+      const up = picked && inPick(side, lineOf(rows[i - 1], side, this.mode)), down = picked && inPick(side, lineOf(rows[i + 1], side, this.mode));
+      return div().w(gutter).h_full().flex().flex_none().items_center().justify_end().pr(2).cursor_pointer()
+        .text_color(picked || hovered ? t.background : t.dim).when(picked || hovered, (e) => e.bg(t.accent))
+        .when(!up, (e) => e.rounded_t(3)).when(!down, (e) => e.rounded_b(3))
+        .child(hovered ? svg(ICON("message")).size(12).text_color(t.background) : n == null ? "" : String(n));
+    };
     // A changed line: a faint wash, and a bar in the full color at its left end (a context line keeps the room). The
     // bars of a run of same-kind lines join into one, inset and rounded only at the run's ends.
     const tint = (el, kind, prev, next) => {
@@ -546,38 +614,285 @@ class Changes {
           .when(Boolean(color), (e) => e.child(div().w_full().flex_1().bg(color)
             .when(first, (e) => e.rounded_t(2)).when(last, (e) => e.rounded_b(2)))));
     };
-    // A line's text, in its syntax colors when it has them.
-    const code = (r) => !r.tokens ? div().flex_1().min_w(0).truncate().child(r.text)
-      : h_flex().flex_1().min_w(0).overflow_hidden().children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
-        .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s)));
+    // A line's text, in its syntax colors when it has them. Unified scrolls sideways by moving only the text (this.sx,
+    // from the wheel: see diffBody), so the change bar, the numbers and the comments stay put; side by side truncates.
+    const sx = this.mode === "split" ? 0 : this.sx ?? 0;
+    const code = (r) => !r.tokens ? div().flex_1().min_w(0).overflow_hidden().child(div().ml(-sx).whitespace_nowrap().child(r.text))
+      : h_flex().flex_1().min_w(0).overflow_hidden().child(h_flex().flex_none().ml(-sx).children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
+        .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s))));
     const hunk = (r) => div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text);
     const unified = (r, i) => r.kind === "@" || r.kind === "" ? hunk(r)
-      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old)).child(code(r));
+      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old, r.number != null ? "new" : "old", i)).child(code(r))
+        .when(Boolean(inPick(r.number != null ? "new" : "old", r.number ?? r.old)), (e) => e.bg(t.accent + "26"));
     // The left half is exactly half, so the divider (and the right half's bars) sit still whatever either side holds.
     const sized = (el, side) => side === "left" ? el.w_1_2().flex_none() : el.flex_1();
     const half = (r, side, i) => !r ? sized(div().min_w(0).h_full().bg(t.raised), side)
       : tint(sized(h_flex().min_w(0).h_full().overflow_hidden().gap(6).pl(2), side), r.kind, rows[i - 1]?.[side]?.kind, rows[i + 1]?.[side]?.kind)
-        .child(num(side === "left" ? r.old : r.number)).child(code(r));
+        .child(num(side === "left" ? r.old : r.number, side === "left" ? "old" : "new", i)).child(code(r))
+        .when(Boolean(inPick(side === "left" ? "old" : "new", side === "left" ? r.old : r.number)), (e) => e.bg(t.accent + "26"));
     const split = (r, i) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left", i)).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right", i));
 
     const rows = this.mode === "split" ? (this.pairs ??= splitRows(this.rows)) : this.rows;
     const draw = this.mode === "split" ? split : unified;
     const id = `changes-diff-${this.mode}-${this.diffKey}`; // a new file starts at its top
-    const listEl = v_virtual_list(id, rows.length, height, (i) => String(i), (range) => rows.slice(range.start, range.end).map((r, j) => draw(r, range.start + j))).size_full();
-    const body = this.mode === "split" ? listEl
-      // Unified scrolls sideways for long lines; side by side truncates them.
-      : div().id("changes-diff-x").size_full().overflow_x_scrollbar()
-        .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + gutter + 24)).h_full().child(listEl));
+    // The PR's review threads on this file, each under the line it's on (github-pr's cards; a click opens a reply
+    // under one). A PR scope shows that PR's; the others, the agent's branch PRs'. With any, rows are measured (list).
+    // The comment form, under the last line of the range it was opened for: a new pick's drag leaves it there until
+    // the release, so the lines don't jump mid-drag.
+    const fp = this.formPk?.path === file.path && this.draft ? this.formPk : null;
+    const inForm = (n) => n != null && n >= Math.min(fp.a, fp.b) && n <= Math.max(fp.a, fp.b);
+    const formAt = fp ? rows.findLastIndex((r) => inForm(lineOf(r, fp.side, this.mode))) : -1;
+    const where = fp && `${fp.path.split("/").pop()}:${lineSpan(Math.min(fp.a, fp.b), Math.max(fp.a, fp.b))}${fp.side === "old" ? " (before the change)" : ""}`;
+    // Unified scrolls sideways: the form and cards keep to what's on screen (the body's width, from its left edge).
+    const ml = 0, W = this.bodyW || 320; // the diff no longer scrolls as a whole: only its text moves sideways
+    const form = () => commentForm(t, { where, input: this.draft, w: W, ml, bar: true });
+    const formBtns = () => commentFormButtons(t, { where, input: this.draft, w: W, ml, bar: true, send: this.editing ? "Save" : "Send to chat" });
+    // The file's kept comments (comments.js), each under its last line: a removed line's number for one on the file
+    // before the change, else the new one (unified also finds an old-side one on a context line).
+    const abs = `${this.root}/${file.path}`;
+    const cardsAt = new Map();
+    for (const c of fileComments(abs, { shown: true })) {
+      if (c.id === this.editing && fp) continue; // the form stands in for it
+      const at = rows.findIndex((r) => lineOf(r, c.old ? "old" : "new", this.mode) === c.end || (this.mode !== "split" && c.old && r.kind === " " && r.old === c.end));
+      if (at >= 0) cardsAt.set(at, [...(cardsAt.get(at) ?? []), c]);
+    }
+    const after = (i) => [...(cardsAt.get(i) ?? []).map((c) => `c:${c.id}`), ...(i === formAt ? ["form", "form-btns"] : [])];
+    const byId = new Map(fileComments(abs).map((c) => [c.id, c]));
+    const extra = (key) => key === "form" ? form() : key === "form-btns" ? formBtns() : commentCard(t, byId.get(key.slice(2)), { w: W, ml, bar: true });
+    const extraClick = (key, cx) => {
+      const x = (this.press?.x ?? -1) / (Number(settings().zoom) || 1);
+      if (key === "form-btns") return this.formClick(x, W, cx);
+      const c = key.startsWith("c:") && byId.get(key.slice(2));
+      const which = c && actionHit(c, x, W);
+      if (which === "edit") this.editComment(file.path, c, cx);
+      else if (which) { cardAction(abs, c, which); cx.notify(); }
+    };
+    // The PR's review threads on this file, each under the line it's on (github-pr's cards; a click opens a reply
+    // under one). A PR scope shows that PR's; the others, the agent's branch PRs'. Their heights aren't known before
+    // they're drawn, so they're measured in a hidden copy (measurer, in diffBody), all the time: a reply or a card's
+    // text laying out later changes a height. With every height known the diff is one virtual list whatever it holds,
+    // so hover, dragging and jumps to a line work with threads too.
+    const gh = globalThis.contextPanel?.["github-pr"], agent = this.agent();
+    const scopePr = this.options.find((o) => o.id === this.scope)?.pr;
+    const found = (agent && gh?.threadsOn?.(agent.cwd, agent.branch, agent.terminal, file.path, scopePr?.url)) || [];
+    const store = (this.replies ??= {});
+    // A PR thread's rows carry the blue comment bar too (as comments.js's rows do): the bar's 5px come off the card's
+    // width, and off the x its clicks are placed by.
+    const barred = (it) => ({ ...it, click: it.click && ((cx, x, y) => it.click(cx, x - 5, y)),
+      el: (t, at) => h_flex().w_full().items_stretch().child(div().w(3).ml(2).flex_none().bg(t.accent))
+        .child(div().flex_1().min_w(0).child(it.el(t, at && { x: at.x - 5, y: at.y }))) });
+    const fh = formHeights(this.draft, W);
+    const extraH = (key) => (key === "form" ? fh.top : key === "form-btns" ? fh.buttons : cardHeight(byId.get(key.slice(2)), W));
+    const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
+    const items = seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml }).map(barred)
+      : [{ key: String(it.i), i: it.i }, ...after(it.i).map((key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) }))]));
+    // Measured heights, by key, for this width (a new width measures again).
+    if (this.measured?.w !== W) this.measured = { w: W, h: {} };
+    const measured = this.measured.h;
+    // A reply's field (github-pr's "w" row) is measured once: drawn twice, its text box would have two places to type.
+    this.unmeasured = items.filter((it) => it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
+    const sizes = items.map((it) => (it.i != null ? height : it.h ?? measured[it.key] ?? height));
+    this.layout = { items, sizes, rows, path: file.path, gutter, threads: found.length > 0 };
+    if (this.scroll && this.scrolledKey !== this.diffKey) { this.scrolledKey = this.diffKey; this.scroll.scroll_to_item(0); } // a new file starts at its top
+    if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) { // a jump: its line, in the middle
+      const at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
+      if (at >= 0) this.scroll.scroll_to_item(at, "center");
+      this.gotoLine = null;
+    }
+    const byKey = new Map(items.map((it) => [it.key, it]));
+    const listEl = v_virtual_list(id, items.length, sizes, (i) => items[i].key, (range) => items.slice(range.start, range.end)
+      .map((it) => (it.i != null ? draw(rows[it.i], it.i) : it.el(t, this.pointer?.key === it.key ? this.pointer : null)))).size_full()
+      .on_item_click((key, cx) => this.itemClick(byKey.get(key), cx))
+      .when(Boolean(this.scroll), (e) => e.track_scroll(this.scroll));
+    return this.diffBody(t, bar, listEl, id, size, gutter);
+  }
+
+  // The file in the person's own VS Code (its extensions too), at the diff's first added line (else its first line).
+  openInVSCode(path) {
+    const line = this.rows.find((r) => r.kind === "+")?.number ?? this.rows.find((r) => r.number != null)?.number ?? 1;
+    exec("code", ["-g", `${this.root}/${path}:${line}`, this.root]).catch(() => {});
+  }
+
+  // A list row clicked (a comment, a PR thread, the form): its click with where the press was in it, x from the
+  // list's left and y from the row's top (every row's height is known, so its top is too).
+  itemClick(it, cx) {
+    if (!it?.click) return;
+    const L = this.layout, zoom = Number(settings().zoom) || 1, k = L?.items.indexOf(it) ?? -1;
+    let top = -(this.scroll?.offset().y ?? 0);
+    for (let j = 0; j < k; j++) top += L.sizes[j];
+    const p = this.press ?? {};
+    it.click(cx, (p.x ?? -1) / zoom, k >= 0 && p.y != null ? p.y / zoom - top : undefined);
+  }
+
+  // The row under the pointer and where in it, { key, x, y } (x from the list's left, y from the row's top), for rows
+  // that style their own hover (a PR comment's time): rows can't hover by themselves.
+  pointerAt(e) {
+    const L = this.layout, p = e.local_position;
+    if (!L || !p) return null;
+    const zoom = Number(settings().zoom) || 1;
+    let y = p.y / zoom + (this.scroll?.offset().y ?? 0), k = 0;
+    while (k < L.items.length && y >= L.sizes[k]) y -= L.sizes[k++];
+    const it = L.items[k];
+    return it && it.i == null ? { key: it.key, x: p.x / zoom, y } : null;
+  }
+
+  // The line number under the pointer: { i (row), side, n }, or null. Positions are window px (÷ zoom).
+  hitAt(e) {
+    const L = this.layout, p = e.local_position;
+    if (!L || !p) return null;
+    const zoom = Number(settings().zoom) || 1, x = p.x / zoom, w = (e.bounds?.width ?? 0) / zoom;
+    let y = p.y / zoom + (this.scroll?.offset().y ?? 0), k = 0;
+    while (k < L.items.length && y >= L.sizes[k]) y -= L.sizes[k++];
+    const i = L.items[k]?.i;
+    if (i == null) return null; // not a diff line: a comment, a thread or the form
+    const r = L.rows[i], zone = L.gutter + 14; // the change bar, the number and the gap after it
+    const side = this.mode === "split" ? (x <= zone ? "old" : x >= w / 2 && x <= w / 2 + zone ? "new" : null)
+      : x <= zone ? (r.number != null ? "new" : "old") : null;
+    const n = side && lineOf(r, side, this.mode);
+    return n != null && side ? { i, side, n } : null;
+  }
+
+  // The body's pointer: hovering a line number marks it; pressing one starts a pick, dragging stretches it (same side,
+  // whatever the column), and letting go opens the comment form. Shift+press stretches the current pick.
+  mouseMove(e, cx) {
+    // PR threads' buttons (github-pr's rows) restyle on hover only when drawn again: draw them as the pointer moves,
+    // or their hover shows late.
+    if (this.layout?.threads && !this.dragging) { this.pointer = this.pointerAt(e); cx.notify(); }
+    if (!this.scroll) { this.scroll = VirtualListScrollHandle.new(); this.xscroll = ScrollHandle.new(); cx.notify(); } // made in a handler, so they last
+    if (this.dragging && this.picked) {
+      const L = this.layout, h = this.hitAt({ ...e, local_position: { x: 0, y: e.local_position.y }, bounds: e.bounds });
+      const row = h && L.rows[h.i];
+      const n = row ? lineOf(row, this.picked.side, this.mode) : null;
+      if (n != null && n !== this.picked.b) { this.picked = { ...this.picked, b: n }; cx.notify(); }
+      return;
+    }
+    const h = this.hitAt(e), was = this.hover;
+    if (h?.i !== was?.i || h?.side !== was?.side) { this.hover = h; cx.notify(); }
+  }
+
+  mouseDown(e, cx) {
+    this.press = { x: e.local_position?.x, y: e.local_position?.y, w: e.bounds?.width ?? 0, shift: e.modifiers.shift }; // for itemClick
+    const h = this.hitAt(e), path = this.layout?.path;
+    if (!h) return;
+    const p = this.picked;
+    if (e.modifiers.shift && p?.path === path && p.side === h.side) { this.picked = { ...p, b: h.n }; this.openForm(cx); return; }
+    this.picked = { path, side: h.side, a: h.n, b: h.n };
+    this.dragging = true;
+    cx.notify();
+  }
+
+  mouseUp(cx) {
+    if (!this.dragging) return;
+    this.dragging = false;
+    this.openForm(cx);
+  }
+
+  pickLine(path, side, n, extend, cx) {
+    const p = this.picked;
+    this.picked = extend && p?.path === path && p.side === side ? { ...p, b: n } : { path, side, a: n, b: n };
+    this.openForm(cx);
+  }
+
+  // The comment form for the picked lines, its field focused (made on first use, in a handler).
+  openForm(cx) {
+    this.formPk = { ...this.picked };
+    if (this.editing) { this.editing = null; this.draft?.set_value(""); } // a new pick leaves the comment being edited
+    this.draft ??= commentDraft("Comment on these lines", (text, cx) => this.sendForm(text, cx), (cx) => cx.notify());
+    this.draft.focus();
+    cx.notify();
+  }
+
+  // An unsent comment's pencil: the form on its lines, holding its text; Save puts the new text in its place.
+  editComment(path, c, cx) {
+    this.picked = { path, side: c.old ? "old" : "new", a: c.start, b: c.end };
+    this.openForm(cx);
+    this.editing = c.id;
+    this.draft.set_value(c.text);
+  }
+
+  sendForm(text, cx) {
+    const { path, side, a, b } = this.formPk;
+    if (this.editing) { updateComment(`${this.root}/${path}`, this.editing, text); this.endPick(cx); return; }
+    submitComment(this.tab, `${this.root}/${path}`, this.agent()?.cwd, { start: Math.min(a, b), end: Math.max(a, b), old: side === "old", text });
+    this.endPick(cx);
+  }
+
+  // A press on the form's row: Send to chat or Cancel, found by x (comments.js formHit).
+  formClick(x, w, cx) {
+    const hit = formHit(x, w, this.editing ? "Save" : "Send to chat");
+    if (hit === "send") { const text = this.draft?.value().trim(); if (text && this.formPk) this.sendForm(text, cx); }
+    else if (hit === "cancel") this.endPick(cx);
+  }
+
+  endPick(cx) {
+    this.picked = null; this.dragging = false; this.formPk = null; this.editing = null;
+    this.draft?.set_value("");
+    cx.notify();
+  }
+
+  diffBody(t, bar, listEl, id, size, gutter) {
+    const body = listEl;
+    // Unified: a sideways wheel (or Shift+wheel) moves the lines' text, as far as the longest line needs.
+    const sideways = (e, cx) => {
+      if (this.mode === "split") return;
+      const dx = e.delta?.x || (e.modifiers?.shift ? e.delta?.y : 0) || 0;
+      const max = Math.max(0, this.longest * charWidth(size) + gutter + 24 - (this.bodyW || 0));
+      const next = Math.min(max, Math.max(0, (this.sx ?? 0) - dx));
+      if (next !== (this.sx ?? 0)) { this.sx = next; cx.notify(); }
+    };
     return v_flex().flex_1().min_h(0).child(bar)
-      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .child(div().id("changes-diff-body").flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+        .on_mouse_down("left", (e, cx) => this.mouseDown(e, cx))
+        .on_mouse_move((e, cx) => this.mouseMove(e, cx))
+        .on_size_change((sz, cx) => { const w = sz.width / (Number(settings().zoom) || 1); if (w !== this.bodyW) { this.bodyW = w; cx.notify(); } })
+        .on_scroll_wheel((e, cx) => sideways(e, cx))
+        .on_window_mouse_up("left", (_e, cx) => this.mouseUp(cx))
+        .on_hover((over, cx) => { if (!over && (this.hover || this.pointer)) { this.hover = null; this.pointer = null; cx.notify(); } })
+        .on_key_down((e, cx) => { if (e.key === "escape" && this.picked) { this.endPick(cx); cx.stop_propagation(); } })
+        .children(this.unmeasured?.length ? [this.measurer()] : []) // under the list, which covers it
         .child(body).child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
   }
+
+  // The PR threads' rows, drawn out of sight at the list's width: each reports its height when it changes, and the list
+  // (which needs every row's height before it draws) takes it from the next render.
+  measurer() {
+    const t = theme(), zoom = Number(settings().zoom) || 1, m = this.measured;
+    return v_flex().absolute().top(0).left(0).w(this.bodyW || 320).opacity(0)
+      .children(this.unmeasured.map((it) => div().id(`measure-${it.key}`).w_full()
+        .on_size_change((sz, cx) => { const h = sz.height / zoom; if (m && m.h[it.key] !== h) { m.h[it.key] = h; cx.notify(); } })
+        .child(it.el(t))));
+  }
+}
+
+// Shows a PR's files here, at a file and line (path and line may be null), for the agent with this terminal: its
+// panel switches to this tab (on GOTO), and its view takes the jump on its next render. Called from a click (the
+// scroll handles are made here: a render can't make them).
+const GOTO = "agents-sidebar.changes-goto";
+const gotos = new Map(); // terminal -> { scope, path, line, scroll, xscroll }
+function goto(terminal, prUrl, path, line) {
+  if (!terminal) return;
+  gotos.set(terminal, { scope: `pr:${prUrl}`, path, line, scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
+  setShared(GOTO, { agent: terminal, tab: MOD, at: Date.now() });
+}
+
+// A chat's comment chip clicked (shepherdr-chat): this tab in the chat's panel (opened if it's shut), at the comment's
+// file and last line. `c`: the chat's copy ({ path, end, old }), its path under the agent's folder or absolute.
+function revealComment(tab, c) {
+  const agent = panes().find((p) => p.tab === tab && p.terminal);
+  if (!agent || !c?.path) return;
+  const abs = c.path.startsWith("/") ? c.path : `${agent.cwd}/${c.path}`;
+  gotos.set(agent.terminal, { abs, line: c.end, side: c.old ? "old" : "new", scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
+  setShared(GOTO, { agent: agent.terminal, tab: MOD, at: Date.now() });
+  globalThis.contextPanelShow?.(tab);
 }
 
 (globalThis.contextPanel ??= {})[MOD] = {
   // Lays itself out: the panel gives it the whole tab body, unscrolled.
   fill: true,
+  langOf, tokenize, // the Files tab's (files.js) syntax colors for a file with PR comments
+  actionHit, cardAction, updateComment, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, formHit, lineSpan,
+  resolvedToggle, submitComment, // the Files tab's comments (files.js)
   badge: (ctx) => { trackTurn(ctx); return null; },
   // The panel's key commands: "find" (⌘K) shows this tab with the keyboard in its search box.
   command: (name, ctx) => {
@@ -586,6 +901,8 @@ class Changes {
     ctx.state.view.find(ctx.cx);
     return true;
   },
+  goto, // github-pr's jumps here
+  revealComment, // shepherdr-chat's comment chips
   render: (ctx) => {
     // A reloaded module starts over with its new code.
     if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}));
@@ -599,6 +916,7 @@ export default class Loader extends View {
 
 // Run under `herdr-app check`.
 export function check() {
+  checkComments();
   const files = parseChanged("M\0a.js\0A\0dir/b c.txt\0D\0img.png\0", "3\t1\ta.js\x0010\t0\tdir/b c.txt\0-\t-\timg.png\0");
   const want = [{ path: "a.js", status: "M", add: 3, del: 1, binary: false }, { path: "dir/b c.txt", status: "A", add: 10, del: 0, binary: false },
     { path: "img.png", status: "D", add: 0, del: 0, binary: true }];
@@ -616,10 +934,16 @@ export function check() {
   const pf = parsePatch("diff --git a/x.js b/x.js\nindex 1..2 100644\n--- a/x.js\n+++ b/x.js\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/n.txt b/n.txt\nnew file mode 100644\n@@ -0,0 +1 @@\n+n\n");
   if (pf.length !== 2 || pf[0].add !== 2 || pf[0].del !== 1 || pf[0].lines[0] !== "@@ -1 +1,2 @@" || pf[1].status !== "A" || pf[1].lines.length !== 2)
     throw new Error(`parsePatch: ${JSON.stringify(pf)}`);
+  const ti = threadItems(rows, [{ th: { id: "a", line: 12 }, pr: {} }, { th: { id: "b", side: "LEFT", line: 11 }, pr: {} }]);
+  if (ti.map((x) => x.key).join() !== "r0,r1,r2,tb,r3,r4,ta,r5") throw new Error(`threadItems: ${ti.map((x) => x.key)}`);
   const tr = treeRows([{ path: "src/lib/a.js" }, { path: "src/lib/b.js" }, { path: "src/c.js" }, { path: "top.md" }, { path: "x/y/z.js" }], new Set(["x/y"]));
   const trs = tr.map((r) => `${r.depth}${r.dir ? r.name + "/" : r.file.path}`).join();
   if (trs !== "0src/,1lib/,2src/lib/a.js,2src/lib/b.js,1src/c.js,0x/y/,0top.md") throw new Error(`treeRows: ${trs}`);
+  if (lineOf(rows[2], "old") !== 11 || lineOf(rows[2], "new") !== null || lineOf(rows[1], "new") !== 10 || lineOf(rows[0], "new") !== null)
+    throw new Error("lineOf: unified");
   const pairs = splitRows(rows);
   if (pairs.length !== 5 || pairs[2].left?.text !== "b" || pairs[2].right?.text !== "B" || pairs[3].left || pairs[3].right?.text !== "C")
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
+  if (lineOf(pairs[2], "old", "split") !== 11 || lineOf(pairs[3], "old", "split") !== null || lineOf(pairs[3], "new", "split") !== 12)
+    throw new Error("lineOf: split");
 }

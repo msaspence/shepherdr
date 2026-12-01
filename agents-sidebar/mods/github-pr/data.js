@@ -16,14 +16,14 @@ const QUERY = `query($owner:String!,$repo:String!,$number:Int!){
  repository(owner:$owner,name:$repo){
   mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
   pullRequest(number:$number){
-   number title url state isDraft mergeable mergeStateStatus reviewDecision additions deletions changedFiles
+   id number title url state isDraft mergeable mergeStateStatus reviewDecision additions deletions changedFiles
    baseRefName headRefName
    viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{ mergeMethod }
    baseRef{ branchProtectionRule{ requiredStatusCheckContexts } }
    reviewRequests(first:30){ nodes{ requestedReviewer{ __typename ... on User{ login avatarUrl } ... on Team{ name avatarUrl } } } }
    reviews(first:100){ nodes{ id url state body author{ login avatarUrl } } }
    comments(first:100){ nodes{ id url body createdAt author{ login avatarUrl } } }
-   reviewThreads(first:100){ nodes{ isResolved path line startLine originalLine originalStartLine
+   reviewThreads(first:100){ nodes{ id isResolved isOutdated diffSide path line startLine originalLine originalStartLine
     comments(first:50){ nodes{ id url body createdAt author{ login avatarUrl } } } } }
    commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{ __typename
     ... on CheckRun{ name status conclusion detailsUrl databaseId isRequired(pullRequestNumber:$number)
@@ -198,8 +198,9 @@ export function normalize(owner, repo, r) {
   // Threads: a review thread on a file's lines, or one conversation comment (no path). Open ones first.
   const threads = [
     ...p.comments.nodes.map((c) => ({ id: c.id, path: null, resolved: false, comments: [comment(c)] })),
+    // threadId: what a reply goes to; side: LEFT (the old lines) or RIGHT; outdated: its lines have changed since.
     ...p.reviewThreads.nodes.filter((th) => th.comments.nodes.length).map((th) => ({
-      id: th.comments.nodes[0].id, path: th.path, resolved: th.isResolved,
+      id: th.comments.nodes[0].id, threadId: th.id, path: th.path, resolved: th.isResolved, side: th.diffSide, outdated: th.isOutdated,
       line: th.line ?? th.originalLine, start: th.startLine ?? th.originalStartLine, comments: th.comments.nodes.map(comment) })),
   ].sort((a, b) => a.resolved - b.resolved);
 
@@ -237,7 +238,7 @@ export function normalize(owner, repo, r) {
   }
 
   return {
-    owner, repo, number: p.number, title: p.title, url: p.url, draft: p.isDraft, state: p.state,
+    id: p.id, owner, repo, number: p.number, title: p.title, url: p.url, draft: p.isDraft, state: p.state,
     mergeable: p.mergeable, mergeState: p.mergeStateStatus, decision: p.reviewDecision,
     additions: p.additions, deletions: p.deletions, files: p.changedFiles,
     base: p.baseRefName, head: p.headRefName,
@@ -324,6 +325,22 @@ export function summarize(pr) {
 // Avatars and check app logos, downloaded once; avatarPath is null until the file exists.
 const avatarName = (url) => `avatars/${url.replace(/^https?:\/\//, "").replace(/[^A-Za-z0-9]+/g, "_")}.png`;
 const sized = (url) => (url.includes("avatars.githubusercontent.com") ? `${url}${url.includes("?") ? "&" : "?"}s=48` : url);
+// The signed-in GitHub user, { login, avatar }, or null until it's fetched (once, in the background): an optimistic
+// reply shows under it.
+let me = null, meLoading = null;
+export function viewer() {
+  if (!me && !meLoading) {
+    meLoading = exec("gh", ["api", "user", "--jq", "[.login, .avatar_url] | @tsv"], { cwd: home(), timeout: 15000 })
+      .then(async (r) => {
+        const [login, avatar] = r.stdout.trim().split("\t");
+        if (r.code === 0 && login) { await cacheAvatar(avatar); me = { login, avatar: avatar || null }; }
+      })
+      .catch(() => {})
+      .finally(() => { meLoading = null; });
+  }
+  return me;
+}
+
 async function cacheAvatar(url) {
   if (!url || avatars.has(avatarName(url))) return;
   const file = `${appHome()}/${CACHE}/${avatarName(url)}`;
@@ -355,6 +372,41 @@ export async function agentPrs(cwd, branch, terminal) {
 // For the Changes tab's scope menu: an agent's PRs as already fetched, without fetching (this mod's tab title and
 // Summary lines keep that fresh while its panel is open).
 export const cachedPrs = (cwd, branch, terminal) => entries.get(`${terminal}\n${cwd}\n${branch}`)?.prs ?? [];
+// Replies to a thread: a review thread gets a reply in it; a conversation comment, a new conversation comment.
+// Resolves to the new comment, shaped as normalize's, and every panel fetches again.
+const COMMENT = "id url body createdAt author{ login avatarUrl }";
+export async function reply(prId, th, body) {
+  const [query, vars, pick] = th.threadId
+    ? [`mutation($id:ID!,$body:String!){ addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){ comment{ ${COMMENT} } } }`,
+      th.threadId, (d) => d.addPullRequestReviewThreadReply.comment]
+    : [`mutation($id:ID!,$body:String!){ addComment(input:{subjectId:$id,body:$body}){ commentEdge{ node{ ${COMMENT} } } } }`,
+      prId, (d) => d.addComment.commentEdge.node];
+  const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`, "-f", `id=${vars}`, "-f", `body=${body}`], { cwd: home(), timeout: 30000 });
+  let c;
+  try { c = pick(JSON.parse(r.stdout).data); } catch {}
+  if (!c) throw new Error(r.stderr.trim().split("\n").pop() || "Couldn't post the reply");
+  await cacheAvatar(c.author?.avatarUrl);
+  invalidate();
+  setShared(REV, Date.now());
+  return { id: c.id, url: c.url, body: c.body ?? "", snippet: snippet(c.body), at: c.createdAt, login: c.author?.login ?? "ghost", avatar: c.author?.avatarUrl ?? null };
+}
+
+// Resolves a review thread on GitHub (on), or reopens it; th.resolved follows, and every panel fetches again.
+export async function setResolved(th, on) {
+  const name = on ? "resolveReviewThread" : "unresolveReviewThread";
+  await gh(["api", "graphql", "-f", `query=mutation($id:ID!){ ${name}(input:{threadId:$id}){ thread{ isResolved } } }`, "-f", `id=${th.threadId}`]);
+  th.resolved = on;
+  invalidate();
+  setShared(REV, Date.now());
+}
+
+// The review threads on a file's lines that still apply, from the agent's own branch PRs (attached ones can be
+// from another repo), or from one PR (prUrl). Each with its PR: [{ pr, th }].
+export function threadsOn(cwd, branch, terminal, path, prUrl = null) {
+  const prs = cachedPrs(cwd, branch, terminal).filter((pr) => (prUrl ? pr.url === prUrl : pr.auto));
+  return prs.flatMap((pr) => pr.threads.filter((th) => th.path === path && !th.outdated && th.line).map((th) => ({ pr, th })));
+}
+
 export async function closePr(pr) {
   await gh(["pr", "close", pr.url]);
   invalidate();

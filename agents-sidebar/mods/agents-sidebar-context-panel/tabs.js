@@ -90,6 +90,7 @@ export async function loadTabMods(cx, mods) {
 // Herdr's Files and Changes panels as views to nest (cx.new). A mod can only import its own files, so each one's
 // main.js (one file, importing only gpui-kit, gpui-base and herdr) is copied here as herdr-<name>.js (git-ignored)
 // and imported; the copy is rewritten when Herdr ships a new version, which loads when this mod next reloads.
+// Files comes through files.js, which adds the agent's PR comments to it.
 const views = new Map(); // name -> Promise<ViewClass>
 export function herdrView(name) {
   if (!views.has(name)) {
@@ -99,7 +100,7 @@ export function herdrView(name) {
       const path = `${appHome()}/mods/${MOD}/herdr-${name}.js`;
       const old = await readTextFile(path);
       if (old !== src) await writeTextFile(path, src, old);
-      return (await (name === "files" ? import("./herdr-files.js") : import("./herdr-changes.js"))).default;
+      return (await (name === "files" ? import("./files.js") : import("./herdr-changes.js"))).default;
     })();
     load.catch(() => views.delete(name)); // try again next time
     views.set(name, load);

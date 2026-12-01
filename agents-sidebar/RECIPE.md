@@ -217,7 +217,7 @@ and the box closed, the icon is `accent`. From
 560px the files are a resizable column (260px) beside the diff; narrower, they sit above it, as tall as their
 rows up to half the tab (then they scroll), with a fold button (`panel-top-close.svg` / `panel-top-open.svg`) that leaves only the toolbar, which then
 shows the list over the diff while it has the keyboard (held open while the pointer is over it). The diff bar
-has the path, counts and one button toggling unified and side by side (it shows `columns.svg` or `rows.svg`,
+has the path, counts, a VS Code icon button (`vscode.svg`; `code -g` at the first added line, not for a deleted file) and one button toggling unified and side by side (it shows `columns.svg` or `rows.svg`,
 the layout it switches to); side by side pairs each run of
 removed lines with the added lines after it and truncates long lines, unified scrolls sideways. Code is
 highlighted by `syntax.js`, a line tokenizer picked by file extension (C-like, `#`-comment, `--`-comment and

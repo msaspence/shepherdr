@@ -44,7 +44,7 @@ import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
 import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
-import { Composer } from "./composer.js";
+import { COMMENTS, Composer, FILE_COMMENTS, withComments } from "./composer.js";
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
 import { DialogCard } from "./dialogs.js";
 import { Debug } from "./debug.js";
@@ -430,6 +430,24 @@ export default class HerdrChat extends View {
 
   myPane() {
     return this.place ? panes().find((p) => p.pane === this.place.pane) ?? null : null;
+  }
+
+  // Code comments from the Changes and Files tabs for this chat's tab, sent with the next prompt.
+  comments() {
+    const tab = this.myPane()?.tab;
+    return (tab && shared(COMMENTS)?.[tab]) || [];
+  }
+
+  setComments(list) {
+    const tab = this.myPane()?.tab;
+    if (tab) setShared(COMMENTS, { ...(shared(COMMENTS) ?? {}), [tab]: list });
+  }
+
+  // The same comments as kept on their files (changes-shepherdr's comments.js): `sent` once a prompt took them (their
+  // cards then offer Resolve), or gone when a chip is dropped before that.
+  fileComments(ids, change) {
+    const all = shared(FILE_COMMENTS) ?? {};
+    setShared(FILE_COMMENTS, Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs, change(list, new Set(ids))])));
   }
 
   hostPane() {
@@ -1014,16 +1032,17 @@ export default class HerdrChat extends View {
     this.editingQueued = null;
     const text = this.composer.message().replace(/\s+$/, "");
     const images = this.composer.chips.map((c) => c.path);
-    if (!text.trim() && !images.length) return;
+    const comments = this.comments();
+    if (!text.trim() && !images.length && !comments.length) return;
     const m = /^\/(\S+)\s*([\s\S]*)$/.exec(text.trim());
     // /reload on a host older than the install restarts the host, not just the agent.
-    if (m?.[1] === "reload" && !images.length && this.updater.canRestart(this.conn.welcome)) {
+    if (m?.[1] === "reload" && !images.length && !comments.length && this.updater.canRestart(this.conn.welcome)) {
       this.composer.clear();
       this.updater.want();
       const quietNow = quiet(this.store.state, this.conn.hostTerminal()?.address);
       return this.flash(quietNow ? `Restarting on ${this.updater.label()}` : `Restarts on ${this.updater.label()} when ${this.providerName()} is done`, cx);
     }
-    if (m && !images.length) {
+    if (m && !images.length && !comments.length) {
       const cmd = this.commandList().find((c) => c.name === m[1]);
       if (cmd?.handler === "client") {
         this.composer.clear();
@@ -1033,19 +1052,28 @@ export default class HerdrChat extends View {
     }
     const typed = this.composer.value;
     this.composer.clear();
+    if (comments.length) {
+      this.setComments([]);
+      this.fileComments(comments.map((c) => c.id), (list, ids) => list.map((c) => (ids.has(c.id) ? { ...c, sent: true } : c)));
+    }
+    const sent = withComments(text, comments);
     if (this.conn.hold) saveDraft(this.draftKey(), "");
     this.timeline.toBottom();
     // Local edit: a held chat goes straight to the conversation, its message in the timeline, while launch runs.
-    const pending = this.conn.hold || this.launching ? { id: `pending-${Date.now()}`, kind: "user", source: "composer", text, ts: Date.now(), imagePaths: images } : null;
+    const pending = this.conn.hold || this.launching ? { id: `pending-${Date.now()}`, kind: "user", source: "composer", text: sent, ts: Date.now(), imagePaths: images } : null;
     if (pending) this.pendingSends.push(pending);
-    this.fire("send", { text, ...(images.length ? { images } : {}), mode }, cx, (d) => {
-      this.lastSend = { text, disposition: d?.disposition ?? null, at: Date.now() };
+    this.fire("send", { text: sent, ...(images.length ? { images } : {}), mode }, cx, (d) => {
+      this.lastSend = { text: sent, disposition: d?.disposition ?? null, at: Date.now() };
     }, () => {
       this.pendingSends = this.pendingSends.filter((p) => p !== pending);
       // Local edit: a send that failed (a worktree launch couldn't make) is the person's to send again.
       if (this.composer.value.trim() || this.composer.chips.length) return;
       this.composer.set(typed);
       for (const p of images) this.composer.addChip(p);
+      if (comments.length && !this.comments().length) {
+        this.setComments(comments);
+        this.fileComments(comments.map((c) => c.id), (list, ids) => list.map((c) => (ids.has(c.id) ? { ...c, sent: false } : c)));
+      }
     });
   }
 
@@ -2529,7 +2557,15 @@ export default class HerdrChat extends View {
     const hintText = this.flashText?.text ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels") : working
       ? [sendKey && `${sendKey} ${s.capabilities?.steer === false ? "queues" : "steers"}`, followKey && `${followKey} after this run`, "Esc stops"].filter(Boolean).join(" · ")
       : this.composer.focused && !this.composer.value ? [sendKey && `${sendKey} sends`, "Shift+Enter new line", "/ commands", "@ files", this.peekMode && "Esc closes"].filter(Boolean).join(" · ") : null);
-    const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, action: (a, cx) => this.action(a, cx) }))
+    const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, action: (a, cx) => this.action(a, cx),
+      comments: this.comments(),
+      // Its file and line in the context panel's Changes tab (changes-shepherdr, through its registry).
+      revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
+      removeComment: (i) => {
+        const gone = this.comments()[i];
+        this.setComments(this.comments().filter((_, j) => j !== i));
+        if (gone) this.fileComments([gone.id], (list, ids) => list.filter((c) => !ids.has(c.id)));
+      } }))
       .anchor("bottom_left").w_full()
       .when(Boolean(menu), (e) => e.content(div().w(this.colW()).pb(8).child(menu)));
     // Its height is in the dump: an open menu must not change it (an overlay, not the flow).
