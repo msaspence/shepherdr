@@ -329,7 +329,11 @@ export default class ProjectBoard extends View {
     const terminalOf = Object.fromEntries(allPanes.map((p) => [p.pane, p.terminal]));
     // Archived (as the agents list does it): the agent's tab is settled.
     const settled = new Set(spaces().flatMap((sp) => sp.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
-    for (const raw of agents()) {
+    // A new chat with nothing sent yet (shared "chat.unsent") counts as no agent, though its host may be up already.
+    const unsentPanes = shared("chat.unsent") ?? {};
+    const unsent = new Set(allPanes.filter((p) => unsentPanes[p.pane]).map((p) => p.tab));
+    const live = agents().filter((a) => !unsent.has(a.tab));
+    for (const raw of live) {
       const a = settled.has(raw.tab) ? { ...raw, archived: true } : raw;
       // Attached in the Task tab ("" detached) wins over an ID in its names.
       const key = attached[terminalOf[a.pane]];
@@ -339,14 +343,17 @@ export default class ProjectBoard extends View {
     }
     // A chat still starting hasn't reported a status, so it isn't an agent yet: a task-named tab with a chat pane
     // and no agent stands in for it, "starting" once its first message is sent (shared "chat.started"), else idle.
-    const agentTabs = new Set(agents().map((a) => a.tab));
+    const agentTabs = new Set(live.map((a) => a.tab));
+    this.unsentChats = {};
     const chatPanes = allPanes.filter((p) => p.mod === "shepherdr-chat");
     const started = shared("chat.started") ?? {};
     for (const tab of spaces().flatMap((sp) => sp.tabs)) {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);
       if (!m || !pane || agentTabs.has(tab.id) || settled.has(tab.id)) continue;
-      (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, tab_name: tab.name, status: started[pane.pane] ? "starting" : "idle", program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
+      // Nothing sent yet: no agent on the card, but its start button goes back to this chat (startAgent).
+      if (unsent.has(tab.id)) { this.unsentChats[m[1].toUpperCase()] = pane.pane; continue; }
+      (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, tab_name: tab.name, status: started[pane.pane] ? "starting" : "idle", stub: true, program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
     }
     // Most pressing first (Herdr's own order for a tab: blocked > done > working > idle), archived last.
     for (const list of Object.values(out)) list.sort((a, b) => agentRank(a) - agentRank(b));
@@ -703,6 +710,9 @@ export default class ProjectBoard extends View {
   // title (the ID is what the implement-notion-task skill picks up) in its composer from the start but not sent, so
   // the model and other settings can be changed first.
   startAgent(task, cx) {
+    // A chat already open for the task with nothing sent: back to it, not a second one.
+    const open = this.unsentChats?.[task.key];
+    if (open && panes().some((p) => p.pane === open)) return run("pane.focus", { pane: open });
     const space = spaces().find((s) => s.active);
     const name = `${task.key} ${task.title}`;
     const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
@@ -875,6 +885,8 @@ function statusLook(t, a, checks) {
   return a.status === "working" ? [t.working, true]
     : a.status === "starting" ? [t.idle, true]
     : a.status === "blocked" ? [t.blocked, false]
+    // A chat with no agent yet (agentsByTask's stand-in) doesn't take on the PR's checks: it hasn't done anything.
+    : a.stub ? [t.idle, false]
     : checks === "failed" ? [t.ansi1, false]
     : checks === "pending" ? [t.ansi4, true]
     : checks === "passed" ? [t.ansi2, false]

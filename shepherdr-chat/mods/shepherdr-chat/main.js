@@ -253,6 +253,8 @@ export default class HerdrChat extends View {
     // What's on file already: renderChat saves only an edit. A sent chat reopened is held until its registry entry is
     // read (Connection.once), so saving what it opened with would bring back a draft that was sent.
     this.savedDraft = p.text ?? "";
+    // A new chat: until its first message it shows as having no agent, even once its host is up (unsent()).
+    this.fresh = !p.session && !p.afterPid && !this.sub;
     this.conn = new Connection({
       chat: this.chat,
       cwd: this.cwd ?? home(),
@@ -262,7 +264,7 @@ export default class HerdrChat extends View {
       // Continue as chat on a top-level Pi TUI (shepherdr-new-chat's continueInPlace): its pid, model and thinking.
       handOver: p.afterPid ? { pid: p.afterPid, model: p.model ?? null, thinking: p.thinking ?? null } : null,
       // Local edit: a new chat's host waits for its first message (launch).
-      hold: !p.session && !p.afterPid && !this.sub,
+      hold: this.fresh,
       attachOnly: Boolean(this.sub),
       place: () => this.findPlace(),
       onRecord: (rec, cx) => this.onRecord(rec, cx),
@@ -455,9 +457,19 @@ export default class HerdrChat extends View {
   // Entries for closed panes drop on the next write.
   publishStarted() {
     const me = this.myPane(), started = shared("chat.started") ?? {}, provider = this.provider ?? DEFAULT_PROVIDER;
-    if (!me || started[me.pane] === provider || (this.conn.hold && !this.launching)) return;
+    if (!me) return;
     const live = new Set(panes().map((p) => p.pane));
-    setShared("chat.started", { ...Object.fromEntries(Object.entries(started).filter(([pane]) => live.has(pane))), [me.pane]: provider });
+    const keep = (map) => Object.fromEntries(Object.entries(map).filter(([pane]) => live.has(pane) && pane !== me.pane));
+    // Shared "chat.unsent": new chats with nothing sent yet. The agents list, tab strip and project board treat a tab
+    // with one as having no agent, though a request launch can't answer offline may have started its host already.
+    const unsent = this.unsent(), was = shared("chat.unsent") ?? {};
+    if (unsent !== Boolean(was[me.pane])) setShared("chat.unsent", { ...keep(was), ...(unsent ? { [me.pane]: true } : {}) });
+    if (unsent || started[me.pane] === provider || (this.conn.hold && !this.launching)) return;
+    setShared("chat.started", { ...keep(started), [me.pane]: provider });
+  }
+
+  unsent() {
+    return this.fresh && !this.pendingSends.length && !this.store.items.some((it) => it.kind === "user");
   }
 
   myPane() {

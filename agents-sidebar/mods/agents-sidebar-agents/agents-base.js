@@ -243,10 +243,13 @@ export default class Agents extends View {
     const activeSpace = spaces().find((x) => x.active)?.id;
     // Archived agents are their settled tab's; one needing you unsettles it and comes back.
     const settled = new Set(spaces().flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
-    const allAgents = agents();
-    let list = allAgents.filter((a) => a.space === activeSpace && !settled.has(a.tab));
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const allPanes = panes();
+    // A new chat with nothing sent yet (shared "chat.unsent") has no row, though its host may be up already.
+    const unsentPanes = shared("chat.unsent") ?? {};
+    const unsent = new Set(allPanes.filter((p) => unsentPanes[p.pane]).map((p) => p.tab));
+    const allAgents = agents().filter((a) => !unsent.has(a.tab));
+    let list = allAgents.filter((a) => a.space === activeSpace && !settled.has(a.tab));
     // A new shepherdr-chat starts its host terminal (the agent) on its first message, and that only joins agents()
     // once it's placed, seconds later. Until the first message (shared "chat.started") the chat gets no row; after
     // it, list the chat pane itself as a working row until the agent's arrives. `pending` rows have a pane id for an address.
@@ -257,7 +260,7 @@ export default class Agents extends View {
     const known = shared("new-menu.agents")?.[""] ?? [];
     for (const p of allPanes) {
       const tab = activeTabs.get(p.tab);
-      if (p.mod !== "shepherdr-chat" || !tab || tab.settled || hosted.has(p.tab) || !started[p.pane]) continue;
+      if (p.mod !== "shepherdr-chat" || !tab || tab.settled || hosted.has(p.tab) || unsent.has(p.tab) || !started[p.pane]) continue;
       hosted.add(p.tab);
       list.push({
         address: p.pane, pane: p.pane, tab: p.tab, space: activeSpace, space_name: activeSpaceInfo.name,
