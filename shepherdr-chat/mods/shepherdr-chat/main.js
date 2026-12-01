@@ -83,7 +83,8 @@ async function newWorktree(cwd) {
 // Local edit: what earlier hosts said, per agent, so a held chat (Connection.hold) can show and pick a model, thinking
 // level and mode, and list commands, before its host exists: {caps, models, defaults: {model, thinking,
 // permissionMode} (a new session's, as a new chat's host first reported them), last: {model, thinking, permissionMode,
-// worktree} (what the last launched chat started with, which a new chat starts on), commands: {folder: [...]}}.
+// worktree} (what the last launched chat started with, a fallback for a space with none of its own), spaces: {space id:
+// last} (the same, per space, which a new chat in that space starts on), commands: {folder: [...]}}.
 // A file, not localStorage: that's per chat (a mod's views share it only with the same props).
 const PREFILL_FOLDERS = 8;
 const PICK_OPS = ["set_model", "set_thinking", "set_permission_mode"];
@@ -106,6 +107,8 @@ function rememberPrefill(provider, fn) {
     fn(mine);
     const folders = Object.keys(mine.commands ?? {});
     for (const f of folders.slice(0, Math.max(0, folders.length - PREFILL_FOLDERS))) delete mine.commands[f];
+    const live = new Set(spaces().map((sp) => sp.id));
+    for (const id of Object.keys(mine.spaces ?? {})) if (!live.has(id)) delete mine.spaces[id]; // closed spaces
     await fs.writeFile(prefillPath(), JSON.stringify(all));
   }).catch(() => {});
 }
@@ -280,7 +283,7 @@ export default class HerdrChat extends View {
       this.pre = (await loadPrefill())[this.provider ?? DEFAULT_PROVIDER] ?? {};
       if (!this.conn.hold) return;
       // The last launch's choices are shown and, as picks, applied by launch (the host starts on its own defaults).
-      const { worktree, ...last } = this.pre.last ?? {};
+      const { worktree, ...last } = this.pre.spaces?.[this.spaceId()] ?? this.pre.last ?? {};
       const seed = {};
       if (last.model?.id) seed.set_model = { provider: last.model.provider, modelId: last.model.id };
       if (last.thinking) seed.set_thinking = { level: last.thinking };
@@ -334,6 +337,11 @@ export default class HerdrChat extends View {
   }
 
   // ---- where this chat lives ---------------------------------------------------
+
+  // This chat's space: its place, else the focused one (a new chat's tab opens focused, before its place is known).
+  spaceId() {
+    return this.findPlace()?.space ?? focused()?.space ?? null;
+  }
 
   // This chat's pane, tab and space, or null until known. Never guessed from
   // focus (feedback row 12): lookupPlace() reads it from the layout document.
@@ -1450,9 +1458,11 @@ export default class HerdrChat extends View {
     const step = (text) => { this.launchStep = text; this.debug.mark(); cx?.notify(); };
     const s = this.store.state;
     const worktree = this.inRepo ? this.worktreeWanted : null; // outside a repo the box wasn't offered: keep the last choice
+    const space = this.spaceId();
     rememberPrefill(this.providerId(), (p) => {
-      p.last = { ...p.last, model: s.model ?? null, thinking: s.thinking ?? null, permissionMode: s.permissionMode ?? null };
-      if (worktree != null) p.last.worktree = worktree;
+      const pick = (prev) => ({ ...prev, model: s.model ?? null, thinking: s.thinking ?? null, permissionMode: s.permissionMode ?? null, ...(worktree != null ? { worktree } : {}) });
+      p.last = pick(p.last);
+      if (space) (p.spaces ??= {})[space] = pick(p.spaces[space]);
     });
     try {
       if (this.worktreeWanted) {
