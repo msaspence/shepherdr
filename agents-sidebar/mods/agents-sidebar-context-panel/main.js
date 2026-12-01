@@ -6,28 +6,46 @@
 // settings dialog (no props: the palette's mod.open).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Popover, ScrollHandle } from "gpui-base";
-import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, theme } from "herdr";
+import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme } from "herdr";
 import { HERDR_TABS, MOD, config, enabledMods, herdrView, loadTabMods, registry, scanTabMods } from "./tabs.js";
 import { initSettings, settingsView } from "./settings.js";
 
 const WIDTH = 340; // the pane's width when it first opens for an agent
-// Each agent's panel width and list column width, kept when the panel closes: agent terminal -> { width, list }.
-// Entries for agents that are gone stay (a few bytes each). An agent with none takes the sizes of the last agent
-// whose panel was shown (LAST, its terminal).
-const SIZES = "agents-sidebar.context-panel-sizes";
-const LAST = "agents-sidebar.context-panel-last";
+// Each agent's panel UI, kept through a close and a restart: agent terminal -> { width, list, active, open,
+// mods: { [mod]: prefs } } (prefs: what a tab mod keeps in ctx.prefs). Entries for agents that are gone stay (a
+// few bytes each). A new agent's starts as a copy of its space's last active agent's (LAST: space -> terminal).
+const UI = "agents-sidebar.context-panel-ui";
+const OLD_SIZES = "agents-sidebar.context-panel-sizes"; // before UI: terminal -> { width, list }
+const LAST = "agents-sidebar.context-panel-last-agent";
 // The agent pane's width before the split, learned when a panel opens: lets the toggle resize the new pane in the
 // panel's init, before it first paints, so it doesn't paint at half the tab first. Stale after a window resize; sized() fixes the rest.
 const HOST = "agents-sidebar.context-panel-host";
-const sizesOf = (term) => {
-  const all = shared(SIZES) ?? {};
-  return (term && all[term]) || all[shared(LAST)] || {};
+const uiAll = () => shared(UI) ?? shared(OLD_SIZES) ?? {};
+const spaceOf = (tab) => spaces().find((s) => s.tabs.some((x) => x.id === tab))?.id;
+// An agent's UI: its own, else a copy of the last active agent's in its space.
+const uiOf = (term, tab) => {
+  const all = uiAll();
+  return JSON.parse(JSON.stringify((term && all[term]) || all[(shared(LAST) ?? {})[spaceOf(tab)]] || {}));
 };
-function saveSizes(term, patch) {
+function saveUi(term, ui) {
   if (!term) return;
-  const all = shared(SIZES) ?? {};
-  const next = { ...sizesOf(term), ...patch };
-  if (JSON.stringify(next) !== JSON.stringify(all[term])) setShared(SIZES, { ...all, [term]: next });
+  const all = uiAll();
+  const next = { ...all[term], ...ui };
+  if (JSON.stringify(next) !== JSON.stringify(all[term])) setShared(UI, { ...all, [term]: next });
+}
+// The focused agent becomes its space's last active one. One seen for the first time takes that agent's UI,
+// including its panel being open. Every copy calls this as it renders (the title bar toggle re-renders on focus).
+function track(cx) {
+  const f = focused(), agent = f?.tab && agentIn(f.tab);
+  if (!agent || !f.space) return;
+  const term = agent.terminal, open = Boolean(panelIn(f.tab));
+  if (!uiAll()[term]) {
+    const ui = uiOf(term, f.tab);
+    saveUi(term, { ...ui, open });
+    if (ui.open && !open) cx.timer.after(0, () => { if (focused()?.tab === f.tab && !panelIn(f.tab)) togglePanel(); });
+  } else saveUi(term, { open });
+  const last = shared(LAST) ?? {};
+  if (last[f.space] !== term) setShared(LAST, { ...last, [f.space]: term });
 }
 const POLL = 5000;
 const SPLIT = 560; // from this pane width, a tab whose mod offers details is a list beside a detail column
@@ -53,7 +71,7 @@ export function togglePanel() {
   const agent = agentIn(tab);
   const host = agent && shared(HOST);
   // How far to move the new border right: half the agent pane down to the saved width.
-  const pre = host ? Math.round(host / 2 - (sizesOf(agent.terminal).width ?? WIDTH)) : 0;
+  const pre = host ? Math.round(host / 2 - (uiOf(agent.terminal, tab).width ?? WIDTH)) : 0;
   // The panel's init runs the resize (the split hasn't happened yet here); `at` keeps a restored pane from redoing it.
   run("pane.split", { direction: "right", ...(agent ? { pane: agent.pane } : {}), mod: MOD, props: { tab, pre, at: Date.now() } });
 }
@@ -78,11 +96,11 @@ export default class Panel extends View {
     this.variant = props()?.variant ?? (props()?.tab ? "panel" : "settings");
     if (this.variant === "settings") return checking() || initSettings(cx);
     if (this.variant !== "panel") return;
-    // What the panel was showing for this agent, kept through a close (in memory, until the app quits): the shown
-    // tab, the selected detail per tab, and the tab mods' state.
-    const kept = ((globalThis.contextPanelKept ??= {})[this.agent()?.terminal ?? props().tab] ??= { active: "summary", sel: {}, modState: {} });
-    this.kept = kept;
-    this.active = kept.active;
+    // What the panel was showing for this agent, kept through a close (in memory, until the app quits): the
+    // selected detail per tab, and the tab mods' state. The rest (shown tab, sizes, mods' prefs) is this.ui.
+    const kept = ((globalThis.contextPanelKept ??= {})[this.agent()?.terminal ?? props().tab] ??= { sel: {}, modState: {} });
+    this.ui = uiOf(this.agent()?.terminal, props().tab);
+    this.active = this.ui.active ?? "summary";
     this.width = 0;
     this.stat = null; // { cwd, add, del }
     this.scroll = ScrollHandle.new(); // the tab body's, so a mod can scroll it to the end (ctx.scrollToEnd)
@@ -157,10 +175,10 @@ export default class Panel extends View {
     const term = this.agent()?.terminal;
     if (this.placed) {
       const at = (this.resizedAt = Date.now());
-      cx.timer.after(600, () => { if (this.resizedAt === at) saveSizes(term, { width: Math.round(this.width) }); });
+      cx.timer.after(600, () => { if (this.resizedAt === at) { this.ui.width = Math.round(this.width); saveUi(term, this.ui); } });
       return;
     }
-    const want = sizesOf(term).width ?? WIDTH;
+    const want = this.ui.width ?? WIDTH;
     const pre = this.pre ?? props()?.pre ?? 0;
     // The toggle's resize hasn't landed yet: it will.
     if (Math.abs(pre) > 4 && Math.abs(size.width - (want + pre)) <= 4) return;
@@ -174,17 +192,15 @@ export default class Panel extends View {
 
   render(cx) {
     const t = theme();
-    if (this.variant === "toggle") return this.toggle(t);
+    if (this.variant === "toggle") return this.toggle(t, cx);
     if (this.variant === "settings") return settingsView(this, t);
     // Another mod asked this agent's panel to show a tab (changes-shepherdr's jump from a PR comment), lately.
     const go = shared("agents-sidebar.changes-goto");
     if (go && go.at !== this.goneAt && go.agent === this.agent()?.terminal && Date.now() - go.at < 5000) { this.goneAt = go.at; this.active = go.tab; }
-    this.active = this.kept.active = this.shown();
-    // The focused panel's agent, once it has sizes, is what a new agent's panel copies.
-    const term = this.agent()?.terminal;
-    if (term && focused()?.tab === props()?.tab && (shared(SIZES) ?? {})[term] && shared(LAST) !== term) setShared(LAST, term);
+    this.active = this.ui.active = this.shown();
+    track(cx);
     // The sidebar's look: its chrome background, and a 1px border line on the edge facing the agent.
-    return h_flex().id("panel").size_full().bg(t.chrome).text_size(13).text_color(t.foreground)
+    const el = h_flex().id("panel").size_full().bg(t.chrome).text_size(13).text_color(t.foreground)
       .on_size_change((size, cx) => this.sized(size, cx))
       .child(div().w(1).h_full().flex_none().bg(t.border))
       // A new pane paints at half the tab before its resize lands: blank until it's at its width, so the
@@ -194,6 +210,9 @@ export default class Panel extends View {
       .child(HERDR_TABS.has(this.active)
         ? v_flex().id("panel-body").flex_1().min_h(0).p(4).child(this.herdrTab(t, this.active, cx))
         : this.body(t, cx))));
+    // After the tabs drew, so prefs a mod changed (in a click, or as it rendered) are kept.
+    saveUi(this.agent()?.terminal, { ...this.ui, open: true });
+    return el;
   }
 
   // A mod's tab, or Summary. Wide, rows that offer a detail (ctx.detail) make it a list beside the selected row's
@@ -223,8 +242,8 @@ export default class Panel extends View {
     // Per agent: the window keeps a group's sizes by its id, and the saved width covers a restart.
     const term = this.agent()?.terminal;
     return h_resizable(`panel-split-${term}`).flex_1().min_h(0)
-      .on_resize((sizes) => saveSizes(term, { list: Math.round(sizes[0]) }))
-      .child(resizable_panel().size(sizesOf(term).list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
+      .on_resize((sizes) => { this.ui.list = Math.round(sizes[0]); saveUi(term, this.ui); })
+      .child(resizable_panel().size(this.ui.list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
         .child(column("panel-list", content, this.scroll).size_full()))
       .child(resizable_panel().child(column("panel-detail", this.guard(key, render), this.detailScroll).size_full()));
   }
@@ -288,7 +307,8 @@ export default class Panel extends View {
   }
 
   // What a registered mod's render/summary/header gets. tab is the panel's tab, state this panel's own object
-  // for that mod (kept while the panel lives), width the pane's, show(id) switches the panel to a tab (call
+  // for that mod (kept while the panel lives), prefs its UI choices for this agent (plain JSON: kept through a
+  // restart, and a new agent starts with a copy of the last active one's), width the pane's, show(id) switches the panel to a tab (call
   // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout, reveal(y, h) scrolls the
   // least that shows h px from window y (from a mouse event's bounds, in a click inside the tab; call cx.notify
   // after). split: the pane is wide
@@ -298,7 +318,7 @@ export default class Panel extends View {
     const agent = this.agent();
     this.modState ??= {};
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
-      state: (this.modState[id] ??= {}), show: (tab) => { this.active = tab; },
+      state: (this.modState[id] ??= {}), prefs: ((this.ui.mods ??= {})[id] ??= {}), show: (tab) => { this.active = tab; },
       // Split with a detail shown, the detail column's end (where a mod's last controls are).
       scrollToEnd: () => (this.split && this.chosen ? this.detailScroll : this.scroll)?.scroll_to_item(1),
       reveal: (y, h) => {
@@ -394,7 +414,8 @@ export default class Panel extends View {
       .child(svg("mods/opens-in/external-link.svg").size(14));
   }
 
-  toggle(t) {
+  toggle(t, cx) {
+    track(cx);
     const tab = focused()?.tab;
     const open = Boolean(tab && panelIn(tab));
     return h_flex().size_full().pr(10).items_center().justify_end()

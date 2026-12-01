@@ -6,8 +6,10 @@
 // title names the tab for this agent (else mod.json's title); badge, a count say, shows as a pill after it (null: none).
 // render gives the tab's content, summary a line (or lines) for the Summary tab, header an optional label over
 // those lines (a string, or a function of ctx returning one or null). All get ctx = { t, cx, agent, tab, cwd, branch,
-// width, state, show(tab), scrollToEnd(), line(id, icon, text, right?), split, detail(key, render), select(key) }: cx the
-// panel's, state an object the panel keeps for this mod, width the pane's, tab the panel's tab id, show switches the
+// width, state, prefs, show(tab), scrollToEnd(), line(id, icon, text, right?), split, detail(key, render), select(key) }: cx the
+// panel's, state an object the panel keeps for this mod, prefs
+// one for this agent's UI choices (plain JSON, kept through a restart; a new agent's starts as a copy of its space's
+// last active agent's), width the pane's, tab the panel's tab id, show switches the
 // panel's tab, scrollToEnd scrolls the tab to its end (after the next layout), line the Summary's own row. split is
 // true when the pane is wide enough for a detail column: a row then calls detail(key, render) to offer its content
 // (it returns true when that row is the one shown, to mark it) and select(key) on click. The panel lays out the

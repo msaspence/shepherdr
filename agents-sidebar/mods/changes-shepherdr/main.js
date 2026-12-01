@@ -276,15 +276,18 @@ const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 
 // handlers last, so the search box's input is made on its first click.
 class Changes {
   // sizes: measured sizes, kept in the panel's state for this mod (an element reports only when its size changes,
-  // so a reloaded module wouldn't hear them again).
-  constructor(tab, sizes) {
-    this.tab = tab; this.sz = sizes;
-    this.scope = "base"; // against the base branch; unstaged when there is none
-    this.mode = "unified"; // or "split"
-    this.closed = new Set(); // the tree's closed folders (sizes.tree: the list is a tree)
+  // so a reloaded module wouldn't hear them again). prefs: this agent's choices (ctx.prefs): scope, mode, tree.
+  constructor(tab, sizes, prefs) {
+    this.tab = tab; this.sz = sizes; this.prefs = prefs;
+    this.closed = new Set(); // the tree's closed folders (prefs.tree: the list is a tree)
     this.files = []; this.options = []; this.query = ""; this.at = 0;
     this.setDiff(null, []);
   }
+
+  get scope() { return this.prefs.scope ?? "base"; } // against the base branch; unstaged when there is none
+  set scope(v) { this.prefs.scope = v; }
+  get mode() { return this.prefs.mode ?? "unified"; } // or "split"
+  set mode(v) { this.prefs.mode = v; }
 
   // Puts the keyboard in the search box; its input is made the first time (in an event handler or a key command).
   find(cx) {
@@ -321,9 +324,13 @@ class Changes {
     }
   }
 
+  // Whether a refresh is running. busy is when it started: it runs on the panel's cx, so a panel closed or
+  // reloaded mid-refresh drops it and it never finishes (this view outlives the panel): after a minute it's dead.
+  running() { return Boolean(this.busy) && Date.now() - this.busy < 60000; }
+
   refresh(cx) {
-    if (this.busy) { this.again = true; return; }
-    this.busy = true;
+    if (this.running()) { this.again = true; return; }
+    const mine = (this.busy = Date.now());
     cx.spawn(async (cx) => {
       try {
         const agent = this.agent();
@@ -377,7 +384,8 @@ class Changes {
       } catch (e) {
         this.error = String(e?.message ?? e); this.files = []; this.key = null; this.last = null; this.setDiff(null, []);
       } finally {
-        this.busy = false; this.at = Date.now();
+        if (this.busy !== mine) return; // taken for dead and refreshed again meanwhile
+        this.busy = 0; this.at = Date.now();
         if (this.again) { this.again = false; this.refresh(cx); }
         cx.notify();
       }
@@ -419,7 +427,7 @@ class Changes {
   // The list's rows: the shown files, flat or as a tree (all open while searching).
   listRows() {
     const files = this.shown();
-    return this.sz.tree ? treeRows(files, this.query.trim() ? new Set() : this.closed) : files.map((file) => ({ file, depth: 0 }));
+    return this.prefs.tree ? treeRows(files, this.query.trim() ? new Set() : this.closed) : files.map((file) => ({ file, depth: 0 }));
   }
 
   pick(path, cx) {
@@ -428,7 +436,7 @@ class Changes {
     this.overList = false;
     // The last refresh's range: just this file's diff. The poll catches the scope changing since.
     const last = this.last;
-    if (last && !this.busy && this.files.some((f) => f.path === path)) {
+    if (last && !this.running() && this.files.some((f) => f.path === path)) {
       cx.spawn(async (cx) => { try { await this.showFile(last, path); } finally { cx.notify(); } });
     } else this.refresh(cx);
     cx.notify();
@@ -463,7 +471,7 @@ class Changes {
       const scope = g.scope ?? (path && !this.files.some((f) => f.path === path) ? "base" : this.scope);
       if (scope !== this.scope) this.setScope(scope, cx); else this.refresh(cx);
     }
-    if (!this.busy && Date.now() - this.at > POLL && !checking()) this.refresh(cx);
+    if (!this.running() && Date.now() - this.at > POLL && !checking()) this.refresh(cx);
     const t = theme();
     const zoom = Number(settings().zoom) || 1;
     this.w = width;
@@ -530,10 +538,10 @@ class Changes {
       .child(div().id("changes-tree").size(26).flex_none().flex().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         // Shows the current layout; hovered, the one a click changes to.
-        .tooltip(this.sz.tree ? "Change to list" : "Change to tree")
+        .tooltip(this.prefs.tree ? "Change to list" : "Change to tree")
         .on_hover((over, cx) => { if (over !== this.overTree) { this.overTree = over; cx.notify(); } })
-        .on_click((_e, cx) => { this.sz.tree = !this.sz.tree; cx.notify(); })
-        .child(svg(ICON(Boolean(this.sz.tree) !== Boolean(this.overTree) ? "list-tree" : "list")).size(15)))
+        .on_click((_e, cx) => { this.prefs.tree = !this.prefs.tree; cx.notify(); })
+        .child(svg(ICON(Boolean(this.prefs.tree) !== Boolean(this.overTree) ? "list-tree" : "list")).size(15)))
       .when(narrow, (el) => el.child(div().id("changes-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip(this.collapsed ? "Show files" : "Hide files")
@@ -564,12 +572,12 @@ class Changes {
         .child(svg(CHROME("folder")).size(13).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(name));
       const parts = f.path.split("/"), fname = parts.pop();
-      return h_flex().id(`change-${f.path}`).h(ROW).flex_none().pl(this.sz.tree ? indent(depth) + 18 : 8).pr(8).gap(8).items_center().rounded(7).cursor_pointer()
+      return h_flex().id(`change-${f.path}`).h(ROW).flex_none().pl(this.prefs.tree ? indent(depth) + 18 : 8).pr(8).gap(8).items_center().rounded(7).cursor_pointer()
         .when(this.sel === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.pick(f.path, cx))
         .child(div().w(12).flex_none().text_size(11).text_color(STATUS_COLOR(t, f.status)).child(f.status))
         // A tree row is just the name; a flat one, its folder (dim, cut first) before it.
-        .child(this.sz.tree ? div().flex_1().min_w(0).truncate().child(fname)
+        .child(this.prefs.tree ? div().flex_1().min_w(0).truncate().child(fname)
           : h_flex().flex_1().min_w(0).child(div().flex_1().min_w(0).max_w_full().truncate().text_color(t.dim).child(parts.length ? parts.join("/") + "/" : ""))
             .child(div().flex_shrink(1).min_w(0).max_w(260).truncate().child(fname)))
         .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
@@ -925,7 +933,8 @@ function revealComment(tab, c) {
   // The panel's key commands: "find" (⌘K) shows this tab with the keyboard in its search box.
   command: (name, ctx) => {
     if (name !== "find") return false;
-    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}));
+    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}), ctx.prefs);
+    ctx.state.view.prefs = ctx.prefs;
     ctx.state.view.find(ctx.cx);
     return true;
   },
@@ -933,7 +942,9 @@ function revealComment(tab, c) {
   revealComment, // shepherdr-chat's comment chips
   render: (ctx) => {
     // A reloaded module starts over with its new code.
-    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}));
+    if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}), ctx.prefs);
+    // The view outlives a panel (kept state), but each panel has its own prefs object: point it at this one's.
+    ctx.state.view.prefs = ctx.prefs;
     return ctx.state.view.render(ctx.cx, ctx.width);
   },
 };

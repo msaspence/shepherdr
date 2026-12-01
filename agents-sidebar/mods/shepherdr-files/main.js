@@ -107,9 +107,9 @@ const lineAt = (text, at) => text.slice(0, at).split("\n").length;
 
 // One per panel (kept in its ctx.state), drawn straight into the panel's render, like changes-shepherdr's.
 class Files {
-  constructor(tab, sizes) {
-    this.tab = tab; this.sz = sizes;
-    this.sz.tree ??= true;
+  constructor(tab, sizes, prefs) {
+    this.tab = tab; this.sz = sizes; this.prefs = prefs; // prefs: this agent's choices (ctx.prefs): tree
+    this.prefs.tree ??= true;
     this.opened = new Set(); // the tree's opened folders
     this.paths = []; this.query = ""; this.at = 0;
     this.sel = null; // the open file, relative to root
@@ -133,9 +133,13 @@ class Files {
     cx.notify();
   }
 
+  // Whether a refresh is running. busy is when it started: it runs on the panel's cx, so a panel closed or
+  // reloaded mid-refresh drops it and it never finishes (this view outlives the panel): after a minute it's dead.
+  running() { return Boolean(this.busy) && Date.now() - this.busy < 60000; }
+
   refresh(cx) {
-    if (this.busy) return;
-    this.busy = true;
+    if (this.running()) return;
+    const mine = (this.busy = Date.now());
     cx.spawn(async (cx) => {
       try {
         const cwd = this.agent()?.cwd;
@@ -148,7 +152,8 @@ class Files {
       } catch (e) {
         this.error = String(e?.message ?? e);
       } finally {
-        this.busy = false; this.at = Date.now();
+        if (this.busy !== mine) return; // taken for dead and refreshed again meanwhile
+        this.busy = 0; this.at = Date.now();
         cx.notify();
       }
     });
@@ -279,12 +284,12 @@ class Files {
   listRows() {
     const q = this.query.trim().toLowerCase();
     const paths = q ? this.paths.filter((p) => p.toLowerCase().includes(q)) : this.paths;
-    if (!this.sz.tree) return paths.map((path) => ({ path, depth: 0 }));
+    if (!this.prefs.tree) return paths.map((path) => ({ path, depth: 0 }));
     return treeRows(q ? buildTree(paths) : (this.tree ?? buildTree([])), this.opened, Boolean(q));
   }
 
   render(cx, width) {
-    if (!this.busy && Date.now() - this.at > POLL && !checking()) this.refresh(cx);
+    if (!this.running() && Date.now() - this.at > POLL && !checking()) this.refresh(cx);
     const t = theme();
     const zoom = Number(settings().zoom) || 1;
     this.w = width;
@@ -318,8 +323,8 @@ class Files {
       .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(click).child(svg(icon).size(15));
     return h_flex().id("files-bar").h(40).flex_none().px(pad).gap(gap).items_center().relative().border_b_1().border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().px(4).text_size(12).text_color(t.dim).child(this.root?.split("/").pop() ?? ""))
-      .child(btn("files-tree", this.sz.tree ? "Change to list" : "Change to tree", ICON(this.sz.tree ? "list-tree" : "list"),
-        (_e, cx) => { this.sz.tree = !this.sz.tree; cx.notify(); }))
+      .child(btn("files-tree", this.prefs.tree ? "Change to list" : "Change to tree", ICON(this.prefs.tree ? "list-tree" : "list"),
+        (_e, cx) => { this.prefs.tree = !this.prefs.tree; cx.notify(); }))
       .when(narrow, (el) => el.child(btn("files-fold", this.collapsed ? "Show files" : "Hide files", ICON(this.collapsed ? "panel-top-open" : "panel-top-close"),
         (_e, cx) => { this.collapsed = !this.collapsed; cx.notify(); })))
       .child(h_flex().id("files-search").absolute().top(6).h(28).right(right)
@@ -343,9 +348,9 @@ class Files {
         .child(svg(CHROME("folder")).size(13).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(r.name));
       const parts = r.path.split("/"), fname = parts.pop();
-      return h_flex().w_full().h(ROW).pl(this.sz.tree ? indent(r.depth) + 18 : 8).pr(8).gap(8).items_center().rounded(7)
+      return h_flex().w_full().h(ROW).pl(this.prefs.tree ? indent(r.depth) + 18 : 8).pr(8).gap(8).items_center().rounded(7)
         .when(this.sel === r.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-        .child(this.sz.tree ? div().flex_1().min_w(0).truncate().child(fname)
+        .child(this.prefs.tree ? div().flex_1().min_w(0).truncate().child(fname)
           : h_flex().flex_1().min_w(0).child(div().flex_1().min_w(0).max_w_full().truncate().text_color(t.dim).child(parts.length ? parts.join("/") + "/" : ""))
             .child(div().flex_none().max_w(260).truncate().child(fname)))
         .when(this.sel === r.path && this.dirty, (e) => e.child(div().size(7).flex_none().rounded_full().bg(t.foreground)));
@@ -411,7 +416,9 @@ class Files {
   fill: true,
   render: (ctx) => {
     // A reloaded module starts over with its new code.
-    if (!(ctx.state.view instanceof Files)) ctx.state.view = new Files(ctx.tab, (ctx.state.sizes ??= {}));
+    if (!(ctx.state.view instanceof Files)) ctx.state.view = new Files(ctx.tab, (ctx.state.sizes ??= {}), ctx.prefs);
+    // The view outlives a panel (kept state), but each panel has its own prefs object: point it at this one's.
+    ctx.state.view.prefs = ctx.prefs; ctx.prefs.tree ??= true;
     return ctx.state.view.render(ctx.cx, ctx.width);
   },
 };
