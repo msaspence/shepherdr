@@ -4,7 +4,7 @@ import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
-import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, props } from "herdr";
+import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
 const LINK_LOG = "/tmp/herdr-agent-links.jsonl";
@@ -322,14 +322,21 @@ export default class ProjectBoard extends View {
     const byPage = Object.fromEntries(this.tasks.map((x) => [x.id, x]));
     const byAgent = this.agentsByTask();
     const center = (k) => ({ x: pos[k].x + (CARD_W * z) / 2, y: pos[k].y + h(k) / 2 });
+    // Only what's on screen (plus a margin for the agent corner) is built: off-screen cards still cost layout.
+    const zoom = settings()?.zoom || 1;
+    const W = (this.size?.width ?? 1e6) / zoom, H = (this.size?.height ?? 1e6) / zoom, M = 40;
+    const onScreen = (x0, y0, x1, y1) => x1 > -M && x0 < W + M && y1 > -M && y0 < H + M;
+    const cardOn = (k) => onScreen(pos[k].x, pos[k].y, pos[k].x + CARD_W * z, pos[k].y + h(k));
+    const spanOn = (a, b) => onScreen(Math.min(pos[a].x, pos[b].x), Math.min(pos[a].y, pos[b].y),
+      Math.max(pos[a].x, pos[b].x) + CARD_W * z, Math.max(pos[a].y + h(a), pos[b].y + h(b)));
 
     const layers = [];
     for (const task of this.tasks)
-      for (const b of task.blockedBy) if (byPage[b]) layers.push(this.arrow(pos[byPage[b].key], h(byPage[b].key), pos[task.key], h(task.key), t.muted));
+      for (const b of task.blockedBy) if (byPage[b] && spanOn(byPage[b].key, task.key)) layers.push(this.arrow(pos[byPage[b].key], h(byPage[b].key), pos[task.key], h(task.key), t.muted));
     const now = Date.now();
     for (const { pair, at } of this.links) {
       const [a, b] = pair.split("|");
-      if (pos[a] && pos[b]) layers.push(this.curve(center(a), center(b), 1 - (now - at) / LINK_TTL_MS));
+      if (pos[a] && pos[b] && spanOn(a, b)) layers.push(this.curve(center(a), center(b), 1 - (now - at) / LINK_TTL_MS));
     }
 
     return div()
@@ -338,6 +345,10 @@ export default class ProjectBoard extends View {
       .size_full()
       .overflow_hidden()
       .bg(t.canvas)
+      .on_size_change((size, cx) => {
+        this.size = size;
+        cx.notify();
+      })
       .when(Boolean(this.drag), (el) => el.cursor_grabbing())
       // A press on the empty board starts a selection box.
       .on_mouse_down("left", (e, cx) => {
@@ -392,7 +403,7 @@ export default class ProjectBoard extends View {
       )
       .children(layers)
       .children(
-        this.tasks.flatMap((task) => [
+        this.tasks.filter((task) => cardOn(task.key)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
         ])
@@ -437,10 +448,12 @@ export default class ProjectBoard extends View {
       );
   }
 
-  // Kept per copy while gesturing; saved when the gesture ends (mouse wheels report no phase, so every notch saves).
-  setView(view, phase, cx) {
+  // Kept per copy while moving; saved once it has been still for a moment. setShared re-renders every mod, so not
+  // per event (and momentum scrolling keeps going after the gesture's "ended").
+  setView(view, _phase, cx) {
     this.view = view;
-    if (phase !== "moved" && phase !== "started") setShared(VIEW_KEY, view);
+    const rev = (this.viewRev = (this.viewRev ?? 0) + 1);
+    cx.timer.after(300, () => rev === this.viewRev && setShared(VIEW_KEY, this.view));
     cx.notify();
   }
 
