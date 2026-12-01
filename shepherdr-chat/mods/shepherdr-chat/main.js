@@ -245,6 +245,7 @@ export default class HerdrChat extends View {
     // Typed in but not sent (project-board's startAgent). Its draft is the task's (draftKey), not the folder's.
     this.seeded = Boolean(p.text);
     this.task = p.task ?? null;
+    this.seedText = p.text ?? "";
     if (p.text) this.composer.set(p.text);
     // What's on file already: renderChat saves only an edit. A sent chat reopened is held until its registry entry is
     // read (Connection.once), so saving what it opened with would bring back a draft that was sent.
@@ -2586,7 +2587,11 @@ export default class HerdrChat extends View {
     // Only as the tab comes to the front, so a click into another field here keeps its focus.
     const me = !this.peekMode && !this.sub ? this.myPane() : null;
     const front = Boolean(me) && fp === me.pane;
-    if (front && !this.wasFront) this.refocus(cx);
+    if (front && !this.wasFront) {
+      // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
+      if (this.task && this.conn.hold && !this.launching && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
+      this.refocus(cx);
+    }
     this.wasFront = Boolean(me) && focused()?.tab === me.tab;
     if (fp && fp === this.hide?.pane && !this.handoff) cx.spawn(async (cx) => { await cx.sleep(1); if (this.redirectFocus(cx)) { this.redirectsFromRender = (this.redirectsFromRender ?? 0) + 1; this.debug.mark(); cx.notify(); } });
     const t0 = Date.now();
