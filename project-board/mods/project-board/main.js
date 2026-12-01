@@ -53,7 +53,7 @@ export default class ProjectBoard extends View {
     if (props()?.["context-panel"]) return (this.loader = true);
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
     if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
-    if (props()?.variant === "agents") return (this.agentMenu = props().task);
+    if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);
     // Carry over card positions, view and sessions saved while this mod was called notion-board.
     for (const key of [POS_KEY, SESSIONS_KEY, GRID_FROZEN_KEY, VIEW_KEY]) {
       const old = key.replace("project-board.", "notion-board.");
@@ -360,11 +360,12 @@ export default class ProjectBoard extends View {
     return out;
   }
 
-  // The right-click list of a card's agents: each with a status dot; clicking one opens it.
+  // The right-click list of a card's agents: each with a status dot; clicking one opens it. Last, "New agent".
   renderAgentMenu() {
     const t = theme();
     const checks = globalThis.projectBoardKept?.checks?.[this.agentMenu];
     const list = this.agentsByTask()[this.agentMenu] ?? [];
+    const task = { key: this.agentMenu, title: this.agentMenuTitle ?? "" };
     return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover)
       .children(list.map((a) => {
         const [color] = statusLook(t, a, checks);
@@ -375,7 +376,12 @@ export default class ProjectBoard extends View {
             ? div().size(8).flex_none().rounded_full().border(1).border_color(t.idle)
             : div().size(8).flex_none().rounded_full().bg(color))
           .child(div().flex_1().min_w(0).truncate().child(a.tab_name || a.title || a.program?.name || "Agent"));
-      }));
+      }))
+      .child(h_flex().id("menu-new-agent").h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click(() => { closeOverlay(props().overlay); this.startAgent(task); })
+        .child(svg("mods/project-board/icons/plus.svg").size(10).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().child("New agent")));
   }
 
   render(cx) {
@@ -743,8 +749,8 @@ export default class ProjectBoard extends View {
     // One avatar for all of the task's agents: the most pressing one (workers come sorted), opened on click;
     // right-click lists them all.
     const top = workers[0];
-    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: workers.length * 32 + 8,
-      props: { variant: "agents", task: task.key } });
+    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: (workers.length + 1) * 32 + 8,
+      props: { variant: "agents", task: task.key, title: task.title } });
     return h_flex()
       .absolute()
       .left(p.x + u(CARD_W) + u(5) - u(22))
