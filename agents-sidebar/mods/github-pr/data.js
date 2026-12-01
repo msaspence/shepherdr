@@ -161,7 +161,9 @@ async function fetchPrs(cwd, branch, terminal) {
   const l = linksFor(terminal);
   let mine = [];
   try {
-    if (branch) mine = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "open", "--json", "url"], cwd)).map((p) => p.url);
+    // Merged ones too (the work landed), but not closed ones (abandoned).
+    if (branch) mine = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url,state"], cwd))
+      .filter((p) => p.state !== "CLOSED").map((p) => p.url);
   } catch (e) {
     if (!l.add.length) throw e; // not a GitHub repo, say; attached PRs can still show
   }
