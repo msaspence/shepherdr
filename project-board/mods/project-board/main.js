@@ -333,13 +333,24 @@ export default class ProjectBoard extends View {
     const unsentPanes = shared("chat.unsent") ?? {};
     const unsent = new Set(allPanes.filter((p) => unsentPanes[p.pane]).map((p) => p.tab));
     const live = agents().filter((a) => !unsent.has(a.tab));
-    for (const raw of live) {
-      const a = settled.has(raw.tab) ? { ...raw, archived: true } : raw;
+    const place = (a) => {
       // Attached in the Task tab ("" detached) wins over an ID in its names.
       const key = attached[terminalOf[a.pane]];
-      if (key != null) { if (key) (out[key] ??= []).push(a); continue; }
+      if (key != null) { if (key) (out[key] ??= []).push(a); return; }
       const m = [a.pane_name, a.tab_name, a.title, branch[a.space], a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
       if (m) (out[m[1].toUpperCase()] ??= []).push(a);
+    };
+    for (const raw of live) place(settled.has(raw.tab) ? { ...raw, archived: true } : raw);
+    // An agent program (Claude Code, say) just started in a terminal hasn't reported a status yet, so it isn't in
+    // agents(): a "starting" stand-in for it.
+    // A chat's tab (its host terminal included) has its own stand-in below.
+    const tabsById = Object.fromEntries(spaces().flatMap((sp) => sp.tabs.map((tab) => [tab.id, { tab, sp }])));
+    const chatTabs = new Set(allPanes.filter((p) => p.mod === "shepherdr-chat").map((p) => p.tab));
+    for (const p of allPanes) {
+      const at = tabsById[p.tab];
+      if (!p.terminal || p.status || !p.program?.agent || !at || settled.has(p.tab) || chatTabs.has(p.tab)) continue;
+      place({ address: `starting-${p.pane}`, pane: p.pane, space: at.sp.id, space_name: at.sp.name, tab: p.tab, tab_name: at.tab.name,
+        title: p.title, pane_name: p.name, status: "starting", stub: true, program: p.program });
     }
     // A chat still starting hasn't reported a status, so it isn't an agent yet: a task-named tab with a chat pane
     // and no agent stands in for it, "starting" once its first message is sent (shared "chat.started"), else idle.
