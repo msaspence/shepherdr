@@ -162,7 +162,8 @@ export function takeCleanUps(cx) {
   const jobs = shared(QUEUE);
   if (!jobs?.length) return;
   setShared(QUEUE, []);
-  for (const j of jobs) cx.spawn(async () => cleanUp(j.info, j.prs, j.chosen));
+  // owner null: a reload or re-render of this copy mid-way (agents touch the mod while working) would cancel it.
+  for (const j of jobs) cx.spawn(async () => cleanUp(j.info, j.prs, j.chosen), { owner: null });
 }
 
 export function archiveDialog(view, t) {
