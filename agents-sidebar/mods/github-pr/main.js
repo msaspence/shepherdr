@@ -178,7 +178,7 @@ function threadBody(t, th, id, reply = null, tag = true) {
         .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
         .child(agoLink(t, `at-${id}-${i}`, c)))
       .child(div().child(TextView.markdown(`md-${id}-${i}`, mdBody(c.body)).text_size(12.5)))))
-    .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id)));
+    .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal)));
 }
 
 // A PR's id and address, as a popup needs them to reply.
@@ -260,12 +260,16 @@ function toggleResolved(th, cx) {
 }
 
 // Reply (and, on a review thread, Resolve or Unresolve), or the open reply: its text box, then Cancel and Reply.
-function replyArea(t, store, pr, th, id) {
+// reveal (the context panel's ctx.reveal): Reply scrolls the form into view from where the Reply row was pressed.
+const FORM_H = 100; // the open form, about: its text box at 2 lines, its buttons, the thread's bottom padding
+let pressedAt = null; // the window y of the last Reply row pressed
+function replyArea(t, store, pr, th, id, reveal) {
   const r = store[th.id];
   const err = resolveErrors.get(th.id);
   if (!r) return v_flex().pt(6).gap(4)
     .child(h_flex().ml(-6).gap(2).items_center()
-      .child(entry(t, `reply-${id}`, (_e, cx) => { cx.stop_propagation(); startReply(store, pr, th, cx); })
+      .child(entry(t, `reply-${id}`, (_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx); })
+        .on_mouse_down("left", (e) => { pressedAt = e.bounds?.y ?? null; })
         .child(icon("message", t.dim, 12)).child(div().text_size(12).text_color(t.muted).child("Reply")))
       .when(Boolean(th.threadId), (el) => el.child(entry(t, `resolve-${id}`, (_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })
         .child(icon("check", t.dim, 12)).child(div().text_size(12).text_color(t.muted).child(resolveLabel(th))))))
@@ -393,7 +397,7 @@ function commentList(v, threads, scope, back = "Comments", pr = null) {
         .child(h_flex().gap(8).items_center()
           .when(Boolean(th.threadId), (el) => el.child(resolvedTag(t, th)))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(meta.filter(Boolean).join(" · ")))));
-    const row = v.inline ? expander(v, id, head, () => threadBody(t, th, id, pr && { store: (v.state.replies ??= {}), pr, agent: v.agent }, false))
+    const row = v.inline ? expander(v, id, head, () => threadBody(t, th, id, pr && { store: (v.state.replies ??= {}), pr, agent: v.agent, reveal: v.reveal }, false))
       : head(entry(t, `c-${id}`, (_e, cx) => openPopup(v, { kind: "thread", items: threads, index: i, pr: pr && prRef(pr) }, back, threadLines(th), cx))).child(icon("chevron-right", t.dim, 12));
     return [row];
   }));
@@ -696,7 +700,7 @@ function summaryRows(t, pr, ctx, many) {
 // Split: a row whose body shows in the panel's detail column (in place, as in the tab), under a heading.
 const rowLabel = (it) => (it.key === "status" ? "Status" : typeof it.label === "string" ? it.label : "Pull request");
 function detailRow(t, id, pr, it, ctx, many) {
-  const v = { t, inline: true, state: ctx.state, agent: ctx.agent?.terminal ?? null, cx: ctx.cx };
+  const v = { t, inline: true, state: ctx.state, agent: ctx.agent?.terminal ?? null, cx: ctx.cx, reveal: ctx.reveal };
   const k = `pr${pr.number}-${it.key}`;
   const active = ctx.detail(k, () => v_flex().gap(4)
     .child(div().h(30).flex().items_center().px(6).text_size(12).font_semibold().text_color(t.dim)
@@ -722,7 +726,7 @@ const menuRow = (t, id, it, state, agent, cx) => div().when(indented(it), (el) =
 // beside the panel's detail column (detailRow).
 function tabView(t, prs, ctx, loading) {
   const { state } = ctx;
-  const v = { t, inline: true, state, agent: ctx.agent?.terminal ?? null, cx: ctx.cx };
+  const v = { t, inline: true, state, agent: ctx.agent?.terminal ?? null, cx: ctx.cx, reveal: ctx.reveal };
   const key = (pr, it) => `pr${pr.number}-${it.key}`;
   // The title row is the tab's heading here: nothing to open but its GitHub button. Unlink goes under the PR's rows.
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"

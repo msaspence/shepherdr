@@ -6,7 +6,7 @@
 // settings dialog (no props: the palette's mod.open).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Popover, ScrollHandle } from "gpui-base";
-import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, setShared, shared, theme } from "herdr";
+import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, theme } from "herdr";
 import { HERDR_TABS, MOD, config, enabledMods, herdrView, loadTabMods, registry, scanTabMods } from "./tabs.js";
 import { initSettings, settingsView } from "./settings.js";
 
@@ -86,6 +86,9 @@ export default class Panel extends View {
     this.width = 0;
     this.stat = null; // { cwd, add, del }
     this.scroll = ScrollHandle.new(); // the tab body's, so a mod can scroll it to the end (ctx.scrollToEnd)
+    this.detailScroll = ScrollHandle.new(); // the detail column's, when split
+    this.pressed = null; // the column last pressed in: { scroll, y } (its top, window px), for ctx.reveal
+    this.mark = null; // ctx.reveal's area in that column's content: { scroll, top, h }
     this.sel = kept.sel; // panel tab -> the selected detail's key, when split
     this.modState = kept.modState;
     this.keys = {}; // panel tab -> the detail keys its last render offered
@@ -197,9 +200,14 @@ export default class Panel extends View {
     // The selected row went away: show the first; its row is marked from the next render.
     if (!this.chosen) this.chosen = this.offers[0];
     const column = (id, child, scroll) => v_flex().id(id).h_full().min_h(0).pt(10).px(14).gap(2).overflow_y_scrollbar()
-      .when(Boolean(scroll), (el) => el.track_scroll(scroll))
+      .track_scroll(scroll)
+      // Seen after the pressed row's own handler (bubbling), so its click knows the column for ctx.reveal.
+      // The next press drops a reveal's area, so it can't hold the column open past its content.
+      .on_mouse_down("left", (e) => { this.mark = null; if (e.bounds) this.pressed = { scroll, y: e.bounds.y }; })
       // The empty last child is what scrollToEnd reveals; it's the bottom padding, so the very bottom is reached.
-      .child(child).child(div().h(8).flex_none());
+      .child(child).child(div().h(8).flex_none())
+      // ctx.reveal's area, as an invisible third child, which scroll_to_item can bring into view.
+      .when(this.mark?.scroll === scroll, (el) => el.child(div().absolute().left(0).w(1).top(this.mark.top).h(this.mark.h)));
     // Wide, the detail column is always there, blank until a row offers one.
     if (!this.split) return column("panel-body", content, this.scroll).flex_1();
     const [key, render] = this.chosen ?? ["none", () => div()];
@@ -209,7 +217,7 @@ export default class Panel extends View {
       .on_resize((sizes) => saveSizes(term, { list: Math.round(sizes[0]) }))
       .child(resizable_panel().size(sizesOf(term).list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
         .child(column("panel-list", content, this.scroll).size_full()))
-      .child(resizable_panel().child(column("panel-detail", this.guard(key, render)).size_full()));
+      .child(resizable_panel().child(column("panel-detail", this.guard(key, render), this.detailScroll).size_full()));
   }
 
   // ctx.detail: offers a row's detail; true when it's the one shown (the selected one if the last render
@@ -272,7 +280,9 @@ export default class Panel extends View {
 
   // What a registered mod's render/summary/header gets. tab is the panel's tab, state this panel's own object
   // for that mod (kept while the panel lives), width the pane's, show(id) switches the panel to a tab (call
-  // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout. split: the pane is wide
+  // cx.notify after), scrollToEnd() scrolls the tab to its end after the next layout, reveal(y, h) scrolls the
+  // least that shows h px from window y (from a mouse event's bounds, in a click inside the tab; call cx.notify
+  // after). split: the pane is wide
   // enough for a detail column; then detail(key, render) offers a row's detail (true when it's shown) and
   // select(key) picks it (call cx.notify after).
   ctx(t, id, cx) {
@@ -281,6 +291,13 @@ export default class Panel extends View {
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
       state: (this.modState[id] ??= {}), show: (tab) => { this.active = tab; },
       scrollToEnd: () => this.scroll?.scroll_to_item(1),
+      reveal: (y, h) => {
+        const p = this.pressed;
+        if (!p) return;
+        const top = (y - p.y) / (Number(settings().zoom) || 1) + p.scroll.offset().y;
+        this.mark = { scroll: p.scroll, top, h };
+        p.scroll.scroll_to_item(2);
+      },
       line: (lid, icon, text, right) => this.line(t, lid, icon, text, right),
       split: this.width >= SPLIT, detail: (key, render) => this.offer(`${id}:${key}`, render),
       select: (key) => { this.sel[this.active] = `${id}:${key}`; } };
