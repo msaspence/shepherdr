@@ -380,7 +380,7 @@ class Files {
       .when(Boolean(this.sel), (e) => e.child(div().id("files-vscode").size(24).flex().flex_none().items_center().justify_center().rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open in VS Code at the cursor")
         .on_click((_e, cx) => this.openInVSCode(cx))
-        .child(svg(`mods/${MOD}/vscode.svg`).size(16).text_color("#007ACC"))));
+        .child(svg(`mods/${MOD}/vscode.svg`).size(14))));
     // A notice under the bar: unsaved edits in the way of another file, a disk change, or a status line.
     const notice = (text, actions = []) => h_flex().flex_none().px(10).py(6).gap(6).items_center().bg(t.raised).border_b_1().border_color(t.border)
       .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(text)).children(actions);

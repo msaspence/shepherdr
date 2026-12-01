@@ -30,6 +30,20 @@ const marks = (n) => Math.ceil((n * STEP + END) / MARK);
 
 const slug = (p) => p.replace(/[^A-Za-z0-9]+/g, "-");
 const iconOf = (app) => `${ICONS}/${slug(app.path)}.png`;
+// Apps drawn with a muted Simple Icons glyph (icons/) instead of the Finder's icon, by app bundle name.
+// VS Code's is from simple-icons@10, before Microsoft's logos were removed.
+const BRAND = {
+  "Visual Studio Code.app": "vscode",
+  "Visual Studio Code - Insiders.app": "vscode",
+  "iTerm.app": "iterm2",
+};
+const appIcon = (t, app, size) => {
+  const b = BRAND[app.path.split("/").pop()];
+  // A glyph fills its box where an app icon has a margin, so it's drawn smaller, centered in the same box.
+  return b ? div().size(size).flex().flex_none().items_center().justify_center()
+      .child(svg(`mods/opens-in/icons/${b}.svg`).size(Math.round(size * 0.8)).text_color(t.muted))
+    : image(iconOf(app)).size(size).flex_none();
+};
 
 // Run by osascript: argv[0] the icon folder, the rest app paths. Prints the ones that exist as
 // [{ path, name }] (the Finder's name for each), writing each one's icon to <folder>/<slug>.png once.
@@ -138,7 +152,7 @@ export default class OpensIn extends View {
       if (app) openIn(app, path); else openSettings();
     };
     const pic = (app, size) => (app
-      ? image(iconOf(app)).size(size).flex_none()
+      ? appIcon(t, app, size)
       : svg("mods/opens-in/settings.svg").size(size - 2).flex_none().text_color(t.muted));
     const label = (app) => (app ? app.name : "Choose apps…");
     // No apps chosen: one item that opens the settings.
@@ -281,7 +295,7 @@ export default class OpensIn extends View {
             .text_color(t.dim).when(!this.drag, (el) => el.cursor_grab().hover((s) => s.text_color(t.foreground))).tooltip("Drag to reorder")
             .on_mouse_down("left", (e, cx) => this.startDrag(app, e, cx))
             .child(svg("mods/opens-in/grip-vertical.svg").size(14)))
-          .child(image(iconOf(app)).size(20).flex_none())
+          .child(appIcon(t, app, 20))
           .child(h_flex().flex_1().min_w(0).gap(8).items_center()
             .child(div().flex_none().child(app.name))
             .when(app.custom, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim)
