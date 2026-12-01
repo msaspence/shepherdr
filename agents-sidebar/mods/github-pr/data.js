@@ -121,15 +121,18 @@ export async function openPrs(repo) {
 
 // The cached PRs for ctx's agent ({ prs, error, at } or null before the first answer), fetching again when stale.
 // Called from render: the fetch runs on the panel's cx and redraws it when done.
+const STUCK = 120000;
 export function load(ctx) {
   const { cwd, branch, cx } = ctx;
   const terminal = ctx.agent?.terminal ?? null;
   if (!cwd) return null;
   const key = `${terminal}\n${cwd}\n${branch}`;
   let e = entries.get(key);
-  if (!e) entries.set(key, (e = { at: 0, busy: false, prs: null, error: null }));
-  if (!e.busy && !checking() && Date.now() - e.at > POLL) {
-    e.busy = true;
+  if (!e) entries.set(key, (e = { at: 0, busy: 0, prs: null, error: null }));
+  // busy: when the fetch started. It runs on the panel's cx, so a panel closed or reloaded mid-fetch drops it
+  // and it never finishes: past STUCK it's taken for dead and fetched again.
+  if (!(e.busy && Date.now() - e.busy < STUCK) && !checking() && Date.now() - e.at > POLL) {
+    const mine = (e.busy = Date.now());
     cx.spawn(async (cx) => {
       const started = gen;
       const waiting = attachingFor(terminal);
@@ -142,8 +145,9 @@ export function load(ctx) {
       // Only a fresh answer settles attaching PRs: one that started before the link file was re-read can miss
       // them, and dropping their loading rows then left a gap until the refetch.
       if (started === gen) for (const url of waiting) attaching.get(terminal)?.delete(url);
+      if (e.busy !== mine) return; // taken for dead and fetched again meanwhile
       e.at = started === gen ? Date.now() : 1;
-      e.busy = false;
+      e.busy = 0;
       cx.notify();
     });
   }
