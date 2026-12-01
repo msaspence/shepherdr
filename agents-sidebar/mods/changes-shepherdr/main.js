@@ -64,6 +64,9 @@ async function baseBranch(root, branch, def) {
   const made = /^branch: Created from (.+)$/.exec(log?.split("\n").pop() ?? "")?.[1];
   if (made && made !== "HEAD" && !/^[0-9a-f]{7,40}$/.test(made)) return made;
   const head = await tryGit(root, ["rev-parse", "HEAD"]);
+  // No commits of its own yet (the default branch contains HEAD): its base is the default branch, not
+  // whichever other branch happens to sit nearest.
+  if (def && (await tryGit(root, ["merge-base", "HEAD", def])) === head) return def;
   const refs = (await tryGit(root, ["for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname:short)", "refs/heads"]))
     ?.split("\n").filter((b) => b && b !== branch && b !== def) ?? [];
   let best = null, bestN = Infinity;
@@ -337,7 +340,7 @@ class Changes {
         this.options = [
           { id: "unstaged", label: "Unstaged" },
           { id: "staged", label: "Staged" },
-          ...(def ? [{ id: "default", ref: def, label: `Against default (${def})` }] : []),
+          ...(def && def !== base ? [{ id: "default", ref: def, label: `Against default (${def})` }] : []),
           ...(base ? [{ id: "base", ref: base, label: `Against base (${base})` }] : []),
           { id: "turn", label: "Last agent turn" },
           // The agent's PRs, as github-pr last fetched them: its branch's and ones attached to it.
