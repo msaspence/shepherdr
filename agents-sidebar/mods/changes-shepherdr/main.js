@@ -591,6 +591,10 @@ class Changes {
       .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
       .when(Boolean(file?.del), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
       .children([file && this.root ? resolvedToggle(t, `${this.root}/${file.path}`, "changes-resolved") : null].filter(Boolean))
+      // A comment on the whole file, not its lines: the form opens above the diff.
+      .when(Boolean(file && this.root), (el) => el.child(div().id("changes-file-comment").size(24).flex_none().flex().items_center()
+        .justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Comment on this file")
+        .on_click((_e, cx) => { this.picked = { path: file.path, file: true }; this.openForm(cx); }).child(svg(ICON("message")).size(14))))
       .when(Boolean(file && this.root && file.status !== "D"), (el) => el.child(div().id("changes-vscode").size(24).flex_none().flex().items_center()
         .justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open in VS Code at the first change")
         .on_click(() => this.openInVSCode(file.path)).child(svg(ICON("vscode")).size(14))))
@@ -650,8 +654,10 @@ class Changes {
     // the release, so the lines don't jump mid-drag.
     const fp = this.formPk?.path === file.path && this.draft ? this.formPk : null;
     const inForm = (n) => n != null && n >= Math.min(fp.a, fp.b) && n <= Math.max(fp.a, fp.b);
-    const formAt = fp ? rows.findLastIndex((r) => inForm(lineOf(r, fp.side, this.mode))) : -1;
-    const where = fp && `${fp.path.split("/").pop()}:${lineSpan(Math.min(fp.a, fp.b), Math.max(fp.a, fp.b))}${fp.side === "old" ? " (before the change)" : ""}`;
+    // -1: above the first row (a whole-file comment's place).
+    const formAt = !fp ? null : fp.file ? -1 : rows.findLastIndex((r) => inForm(lineOf(r, fp.side, this.mode)));
+    const where = fp && (fp.file ? `${fp.path.split("/").pop()} (whole file)`
+      : `${fp.path.split("/").pop()}:${lineSpan(Math.min(fp.a, fp.b), Math.max(fp.a, fp.b))}${fp.side === "old" ? " (before the change)" : ""}`);
     // Unified scrolls sideways: the form and cards keep to what's on screen (the body's width, from its left edge).
     const ml = 0, W = this.bodyW || 320; // the diff no longer scrolls as a whole: only its text moves sideways
     const form = () => commentForm(t, { where, input: this.draft, w: W, ml, bar: true });
@@ -662,8 +668,8 @@ class Changes {
     const cardsAt = new Map();
     for (const c of fileComments(abs, { shown: true })) {
       if (c.id === this.editing && fp) continue; // the form stands in for it
-      const at = rows.findIndex((r) => lineOf(r, c.old ? "old" : "new", this.mode) === c.end || (this.mode !== "split" && c.old && r.kind === " " && r.old === c.end));
-      if (at >= 0) cardsAt.set(at, [...(cardsAt.get(at) ?? []), c]);
+      const at = c.start == null ? -1 : rows.findIndex((r) => lineOf(r, c.old ? "old" : "new", this.mode) === c.end || (this.mode !== "split" && c.old && r.kind === " " && r.old === c.end));
+      if (c.start == null || at >= 0) cardsAt.set(at, [...(cardsAt.get(at) ?? []), c]);
     }
     const after = (i) => [...(cardsAt.get(i) ?? []).map((c) => `c:${c.id}`), ...(i === formAt ? ["form", "form-btns"] : [])];
     const byId = new Map(fileComments(abs).map((c) => [c.id, c]));
@@ -693,8 +699,9 @@ class Changes {
     const fh = formHeights(this.draft, W);
     const extraH = (key) => (key === "form" ? fh.top : key === "form-btns" ? fh.buttons : cardHeight(byId.get(key.slice(2)), W));
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
-    const items = seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml }).map(barred)
-      : [{ key: String(it.i), i: it.i }, ...after(it.i).map((key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) }))]));
+    const extraItem = (key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) });
+    const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml }).map(barred)
+      : [{ key: String(it.i), i: it.i }, ...after(it.i).map(extraItem)]))];
     // Measured heights, by key, for this width (a new width measures again).
     if (this.measured?.w !== W) this.measured = { w: W, h: {} };
     const measured = this.measured.h;
@@ -806,23 +813,24 @@ class Changes {
   openForm(cx) {
     this.formPk = { ...this.picked };
     if (this.editing) { this.editing = null; this.draft?.set_value(""); } // a new pick leaves the comment being edited
-    this.draft ??= commentDraft("Comment on these lines", (text, cx) => this.sendForm(text, cx), (cx) => cx.notify());
+    this.draft ??= commentDraft("Leave a comment", (text, cx) => this.sendForm(text, cx), (cx) => cx.notify());
     this.draft.focus();
     cx.notify();
   }
 
   // An unsent comment's pencil: the form on its lines, holding its text; Save puts the new text in its place.
   editComment(path, c, cx) {
-    this.picked = { path, side: c.old ? "old" : "new", a: c.start, b: c.end };
+    this.picked = c.start == null ? { path, file: true } : { path, side: c.old ? "old" : "new", a: c.start, b: c.end };
     this.openForm(cx);
     this.editing = c.id;
     this.draft.set_value(c.text);
   }
 
   sendForm(text, cx) {
-    const { path, side, a, b } = this.formPk;
+    const { path, side, a, b, file } = this.formPk;
     if (this.editing) { updateComment(`${this.root}/${path}`, this.editing, text); this.endPick(cx); return; }
-    submitComment(this.tab, `${this.root}/${path}`, this.agent()?.cwd, { start: Math.min(a, b), end: Math.max(a, b), old: side === "old", text });
+    submitComment(this.tab, `${this.root}/${path}`, this.agent()?.cwd,
+      file ? { start: null, end: null, old: false, text } : { start: Math.min(a, b), end: Math.max(a, b), old: side === "old", text });
     this.endPick(cx);
   }
 

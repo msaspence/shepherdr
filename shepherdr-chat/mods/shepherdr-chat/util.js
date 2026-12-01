@@ -185,9 +185,10 @@ export function thumbnail(id, { path, size }, w, h, c) {
 }
 
 // Attachments sent after a prompt (composer.js withComments): code comments { path, start, end, old, text } and fix
-// requests { label, url, prompt } (github-pr's failing-check spanner). A fix goes in a <fix-request> tag, so the chat
-// history can show it as a chip again (splitAttachments).
-export const commentWhere = (c) => `${c.path}:${c.start === c.end ? c.start : `${c.start}-${c.end}`}${c.old ? " (before the change)" : ""}`;
+// requests { label, url, prompt } (github-pr's failing-check spanner); a comment with no `start` is on the whole file.
+// A fix goes in a <fix-request> tag, so the chat history can show it as a chip again (splitAttachments).
+export const commentWhere = (c) => c.start == null ? `${c.path} (whole file)`
+  : `${c.path}:${c.start === c.end ? c.start : `${c.start}-${c.end}`}${c.old ? " (before the change)" : ""}`;
 const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const unattr = (v) => v.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 export const fixBlock = (f) => `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
@@ -204,7 +205,9 @@ export function splitAttachments(text = "") {
     rest = rest.slice(0, m.index);
     for (const line of m[1].split("\n")) {
       const c = /^- (.+?):(\d+)(?:-(\d+))?( \(before the change\))?: ([\s\S]*)$/.exec(line);
+      const f = !c && /^- (.+?) \(whole file\): ([\s\S]*)$/.exec(line);
       if (c) comments.push({ path: c[1], start: +c[2], end: +(c[3] ?? c[2]), old: Boolean(c[4]), text: c[5] });
+      else if (f) comments.push({ path: f[1], start: null, end: null, old: false, text: f[2] });
       else if (comments.length) comments[comments.length - 1].text += `\n${line}`; // a comment's later lines
     }
   }

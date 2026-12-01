@@ -1,7 +1,7 @@
 // Comments on a file's lines, written in the Changes diff or the Files tab (files.js, through the registry).
 // Each is kept on its file (FILE_COMMENTS, by absolute path) and drawn under its last line in both views until it's
 // resolved; it's also queued for the tab's chat (COMMENTS), which sends it with the next prompt.
-// On its file: { id, start, end, old, text, at, sent, resolved }; `sent`: the chat has sent it in a prompt (marked by
+// On its file: { id, start, end, old, text, at, sent, resolved }; `start` and `end` null: on the whole file. `sent`: the chat has sent it in a prompt (marked by
 // shepherdr-chat). `old` marks the file's lines before the change (a diff's
 // removed side). Line numbers are kept as written, so later edits above a comment can shift it.
 // For the chat: { id, path, start, end, old, text }, `path` under the agent's folder when it's inside it.
@@ -143,7 +143,8 @@ export function commentCard(t, c, { w, ml = 0, bar = false }) {
     .child(font(v_flex().size_full().overflow_hidden().px(INNER).py(8).gap(4).rounded(8).border_1().border_color(t.border).bg(t.chrome))
       .child(h_flex().h(HEAD_H).flex_none().gap(8).items_center().text_size(11.5)
         .child(svg(ICON("message")).size(12).flex_none().text_color(c.resolved ? t.dim : t.accent))
-        .child(div().flex_none().text_color(t.muted).child(`${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}`))
+        .child(div().flex_none().text_color(t.muted).child(c.start == null ? "Whole file"
+          : `${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}`))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`${c.at ? ago(c.at) : ""}${!c.sent ? " · not sent yet" : c.resolved ? " · Resolved" : ""}`))
         .child(action))
       .child(div().w_full().flex_none().whitespace_normal().text_color(c.resolved ? t.dim : t.foreground).child(c.text))));
