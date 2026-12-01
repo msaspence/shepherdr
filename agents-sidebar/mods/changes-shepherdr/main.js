@@ -486,7 +486,7 @@ class Changes {
         .on_resize((sizes, cx) => { if (sizes[0] !== this.sz.listW) { this.sz.listW = sizes[0]; cx?.notify(); } })
         .child(resizable_panel().size(this.sz.listW ?? LIST_W).size_range(160, Math.max(160, this.w - 240))
           .child(v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, null))))
-        .child(resizable_panel().child(v_flex().size_full().min_h(0).border_l_1().border_color(t.border).child(this.diff(t)))));
+        .child(resizable_panel().child(v_flex().size_full().min_h(0).child(this.diff(t)))));
     }
     // Narrow: the files above the diff, as tall as they need up to half the tab; folded, they show over the diff
     // while the search box has the keyboard.

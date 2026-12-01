@@ -301,7 +301,7 @@ class Files {
         .on_resize((sizes, cx) => { if (sizes[0] !== this.sz.listW) { this.sz.listW = sizes[0]; cx?.notify(); } })
         .child(resizable_panel().size(this.sz.listW ?? LIST_W).size_range(160, Math.max(160, this.w - 240))
           .child(v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, rows, null))))
-        .child(resizable_panel().child(v_flex().size_full().min_h(0).border_l_1().border_color(t.border).child(this.editor(t)))));
+        .child(resizable_panel().child(v_flex().size_full().min_h(0).child(this.editor(t)))));
     }
     // Narrow: the files above the editor, up to half the tab; folded, they show over it while searching.
     const listEl = this.list(t, rows, Math.max(Math.min(rows.length * (ROW + GAP) + 8, this.h ? this.h / 2 : Infinity), 36));
