@@ -111,7 +111,8 @@ function rememberPrefill(provider, fn) {
 }
 
 // Local edit: a held chat's unsent text, per folder ({folder: text}), so a new chat there opens with it. Each new chat
-// is a new chat id, so the folder is the key. Read, change, write, one at a time (every chat's queue, as rememberPrefill).
+// is a new chat id, so the folder is the key; a project-board task's chat keys it by the task (task:<key>) instead,
+// kept apart from the folder's until it's sent. A send clears its key. Read, change, write, one at a time (every chat's queue, as rememberPrefill).
 const draftsPath = () => `${stateDir()}/drafts.json`;
 const loadDrafts = () => fs.readFile(draftsPath(), "utf8").then((s) => JSON.parse(s) ?? {}).catch(() => ({}));
 let draftWrites = Promise.resolve();
@@ -241,9 +242,13 @@ export default class HerdrChat extends View {
       onRemoveChip: (ch) => this.req("detach_image", { path: ch.path }).catch(() => {}),
       skills: () => this.commandList().filter((c) => c.source === "skill").map((c) => ({ command: c.name, name: c.name.replace(/^skill:/, "") })),
     });
-    // Typed in but not sent (project-board's startAgent). Its draft is this chat's own (draftKey), not the folder's.
+    // Typed in but not sent (project-board's startAgent). Its draft is the task's (draftKey), not the folder's.
     this.seeded = Boolean(p.text);
+    this.task = p.task ?? null;
     if (p.text) this.composer.set(p.text);
+    // What's on file already: renderChat saves only an edit. A sent chat reopened is held until its registry entry is
+    // read (Connection.once), so saving what it opened with would bring back a draft that was sent.
+    this.savedDraft = p.text ?? "";
     this.conn = new Connection({
       chat: this.chat,
       cwd: this.cwd ?? home(),
@@ -289,7 +294,8 @@ export default class HerdrChat extends View {
     // Local edit: the folder's unsent draft (saveDraft), unless something's typed already.
     if (this.conn.hold) cx.spawn(async (cx) => {
       const draft = (await loadDrafts())[this.draftKey()];
-      if (!draft || !this.conn.hold || this.composer.value !== (p.text ?? "")) return;
+      if (!draft || !this.conn.hold || this.composer.value !== (p.text ?? "") || await readRegistry(this.chat)) return;
+      this.savedDraft = draft;
       this.composer.set(draft);
       this.debug.mark();
       cx.notify();
@@ -310,6 +316,7 @@ export default class HerdrChat extends View {
   }
 
   draftKey() {
+    if (this.task) return `task:${this.task}`;
     return this.seeded ? `chat:${this.chat}` : this.cwd ?? home();
   }
 

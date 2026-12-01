@@ -690,7 +690,7 @@ export default class ProjectBoard extends View {
       space: space?.id,
       mod: "shepherdr-chat",
       // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-      props: { chat, provider: "claude", text: name, ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+      props: { chat, provider: "claude", task: task.key, text: name, ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
     });
   }
 
