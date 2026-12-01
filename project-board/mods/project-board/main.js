@@ -63,11 +63,13 @@ export default class ProjectBoard extends View {
     this.error = null;
     this.drag = null; // { key, x, y, dx, dy, group: { key: offset from the dragged card } }, board units
     this.selected = new Set();
-    this.checks = {}; // task key -> "failed" | "pending" | "passed": its open PRs' checks
     this.marquee = null; // { x0, y0, x1, y1, add }, screen px within the board
-    this.heights = {}; // measured, in board units
+    // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
+    const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
+    this.heights = kept.heights; // measured, in board units
     this.view = shared(VIEW_KEY) ?? { x: 0, y: 0, z: 1 };
-    this.cached = new Set();
+    this.cached = kept.cached;
+    this.checks = kept.checks;
     if (checking()) {
       // Exercise cards, arrows and curves under `herdr-app check`.
       this.tasks = [
@@ -87,6 +89,9 @@ export default class ProjectBoard extends View {
       if (!a || !b || (Math.abs(a.x - b.x) < CARD_W && Math.abs(a.y - b.y) < NEW_CARD_H)) throw new Error("new cards overlap");
       return;
     }
+    // The last board loaded for this space, so it's there at once while the refresh runs.
+    const space = spaces().find((s) => s.active);
+    if (kept.spaces[space?.id]) Object.assign(this, { space: space.id, spaceName: space.name, ...kept.spaces[space.id] });
     this.load(cx);
     this.readLinks(cx);
     cx.timer.every(60_000, (cx) => this.load(cx));
@@ -105,7 +110,7 @@ export default class ProjectBoard extends View {
     this.rev = shared(REV_KEY);
     cx.notify();
     const space = spaces().find((s) => s.active);
-    if (space?.id !== this.space) Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false });
+    if (space?.id !== this.space) Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, ...globalThis.projectBoardKept.spaces[space?.id] });
     cx.spawn(async (cx) => {
       try {
         const { all } = await readConfig();
@@ -121,6 +126,7 @@ export default class ProjectBoard extends View {
         this.freezeOldGrid();
         this.tasks.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
         this.placeNewCards();
+        globalThis.projectBoardKept.spaces[space?.id] = { tasks: this.tasks, provider, unconfigured: !config };
         cx.notify();
         for (const task of this.tasks) {
           if (task.icon?.svg) await this.cache(task.icon.svg, iconFile(task.icon.svg));
@@ -197,7 +203,7 @@ export default class ProjectBoard extends View {
         if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state;
       }
       if (JSON.stringify(checks) === JSON.stringify(this.checks)) return;
-      this.checks = checks;
+      this.checks = globalThis.projectBoardKept.checks = checks;
       cx.notify();
     });
   }
