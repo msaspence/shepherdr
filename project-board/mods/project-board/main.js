@@ -340,7 +340,14 @@ export default class ProjectBoard extends View {
       const m = [a.pane_name, a.tab_name, a.title, branch[a.space], a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
       if (m) (out[m[1].toUpperCase()] ??= []).push(a);
     };
-    for (const raw of live) place(settled.has(raw.tab) ? { ...raw, archived: true } : raw);
+    // A chat whose first message hasn't reached its agent yet (shared "chat.launching"): starting, though its host
+    // may already report idle.
+    const launchingPanes = shared("chat.launching") ?? {};
+    const launching = new Set(allPanes.filter((p) => launchingPanes[p.pane]).map((p) => p.tab));
+    for (const raw of live) {
+      place(settled.has(raw.tab) ? { ...raw, archived: true }
+        : launching.has(raw.tab) && ["idle", "done"].includes(raw.status) ? { ...raw, status: "starting" } : raw);
+    }
     // An agent program (Claude Code, say) just started in a terminal hasn't reported a status yet, so it isn't in
     // agents(): a "starting" stand-in for it.
     // A chat's tab (its host terminal included) has its own stand-in below.

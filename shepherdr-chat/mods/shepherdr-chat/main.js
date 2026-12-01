@@ -464,6 +464,10 @@ export default class HerdrChat extends View {
     // with one as having no agent, though a request launch can't answer offline may have started its host already.
     const unsent = this.unsent(), was = shared("chat.unsent") ?? {};
     if (unsent !== Boolean(was[me.pane])) setShared("chat.unsent", { ...keep(was), ...(unsent ? { [me.pane]: true } : {}) });
+    // Shared "chat.launching": chats whose first message hasn't reached the agent yet (its worktree and host starting).
+    // The project board shows their agent as starting meanwhile, though its host may already report idle.
+    const launching = Boolean(this.launching || this.pendingSends.length), wasL = shared("chat.launching") ?? {};
+    if (launching !== Boolean(wasL[me.pane])) setShared("chat.launching", { ...keep(wasL), ...(launching ? { [me.pane]: true } : {}) });
     if (unsent || started[me.pane] === provider || (this.conn.hold && !this.launching)) return;
     setShared("chat.started", { ...keep(started), [me.pane]: provider });
   }
