@@ -3,7 +3,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
-import { check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
+import { ATTACHED, AttachDialog, check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -52,6 +52,7 @@ export default class ProjectBoard extends View {
     // The context panel's loader window: importing panel.js was all it needed.
     if (props()?.["context-panel"]) return (this.loader = true);
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
+    if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
     // Carry over card positions, view and sessions saved while this mod was called notion-board.
     for (const key of [POS_KEY, SESSIONS_KEY, GRID_FROZEN_KEY, VIEW_KEY]) {
       const old = key.replace("project-board.", "notion-board.");
@@ -287,14 +288,20 @@ export default class ProjectBoard extends View {
   agentsByTask() {
     const branch = Object.fromEntries(spaces().map((s) => [s.id, s.branch ?? ""]));
     const out = {};
+    const attached = shared(ATTACHED) ?? {};
+    const allPanes = panes(); // once: render runs every pan/zoom frame
+    const terminalOf = Object.fromEntries(allPanes.map((p) => [p.pane, p.terminal]));
     for (const a of agents()) {
+      // Attached in the Task tab ("" detached) wins over an ID in its names.
+      const key = attached[terminalOf[a.pane]];
+      if (key != null) { if (key) (out[key] ??= []).push(a); continue; }
       const m = [a.pane_name, a.tab_name, a.title, branch[a.space], a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
       if (m) (out[m[1].toUpperCase()] ??= []).push(a);
     }
     // A chat still starting hasn't reported a status, so it isn't an agent yet: a task-named tab with a chat pane
     // and no agent stands in for it as "starting".
     const agentTabs = new Set(agents().map((a) => a.tab));
-    const chatPanes = panes().filter((p) => p.mod === "shepherdr-chat");
+    const chatPanes = allPanes.filter((p) => p.mod === "shepherdr-chat");
     for (const tab of spaces().flatMap((sp) => sp.tabs)) {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);

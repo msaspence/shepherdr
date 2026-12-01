@@ -1,8 +1,11 @@
 // The agent's task in the context panel (agents-sidebar-context-panel): a card in Summary drawn like the board's,
 // and a Task tab with the whole Notion page, editable: title, properties and the page's text.
 // The task is the ID (OI-42) in the agent's tab, pane, branch or space name, looked up in a project board's
-// databases (the agent's space's first, then any other space's). Registered when main.js loads, which the
-// panel's 1px loader window is enough for. Notion only, as that's the only provider.
+// databases (the agent's space's first, then any other space's), unless one was attached to the agent (or
+// detached) in the Task tab: kept per agent terminal in shared ATTACHED. Create New makes a page in the space's
+// first database (titled after the agent's terminal) and attaches it; Attach Existing picks one of your open
+// tasks, or any by ID. Registered when main.js loads, which the panel's 1px loader window is enough for. Notion
+// only, as that's the only provider.
 //
 // Editing: click text to edit it, click away to save. Text is edited as Markdown (**bold**, *italic*, ~~strike~~,
 // `code`, [link](url)); text Markdown can't hold without losing something (a mention, a color) is shown but
@@ -11,12 +14,13 @@
 // one) and is posted under the name of whoever connected Notion. Comments on blocks aren't shown.
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, CalendarState, Input, InputState, Popover, Textarea, TextareaState, TextView } from "gpui-base";
-import { appHome, checking, exec, panes, settings, spaces } from "herdr";
+import { appHome, checking, closeOverlay, exec, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
 import provider, { ICON_COLORS, keyOf, notion, readToken, toTask } from "./providers/notion.js";
 import { readConfig } from "./setup.js";
 
 const MOD = "project-board";
 const TASK_ID = /\b([A-Z]{2}-\d+)\b/i;
+export const ATTACHED = "project-board.attached"; // agent terminal -> task key attached to it, or "" for none
 const POLL = 60_000;
 const CACHE = "mods/project-board/.cache"; // the board's, so icons and avatars it downloaded are reused
 // Status pill colors, [dot, fill], by the status's stage.
@@ -110,10 +114,15 @@ let usersAsked = false;
 let editing = null; // the one open editor: { id, state }; nothing refetches while it's open
 let composer = null; // the comment box, while open: { key, state }; nor while this is
 
+// Attaches key to the agent's terminal ("" detaches, so a name's ID doesn't come back).
+const attach = (terminal, key) => setShared(ATTACHED, { ...(shared(ATTACHED) ?? {}), [terminal]: key });
+
 // The task ID for ctx's agent, and its space.
 function found(ctx) {
   const tab = ctx.tab ?? ctx.agent?.tab;
   const space = spaces().find((s) => s.tabs.some((tb) => tb.id === tab));
+  const attached = shared(ATTACHED)?.[ctx.agent?.terminal];
+  if (attached != null) return attached ? { key: attached, space: space?.id } : null;
   const names = [space?.tabs.find((tb) => tb.id === tab)?.name, ...panes().filter((p) => p.tab === tab).flatMap((p) => [p.name, p.title, p.branch]),
     ctx.branch, space?.branch, space?.name];
   const m = names.map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
@@ -142,21 +151,47 @@ function load(ctx) {
   return e.at ? e : null;
 }
 
-async function fetchTask({ key, space }) {
+// The Notion configs to look in: space's first, then every other space's.
+async function configsFor(space) {
   const { all } = await readConfig();
-  const configs = [all[space], ...Object.values(all)].filter((c, i, a) => c?.provider === "notion" && a.indexOf(c) === i);
-  for (const config of configs) {
+  return [all[space], ...Object.values(all)].filter((c, i, a) => c?.provider === "notion" && a.indexOf(c) === i);
+}
+
+async function fetchTask({ key, space }) {
+  for (const config of await configsFor(space)) {
     const page = await provider.find(config, key);
-    if (!page) continue;
-    const token = await readToken(config);
-    const source = page.parent?.data_source_id;
-    const [schema, blocks, comments] = await Promise.all([source ? notion(token, `data_sources/${source}`) : null, children(token, page.id, 0),
-      // Needs the connection's comment capability: without it, say so rather than fail the page.
-      allComments(token, page.id).catch((err) => ({ error: String(err?.message ?? err) }))]);
-    return { missing: false, token, me: config.assignee, page, task: toTask(page), schema: schema?.properties ?? {}, blocks,
-      comments: Array.isArray(comments) ? comments : [], commentsError: comments.error ?? null };
+    if (page) return pageEntry(config, page);
   }
   return { missing: true, page: null };
+}
+
+async function pageEntry(config, page) {
+  const token = await readToken(config);
+  const source = page.parent?.data_source_id;
+  const [schema, blocks, comments] = await Promise.all([source ? notion(token, `data_sources/${source}`) : null, children(token, page.id, 0),
+    // Needs the connection's comment capability: without it, say so rather than fail the page.
+    allComments(token, page.id).catch((err) => ({ error: String(err?.message ?? err) }))]);
+  return { missing: false, token, me: config.assignee, page, task: toTask(page), schema: schema?.properties ?? {}, blocks,
+    comments: Array.isArray(comments) ? comments : [], commentsError: comments.error ?? null };
+}
+
+// A new page in the space's first database, titled after the agent's terminal and assigned to whoever connected
+// Notion; attached to the agent, and cached so the tab shows it before Notion's query would find it.
+async function createTask(terminal, space, title) {
+  const config = (await configsFor(space)).find((c) => c.projects?.length);
+  if (!config) throw new Error("No project board set up with a Notion database");
+  const token = await readToken(config);
+  const source = config.projects[0];
+  const { properties: schema } = await notion(token, `data_sources/${source}`);
+  const titleName = Object.keys(schema).find((k) => schema[k].type === "title");
+  const page = await notion(token, "pages", { parent: { type: "data_source_id", data_source_id: source }, properties: {
+    [titleName]: { title: plainRich(title) },
+    ...(config.assignee && schema.Assignee?.type === "people" ? { Assignee: { people: [{ id: config.assignee }] } } : {}),
+  } });
+  if (!page.properties.ID?.unique_id) throw new Error("Created, but its database has no ID property to find it by");
+  const key = keyOf(page);
+  entries.set(key, { key, at: Date.now(), saving: 0, error: null, ...(await pageEntry(config, page)) });
+  attach(terminal, key);
 }
 
 async function allComments(token, id) {
@@ -838,6 +873,89 @@ function comments(ctx, e) {
     .when(!e.commentsError, (el) => el.child(box));
 }
 
+// ---- Create and attach ----
+
+// As github-pr's: an icon (icons/<name>.svg) and a label.
+const smallButton = (t, id, icon, label, onClick) => h_flex().id(id).h(26).px(8).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.border)
+  .text_size(12).when(Boolean(onClick), (el) => el.cursor_pointer().text_color(t.foreground).hover((s) => s.bg(t.hover)).on_click(onClick))
+  .when(!onClick, (el) => el.text_color(t.dim)).child(svg(`mods/${MOD}/icons/${icon}.svg`).size(13).flex_none()).child(label);
+
+// Create New (with no task), Attach Existing, and Detach (with one), as the PR tab has them.
+function actions(ctx, has) {
+  const { t, state } = ctx;
+  const terminal = ctx.agent?.terminal;
+  if (!terminal) return div();
+  const tab = ctx.tab ?? ctx.agent?.tab;
+  const space = spaces().find((s) => s.tabs.some((tb) => tb.id === tab))?.id;
+  return v_flex().gap(4).px(4).pt(has ? 0 : 12)
+    .child(h_flex().gap(6).items_center()
+      .when(!has, (el) => el.child(smallButton(t, "task-create", "plus", state.creating ? "Creating…" : "Create New", state.creating ? null : (_e, cx) => {
+        const pane = panes().find((p) => p.terminal === terminal);
+        const title = pane?.title || spaces().flatMap((s) => s.tabs).find((tb) => tb.id === tab)?.name || "Untitled";
+        state.creating = true;
+        state.taskError = null;
+        cx.spawn(async (cx) => {
+          try { await createTask(terminal, space, title); } catch (err) { state.taskError = String(err?.message ?? err); }
+          state.creating = false;
+          cx.notify();
+        });
+        cx.notify();
+      })))
+      .child(smallButton(t, "task-attach", "link", "Attach Existing", (_e, cx) => {
+        openOverlay({ mod: MOD, kind: "dialog", width: 480, height: 520, props: { variant: "attach", terminal, space } });
+        cx.notify();
+      }))
+      .when(has, (el) => el.child(smallButton(t, "task-detach", "unlink", "Detach from agent", (_e, cx) => { attach(terminal, ""); cx.notify(); }))))
+    .when(Boolean(state.taskError), (el) => el.child(msg(t, state.taskError, t.blocked)));
+}
+
+// The attach dialog (props { variant: "attach", terminal, space }): your open tasks, filtered as you type; an ID
+// typed in full (OI-42) can be attached even when it isn't one of them.
+export class AttachDialog {
+  init(cx) {
+    this.tasks = null;
+    this.error = null;
+    this.filter = InputState.new({ placeholder: "Filter, or type a task ID (OI-42)" });
+    this.filter.on("change", (_e, cx) => cx.notify());
+    this.filter.focus();
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      try {
+        const config = (await configsFor(props().space))[0];
+        this.tasks = config ? await provider.load({ config, onBoard: new Set() }) : [];
+      } catch (err) { this.tasks = []; this.error = String(err?.message ?? err); }
+      cx.notify();
+    });
+  }
+
+  render() {
+    const t = theme();
+    const p = props();
+    const f = this.filter.value().trim();
+    const pick = (key) => () => { attach(p.terminal, key); closeOverlay(p.overlay); };
+    const tasks = (this.tasks ?? []).filter((task) => `${task.key} ${task.title}`.toLowerCase().includes(f.toLowerCase()));
+    const typed = TASK_ID.exec(f)?.[1]?.toUpperCase();
+    const row = (id, key, title, onClick) => h_flex().id(id).h(32).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click(onClick)
+      .child(div().flex_none().w(60).text_size(12).text_color(t.dim).child(key))
+      .child(div().flex_1().min_w(0).truncate().child(title));
+    return v_flex().id("attach").size_full().bg(t.popover).text_color(t.foreground).text_size(13)
+      .child(v_flex().px(18).pt(16).pb(10).gap(3).flex_none()
+        .child(div().text_size(15).child("Attach a task"))
+        .child(div().text_size(12).text_color(t.muted).child("It shows in this agent's panel, whatever its names.")))
+      .child(div().px(14).flex_none().child(Input.new(this.filter).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5)))
+      .child(v_flex().id("attach-tasks").flex_1().min_h(0).mx(10).mt(6).gap(1).overflow_y_scrollbar()
+        .when(Boolean(typed) && !tasks.some((task) => task.key === typed), (el) => el.child(row("attach-typed", typed, `Attach ${typed}`, pick(typed))))
+        .when(!this.tasks, (el) => el.child(spinning(t, "Loading tasks…")))
+        .when(Boolean(this.tasks) && !tasks.length && !typed, (el) => el.child(msg(t, this.tasks.length ? "No tasks match" : "No open tasks")))
+        .children(tasks.map((task, i) => row(`attach-${i}`, task.key, task.title, pick(task.key)))))
+      .when(Boolean(this.error), (el) => el.child(div().px(18).pt(6).text_size(12).text_color(t.blocked).child(this.error)))
+      .child(h_flex().px(18).py(12).flex_none().justify_end().border_t_1().border_color(t.border)
+        .child(div().id("attach-cancel").h(28).px(12).flex().items_center().rounded(7).text_size(12.8).cursor_pointer()
+          .border_1().border_color(t.border).hover((s) => s.bg(t.hover)).on_click(() => closeOverlay(p.overlay)).child("Cancel")));
+  }
+}
+
 // ---- Registration ----
 
 const register = {
@@ -852,12 +970,12 @@ const register = {
   render: (ctx) => {
     const { t } = ctx;
     const f = found(ctx);
-    if (!f) return msg(t, "No task: name the tab or branch after one (OI-42, say)");
+    if (!f) return v_flex().child(msg(t, "No task: create one, attach one, or name the tab or branch after one (OI-42, say)")).child(actions(ctx, false));
     const e = load(ctx);
     if (!e) return spinning(t, `Loading ${f.key}…`);
-    if (e.missing) return msg(t, `${f.key} isn't in any project board's databases`);
-    if (!e.page) return msg(t, e.error ?? "Couldn't load the task", t.blocked);
-    return page(ctx, e);
+    if (e.missing) return v_flex().child(msg(t, `${f.key} isn't in any project board's databases`)).child(actions(ctx, true));
+    if (!e.page) return v_flex().child(msg(t, e.error ?? "Couldn't load the task", t.blocked)).child(actions(ctx, true));
+    return v_flex().child(page(ctx, e)).child(actions(ctx, true));
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;
