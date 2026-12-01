@@ -639,7 +639,8 @@ function properties(ctx, e) {
   };
   return v_flex().gap(2)
     .children(shown.map(([name, p]) => h_flex().gap(8).items_start()
-      .child(h_flex().w(110).h(28).flex_none().items_center().child(div().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(name)))
+      // A share of the column, so labels get room when it's wide and values keep theirs when it's narrow.
+      .child(h_flex().w("35%").min_w(64).max_w(150).h(28).flex_none().items_center().child(div().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(name)))
       .child(div().flex_1().min_w(0).child(propValue(ctx, e, name, p)))))
     .when(addable.length > 0, (el) => el.child(h_flex().pt(6).child(picker(ctx, "add-property",
       h_flex().id("add-property-button").h(28).px(10).gap(6).items_center().rounded(6).border_1().border_color(t.input)
@@ -739,17 +740,20 @@ function blocksView(ctx, e, list) {
   }));
 }
 
+// Narrow, one column; split, the title and properties on the left, the description and comments on the right.
 function page(ctx, e) {
   const { t } = ctx;
+  const body = () => v_flex().gap(14).px(4).pb(20)
+    .child(blocksView(ctx, e, e.blocks))
+    .child(editableText(ctx, e, "block-new", "", div().text_color(t.dim).child("Add text (# heading, - list, [] to-do)"), true,
+      (v, cx) => addBlock(e, v, cx)))
+    .child(comments(ctx, e));
+  const split = ctx.split && ctx.detail("page", body);
   return v_flex().gap(14).px(4).pb(20)
     .child(title(ctx, e))
     .when(Boolean(e.error), (el) => el.child(msg(t, e.error, t.blocked)))
     .child(properties(ctx, e))
-    .child(div().h(1).bg(t.border))
-    .child(blocksView(ctx, e, e.blocks))
-    .child(editableText(ctx, e, "block-new", "", div().text_color(t.dim).child("Add text (# heading, - list, [] to-do)"), true,
-      (v, cx) => addBlock(e, v, cx)))
-    .child(comments(ctx, e))
+    .when(!split, (el) => el.child(div().h(1).bg(t.border)).child(body().px(0).pb(0)))
     .when(e.saving > 0 || e.busy, (el) => el.child(spinning(t, e.saving ? "Saving…" : "Refreshing…")));
 }
 
