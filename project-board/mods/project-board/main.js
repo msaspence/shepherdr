@@ -4,7 +4,7 @@ import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { ATTACHED, AttachDialog, check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
-import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, props, settings } from "herdr";
+import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
 const LINK_LOG = "/tmp/herdr-agent-links.jsonl";
@@ -53,6 +53,7 @@ export default class ProjectBoard extends View {
     if (props()?.["context-panel"]) return (this.loader = true);
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
     if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
+    if (props()?.variant === "agents") return (this.agentMenu = props().task);
     // Carry over card positions, view and sessions saved while this mod was called notion-board.
     for (const key of [POS_KEY, SESSIONS_KEY, GRID_FROZEN_KEY, VIEW_KEY]) {
       const old = key.replace("project-board.", "notion-board.");
@@ -317,13 +318,34 @@ export default class ProjectBoard extends View {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);
       if (!m || !pane || agentTabs.has(tab.id) || settled.has(tab.id)) continue;
-      (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, status: started[pane.pane] ? "starting" : "idle", program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
+      (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, tab_name: tab.name, status: started[pane.pane] ? "starting" : "idle", program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
     }
+    // Most pressing first (Herdr's own order for a tab: blocked > done > working > idle), archived last.
+    for (const list of Object.values(out)) list.sort((a, b) => agentRank(a) - agentRank(b));
     return out;
+  }
+
+  // The right-click list of a card's agents: each with a status dot; clicking one opens it.
+  renderAgentMenu() {
+    const t = theme();
+    const checks = globalThis.projectBoardKept?.checks?.[this.agentMenu];
+    const list = this.agentsByTask()[this.agentMenu] ?? [];
+    return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover)
+      .children(list.map((a) => {
+        const [color] = statusLook(t, a, checks);
+        return h_flex().id(`menu-${a.address}`).h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => { closeOverlay(props().overlay); run("pane.focus", { pane: a.pane }); })
+          .child(a.archived
+            ? div().size(8).flex_none().rounded_full().border(1).border_color(t.idle)
+            : div().size(8).flex_none().rounded_full().bg(color))
+          .child(div().flex_1().min_w(0).truncate().child(a.tab_name || a.title || a.program?.name || "Agent"));
+      }));
   }
 
   render(cx) {
     if (this.loader) return div();
+    if (this.agentMenu) return this.renderAgentMenu();
     if (this.setup) return this.setup.render(cx);
     const t = theme();
     // Before any tasks have loaded an error is all there is to show; after, a failed refresh keeps the last cards.
@@ -680,21 +702,24 @@ export default class ProjectBoard extends View {
     const z = this.view.z;
     const u = (n) => n * z;
     const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
-    const n = Math.max(1, workers.length);
-    const width = u(n * 22 + (n - 1) * 10);
+    // One avatar for all of the task's agents: the most pressing one (workers come sorted), opened on click;
+    // right-click lists them all.
+    const top = workers[0];
+    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: workers.length * 32 + 8,
+      props: { variant: "agents", task: task.key } });
     return h_flex()
       .absolute()
-      .left(p.x + u(CARD_W) + u(5) - width)
+      .left(p.x + u(CARD_W) + u(5) - u(22))
       .top(p.y + this.height(task.key) * z + u(5) - u(22))
-      .gap(u(10))
-      .children(
-        workers.length
-          ? workers.map((a) => a.archived
-            ? this.closedAvatar(t, `archived-${a.address}`, u, () => run("pane.focus", { pane: a.pane })) // unarchives it
-            : this.avatar(t, a, u, this.checks[task.key]))
+      .child(
+        top
+          ? div().on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); list(); })
+            .child(top.archived
+              ? this.closedAvatar(t, `archived-${top.address}`, u, () => run("pane.focus", { pane: top.pane })) // unarchives it
+              : this.avatar(t, top, u, this.checks[task.key]))
           : shared(SESSIONS_KEY)?.[task.key]
-            ? [this.closedAvatar(t, `closed-${task.key}`, u, () => this.resumeSession(task))]
-            : [this.startAvatar(t, task, u, dragging)]
+            ? this.closedAvatar(t, `closed-${task.key}`, u, () => this.resumeSession(task))
+            : this.startAvatar(t, task, u, dragging)
       );
   }
 
@@ -756,14 +781,7 @@ export default class ProjectBoard extends View {
   // The ring shows the most pressing of: working (yellow spinner), starting (grey spinner), blocked, then the task's
   // PR checks: failed (red ring), running (blue spinner), passed (green ring); else the agent's status.
   avatar(t, a, u, checks) {
-    const [color, spinning] =
-      a.status === "working" ? [t.working, true]
-      : a.status === "starting" ? [t.idle, true]
-      : a.status === "blocked" ? [t.blocked, false]
-      : checks === "failed" ? [t.ansi1, false]
-      : checks === "pending" ? [t.ansi4, true]
-      : checks === "passed" ? [t.ansi2, false]
-      : [t[a.status] ?? t.accent, false];
+    const [color, spinning] = statusLook(t, a, checks);
     const icon = a.program.icon ? (a.program.tint ? svg(a.program.icon).size(u(12)).text_color(color) : image(a.program.icon).size(u(12))) : a.program.name[0];
     return div()
       .id(`av-${a.address}`)
@@ -819,4 +837,18 @@ export default class ProjectBoard extends View {
     const path = PathBuilder.stroke(Math.max(1, 2.5 * this.view.z)).move_to(a.x, a.y).curve_to(b.x, b.y, cx, cy).build();
     return div().absolute().inset_0().child(window.paint_path(path, Background.solid(GREEN).opacity(0.25 + 0.75 * strength)));
   }
+}
+
+const RANK = { blocked: 0, done: 1, working: 2, starting: 3, idle: 4 };
+const agentRank = (a) => (a.archived ? 9 : RANK[a.status] ?? 5);
+
+// [color, spinning] for an agent's avatar ring.
+function statusLook(t, a, checks) {
+  return a.status === "working" ? [t.working, true]
+    : a.status === "starting" ? [t.idle, true]
+    : a.status === "blocked" ? [t.blocked, false]
+    : checks === "failed" ? [t.ansi1, false]
+    : checks === "pending" ? [t.ansi4, true]
+    : checks === "passed" ? [t.ansi2, false]
+    : [t[a.status] ?? t.accent, false];
 }
