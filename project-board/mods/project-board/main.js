@@ -305,9 +305,8 @@ export default class ProjectBoard extends View {
     const attached = shared(ATTACHED) ?? {};
     const allPanes = panes(); // once: render runs every pan/zoom frame
     const terminalOf = Object.fromEntries(allPanes.map((p) => [p.pane, p.terminal]));
-    // Archived (as the agents list does it): the agent's tab is settled, or its archive was just clicked.
+    // Archived (as the agents list does it): the agent's tab is settled.
     const settled = new Set(spaces().flatMap((sp) => sp.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
-    for (const tab of shared("agents-sidebar.archiving") ?? []) settled.add(tab);
     for (const raw of agents()) {
       const a = settled.has(raw.tab) ? { ...raw, archived: true } : raw;
       // Attached in the Task tab ("" detached) wins over an ID in its names.

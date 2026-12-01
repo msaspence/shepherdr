@@ -21,18 +21,8 @@ async function findPrs(info) {
 
 // Looks first: with nothing to clean up, the tab just settles and no dialog opens. The git checks are quick;
 // PRs are only looked for here when git has nothing to offer (usually the PR panel's cached answer).
-// The row hides at the click (agents-sidebar.archiving, filtered out by the list) and stays hidden through the
-// look and the dialog; once settled, the settled tab keeps it out. Cancel or Esc brings it back (main.js close()).
+// The row and the agent's chat stay until Archive is submitted: Cancel or Esc leaves everything as it was.
 const opening = new Set();
-export const hiding = (tab, on) => {
-  const now = (shared("agents-sidebar.archiving") ?? []).filter((t) => t !== tab);
-  setShared("agents-sidebar.archiving", on ? [...now, tab] : now);
-};
-// Not archived after all: the row comes back, and the agent's chat if archiving put it away.
-export function restore(arch) {
-  hiding(arch.tab, false);
-  if (arch.shown) run("tab.select", { id: arch.tab }); // showing a settled tab unsettles it
-}
 // Cmd-Z (agents-sidebar-agents.undo): the last archived agent comes back. Only the tab: clean-up already done stays done.
 const UNDO = "agents-sidebar.archived";
 const archived = (arch) => setShared(UNDO, [...(shared(UNDO) ?? []).slice(-19), { tab: arch.tab, shown: arch.shown }]);
@@ -47,10 +37,7 @@ export function undoArchive() {
 export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
-  hiding(a.tab, true);
-  // Shown: settle it now so its chat goes at the click too; Cancel or Esc shows it again (restore).
-  const shown = focused()?.tab === a.tab;
-  if (shown) run("tab.settle", { id: a.tab });
+  const shown = focused()?.tab === a.tab; // for undo: shown again when it comes back
   try {
     const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null, shown };
     const info = await inspect(arch);
@@ -58,13 +45,9 @@ export async function openArchive(a) {
     const prs = git ? undefined : await findPrs(info).catch(() => []);
     if (!git && !prs.length) {
       run("tab.settle", { id: a.tab });
-      archived(arch);
-      return hiding(a.tab, false);
+      return archived(arch);
     }
     openOverlay({ mod: MOD, kind: "dialog", width: 400, height: 410, props: { archive: { ...arch, info, prs } } });
-  } catch (e) {
-    restore({ tab: a.tab, shown });
-    throw e;
   } finally {
     opening.delete(a.tab);
   }
@@ -226,7 +209,6 @@ export function archiveDialog(view, t) {
       .child(button("archive-go", "Archive", true, () => {
         // Snapshot what counts now: the dialog's view goes with it.
         const chosen = Object.fromEntries(Object.keys(can).map((k) => [k, can[k] && o[k]]));
-        view.archived = true;
         closeOverlay(props().overlay);
         run("tab.settle", { id: arch.tab });
         archived(arch);
