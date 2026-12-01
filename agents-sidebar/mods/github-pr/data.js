@@ -227,7 +227,7 @@ export function normalize(owner, repo, r) {
   // A check run's steps (GitHub Actions jobs have them; other apps' runs don't), and its job id for the log.
   const checks = nodes.map((n) => n.__typename === "CheckRun"
     ? { key: n.name, name: n.checkSuite?.workflowRun?.workflow?.name ? `${n.checkSuite.workflowRun.workflow.name} / ${n.name}` : n.name,
-        state: runState(n) === "skipped" ? "passed" : runState(n),
+        state: runState(n),
         required: Boolean(n.isRequired), url: n.detailsUrl, avatar: n.checkSuite?.app?.logoUrl ?? null,
         job: n.checkSuite?.workflowRun ? n.databaseId : null,
         steps: (n.steps?.nodes ?? []).map((st) => ({ number: st.number, name: st.name, state: runState(st) })) }
@@ -304,7 +304,7 @@ export function splitLog(text, steps) {
 export function summarize(pr) {
   const n = (list, f) => list.filter(f).length;
   const checks = {
-    passed: n(pr.checks, (c) => c.state === "passed"), running: n(pr.checks, (c) => c.state === "running"),
+    passed: n(pr.checks, (c) => c.state === "passed" || c.state === "skipped"), running: n(pr.checks, (c) => c.state === "running"),
     failed: n(pr.checks, (c) => c.state === "failed"), missing: n(pr.checks, (c) => c.state === "missing"),
     failedRequired: n(pr.checks, (c) => c.state === "failed" && c.required),
   };

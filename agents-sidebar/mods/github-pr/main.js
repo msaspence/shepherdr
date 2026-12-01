@@ -104,7 +104,7 @@ const reviewIcon = (t, state) => {
 const checkIcon = (t, state) => {
   const c = C(t);
   return state === "passed" ? icon("circle-check", c.green) : state === "running" ? running(t)
-    : state === "failed" ? icon("circle-x", c.red) : state === "skipped" ? icon("dot", c.grey) : icon("hexagon-alert", c.grey);
+    : state === "failed" ? icon("circle-x", c.red) : state === "skipped" ? icon("circle-slash", c.grey) : icon("hexagon-alert", c.grey);
 };
 
 // A GitHub button: opens url in the browser, without the click reaching the row under it.
@@ -729,7 +729,7 @@ function reviewsMenu(v, pr) {
 function checksMenu(v, pr) {
   const { t } = v;
   if (!pr.checks.length) return note(t, "No checks");
-  const order = { failed: 0, missing: 1, running: 2, passed: 3 };
+  const order = { failed: 0, missing: 1, running: 2, passed: 3, skipped: 4 };
   return v_flex().gap(1).children([...pr.checks].sort((a, b) => order[a.state] - order[b.state]).map((ch, i) => {
     const id = `pr${pr.number}-ck-${i}`;
     const head = (el) => el.child(checkIcon(t, ch.state)).child(avatar(t, ch.avatar, ch.name, 16, 4))
