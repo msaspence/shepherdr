@@ -152,6 +152,12 @@ export default class Agents extends View {
     run("terminal.peek", { terminal: addr });
   }
 
+  // A sub-agent with a pane (a fork) opens as its parent does; one without is peeked.
+  openSub(addr) {
+    const a = this.agentsByAddr.get(addr);
+    a ? focusAgent(a) : this.peek(addr);
+  }
+
   // Rename a row in place: Enter, leaving the field or clicking outside it saves, Escape cancels; "" goes back to its automatic name.
   startRename(a, current, cx) {
     this.endRename(false, cx);
@@ -200,7 +206,7 @@ export default class Agents extends View {
   subRow(t, s, shown, compact) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
-    const pic = icon(k.program, 14, t.foreground);
+    const pic = this.oneKind ? null : icon(k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
       .id(`sub-${k.address}`)
@@ -214,7 +220,7 @@ export default class Agents extends View {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => (sidebarIdle() ? s.bg(t.hover) : s))
-      .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
+      .on_click(() => this.openSub(k.address))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
@@ -269,6 +275,7 @@ export default class Agents extends View {
       });
     }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
+    this.agentsByAddr = new Map(list.map((a) => [a.address, a]));
     const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
@@ -296,7 +303,9 @@ export default class Agents extends View {
     const tabFocused = list.some((a) => a.tab === ft && a.focused);
     const selected = (a) => a.focused || (a.tab === ft && !tabFocused);
     // every agent the same kind: no kind icon on each row.
-    const oneKind = new Set(list.map((a) => a.program?.key ?? a.program?.name)).size <= 1;
+    // Sub-agents count too: they follow the same rule.
+    const kinds = list.flatMap((a) => [a, ...this.tree(all, a.address).map((s) => s.t)]);
+    const oneKind = (this.oneKind = new Set(kinds.map((a) => a.program?.key ?? a.program?.name)).size <= 1);
 
     const withKids = (a, i) => {
       const subs = this.tree(all, a.address);
@@ -304,7 +313,7 @@ export default class Agents extends View {
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs.map((s) => collapsed
         ? h_flex().id(`sub-${s.t.address}`).h(26).px(8).rounded(8).flex_none().items_center().hover((st) => (sidebarIdle() ? st.bg(t.hover) : st))
-          .on_click(() => (this.listed.has(s.t.address) ? run("pane.focus", { terminal: s.t.address }) : this.peek(s.t.address)))
+          .on_click(() => this.openSub(s.t.address))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: kidStatus(s.t, this.listed) }, true)))
         : this.subRow(t, s, shown, byPriority))];
     };
