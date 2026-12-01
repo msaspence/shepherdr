@@ -473,7 +473,14 @@ export default class HerdrChat extends View {
   }
 
   unsent() {
-    return this.fresh && !this.pendingSends.length && !this.store.items.some((it) => it.kind === "user");
+    return this.fresh && !this.sentAny();
+  }
+
+  // Anything sent, pending or delivered. Sticky once the agent has it: the store holds only the latest page of a long
+  // chat, so its first user message can drop out of items, which brought a task's seed text back into the composer.
+  sentAny() {
+    this.delivered ||= this.store.hasOlder || this.store.items.some((it) => it.kind === "user");
+    return this.delivered || this.pendingSends.length > 0;
   }
 
   myPane() {
@@ -554,8 +561,7 @@ export default class HerdrChat extends View {
     this.log(`to the front: task ${this.task} hold ${this.conn.hold} launching ${Boolean(this.launching)} text ${JSON.stringify(this.composer.value)} chips ${this.composer.chips.length}`);
     // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
     // Nothing sent yet, held or not: a host can start before the first message (a request launch can't answer offline).
-    const unsent = !this.pendingSends.length && !this.store.items.some((it) => it.kind === "user");
-    if (this.task && unsent && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
+    if (this.task && !this.sentAny() && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
     this.refocus(cx);
     return true;
   }
