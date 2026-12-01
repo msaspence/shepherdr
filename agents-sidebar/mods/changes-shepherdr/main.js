@@ -560,7 +560,7 @@ class Changes {
         // A tree row is just the name; a flat one, its folder (dim, cut first) before it.
         .child(this.sz.tree ? div().flex_1().min_w(0).truncate().child(fname)
           : h_flex().flex_1().min_w(0).child(div().flex_1().min_w(0).max_w_full().truncate().text_color(t.dim).child(parts.length ? parts.join("/") + "/" : ""))
-            .child(div().flex_none().max_w(260).truncate().child(fname)))
+            .child(div().flex_shrink(1).min_w(0).max_w(260).truncate().child(fname)))
         .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
         .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
     });
