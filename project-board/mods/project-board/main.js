@@ -309,14 +309,15 @@ export default class ProjectBoard extends View {
       if (m) (out[m[1].toUpperCase()] ??= []).push(a);
     }
     // A chat still starting hasn't reported a status, so it isn't an agent yet: a task-named tab with a chat pane
-    // and no agent stands in for it as "starting".
+    // and no agent stands in for it, "starting" once its first message is sent (shared "chat.started"), else idle.
     const agentTabs = new Set(agents().map((a) => a.tab));
     const chatPanes = allPanes.filter((p) => p.mod === "shepherdr-chat");
+    const started = shared("chat.started") ?? {};
     for (const tab of spaces().flatMap((sp) => sp.tabs)) {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);
       if (!m || !pane || agentTabs.has(tab.id) || settled.has(tab.id)) continue;
-      (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, status: "starting", program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
+      (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, status: started[pane.pane] ? "starting" : "idle", program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
     }
     return out;
   }
@@ -648,10 +649,9 @@ export default class ProjectBoard extends View {
       );
   }
 
-  // A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the bare task ID
-  // (which the implement-notion-task skill picks up) typed into its composer but not sent, so the model and other
-  // settings can be changed first. `shepherdr-chat.type` reaches only chats on screen: the new tab is focused, and its
-  // chat view needs a moment to start before it can take the text.
+  // A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the task ID and
+  // title (the ID is what the implement-notion-task skill picks up) in its composer from the start but not sent, so
+  // the model and other settings can be changed first.
   startAgent(task, cx) {
     const space = spaces().find((s) => s.active);
     const name = `${task.key} ${task.title}`;
@@ -661,9 +661,8 @@ export default class ProjectBoard extends View {
       space: space?.id,
       mod: "shepherdr-chat",
       // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-      props: { chat, provider: "claude", ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+      props: { chat, provider: "claude", text: name, ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
     });
-    cx.timer.after(800, () => run(`shepherdr-chat.type:${task.key}`));
   }
 
 

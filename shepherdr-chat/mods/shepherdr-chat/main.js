@@ -236,6 +236,9 @@ export default class HerdrChat extends View {
       onRemoveChip: (ch) => this.req("detach_image", { path: ch.path }).catch(() => {}),
       skills: () => this.commandList().filter((c) => c.source === "skill").map((c) => ({ command: c.name, name: c.name.replace(/^skill:/, "") })),
     });
+    // Typed in but not sent (project-board's startAgent). Its draft is this chat's own (draftKey), not the folder's.
+    this.seeded = Boolean(p.text);
+    if (p.text) this.composer.set(p.text);
     this.conn = new Connection({
       chat: this.chat,
       cwd: this.cwd ?? home(),
@@ -281,7 +284,7 @@ export default class HerdrChat extends View {
     // Local edit: the folder's unsent draft (saveDraft), unless something's typed already.
     if (this.conn.hold) cx.spawn(async (cx) => {
       const draft = (await loadDrafts())[this.draftKey()];
-      if (!draft || !this.conn.hold || this.composer.value) return;
+      if (!draft || !this.conn.hold || this.composer.value !== (p.text ?? "")) return;
       this.composer.set(draft);
       this.debug.mark();
       cx.notify();
@@ -302,7 +305,7 @@ export default class HerdrChat extends View {
   }
 
   draftKey() {
-    return this.cwd ?? home();
+    return this.seeded ? `chat:${this.chat}` : this.cwd ?? home();
   }
 
   log(m) {
