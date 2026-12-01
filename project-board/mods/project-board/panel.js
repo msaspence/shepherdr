@@ -703,6 +703,8 @@ function addBlock(e, md, cx) {
   });
 }
 
+// The marker column, including a 4px inset that matches the text boxes' padding so a bullet lines up with paragraph text.
+const MARKER_W = 16;
 const HEADING = { heading_1: 18, heading_2: 16, heading_3: 14.5 };
 // Markdown that renders differently from its own text.
 const MARKUP = /[*_`~[\]<>\\]|https?:\/\//;
@@ -719,7 +721,9 @@ function blockView(ctx, e, b, number) {
     // Plain text is a plain div: a markdown view costs far more to lay out and paint on every scroll frame,
     // so it's kept for text that has formatting or links.
     const shown = code || md == null || !MARKUP.test(text) ? div().text_color(t.foreground).child(text || " ")
-      : TextView.markdown(`md-${b.id}`, text).text_size(size).line_height(lineHeight(size));
+      // A line starting "1. " or "- " is the block's own text, not a nested markdown list (which would indent it).
+      : TextView.markdown(`md-${b.id}`, text.replace(/^(\s*)(\d+)([.)]) /gm, "$1$2\\$3 ").replace(/^(\s*)([-*+>#]) /gm, "$1\\$2 "))
+        .text_size(size).line_height(lineHeight(size));
     content = editableText(ctx, e, `block-${b.id}`, b.id.startsWith("new-") ? null : md, shown, true,
       (v, cx) => saveBlockText(e, b, v, cx), code ? { size: 12, mono: true, bg: t.raised } : { size, bold: Boolean(HEADING[b.type]) });
   } else if (b.type === "divider") {
@@ -731,9 +735,11 @@ function blockView(ctx, e, b, number) {
       image: "Image", file: body.name ?? "File", pdf: "PDF", video: "Video", equation: body.expression }[b.type];
     content = muted(t, label || b.type.replace(/_/g, " ")).italic();
   }
-  const marker = b.type === "bulleted_list_item" ? div().w(16).flex_none().pt(4).text_color(t.muted).child("•")
-    : b.type === "numbered_list_item" ? div().w(20).flex_none().pt(4).text_color(t.muted).child(`${number}.`)
-    : b.type === "to_do" ? div().id(`check-${b.id}`).pt(5).flex_none().cursor_pointer()
+  // Bullets, numbers and checkboxes share one column width, so their text lines up, and nested items indent by
+  // that column plus the gap, so a child's marker sits under its parent's text.
+  const marker = b.type === "bulleted_list_item" ? div().w(MARKER_W).flex_none().pl(4).pt(4).text_color(t.muted).child("•")
+    : b.type === "numbered_list_item" ? div().w(MARKER_W).flex_none().pl(4).pt(4).text_color(t.muted).child(`${number}.`)
+    : b.type === "to_do" ? div().id(`check-${b.id}`).w(MARKER_W).pl(4).pt(5).flex_none().cursor_pointer()
       .on_click((_e, cx) => {
         body.checked = !body.checked;
         save(e, cx, () => notion(e.token, `blocks/${b.id}`, { to_do: { checked: body.checked } }, "PATCH"));
@@ -747,7 +753,7 @@ function blockView(ctx, e, b, number) {
       .when(Boolean(marker), (el) => el.child(marker))
       .when(b.type === "to_do" && body.checked, (el) => el.opacity(0.6))
       .child(content))
-    .when(Boolean(b.children?.length), (el) => el.child(div().pl(20).child(blocksView(ctx, e, b.children))));
+    .when(Boolean(b.children?.length), (el) => el.child(div().pl(MARKER_W + 6).child(blocksView(ctx, e, b.children))));
 }
 
 function blocksView(ctx, e, list) {
