@@ -366,7 +366,7 @@ const urlOf = (p) => (p.port ? `http://localhost:${p.port}` : null);
 const kill = (pid, pgid) => exec("kill", ["-TERM", pid === pgid ? `-${pgid}` : String(pid)]).finally(() => { snap.at = 0; });
 
 function menu(p) {
-  openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 72,
+  openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 104,
     props: { variant: "menu", pid: p.pid, pgid: p.pgid, url: urlOf(p) } });
 }
 
@@ -475,7 +475,8 @@ export default class Processes extends View {
       .child(label);
     return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover)
       .child(item("proc-kill", "Kill process", true, () => kill(p.pid, p.pgid)))
-      .child(item("proc-open", "Open in default browser", Boolean(p.url), (cx) => cx.open_url(p.url)));
+      .child(item("proc-open", "Open in default browser", Boolean(p.url), (cx) => cx.open_url(p.url)))
+      .child(item("proc-copy", "Copy link", Boolean(p.url), (cx) => cx.write_to_clipboard(p.url)));
   }
 }
 
