@@ -331,7 +331,7 @@ class Changes {
         if (!root) { this.root = null; this.files = []; this.setDiff(null, []); this.error = agent?.cwd ? "Not a git repository" : "No folder"; return; }
         const branch = agent.branch;
         if (this.root !== root || this.branch !== branch) {
-          this.root = root; this.branch = branch; this.files = []; this.key = null; this.setDiff(null, []);
+          this.root = root; this.branch = branch; this.files = []; this.key = null; this.last = null; this.setDiff(null, []);
           const def = await defaultBranch(root);
           this.refs = { def, base: await baseBranch(root, branch, def) };
         }
@@ -370,14 +370,12 @@ class Changes {
         this.error = null;
         if (!this.files.some((f) => f.path === this.sel)) this.sel = this.shown()[0]?.path ?? null;
         const diffKey = `${key} ${this.sel}`;
-        if (this.sel && this.diffKey !== diffKey) {
-          const f = patch?.files.find((x) => x.path === this.sel);
-          if (patch) this.setDiff(diffKey, clip(f?.lines.length ? f.lines : [f?.binary ? "Binary file changed" : "No text changes"]), this.sel);
-          else await this.loadDiff(root, a, b, this.sel, diffKey);
-        }
+        // The range just read: a pick (below) diffs one file against it, without reading the scope again.
+        this.last = { root, a, b, key, patch };
+        if (this.sel && this.diffKey !== diffKey) await this.showFile(this.last, this.sel);
         if (!this.sel) this.setDiff(null, []);
       } catch (e) {
-        this.error = String(e?.message ?? e); this.files = []; this.key = null; this.setDiff(null, []);
+        this.error = String(e?.message ?? e); this.files = []; this.key = null; this.last = null; this.setDiff(null, []);
       } finally {
         this.busy = false; this.at = Date.now();
         if (this.again) { this.again = false; this.refresh(cx); }
@@ -386,12 +384,20 @@ class Changes {
     });
   }
 
+  async showFile({ root, a, b, key, patch }, path) {
+    const diffKey = `${key} ${path}`;
+    if (!patch) return this.loadDiff(root, a, b, path, diffKey);
+    const f = patch.files.find((x) => x.path === path);
+    this.setDiff(diffKey, clip(f?.lines.length ? f.lines : [f?.binary ? "Binary file changed" : "No text changes"]), path);
+  }
+
   async loadDiff(root, a, b, path, key) {
     const out = await git(root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", a, b, "--", path]).catch((e) => `!${e.message}`);
     const all = out.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
     const file = this.files.find((f) => f.path === path);
     const lines = out.startsWith("!") ? ["Cannot show this diff: " + out.slice(1)]
       : first < 0 ? [file?.binary ? "Binary file changed" : "No text changes"] : all.slice(first);
+    if (this.sel !== path) return; // picked another file meanwhile: its own load shows it
     this.setDiff(key, clip(lines), path);
   }
 
@@ -420,7 +426,11 @@ class Changes {
     this.sel = path;
     if (this.typing) this.input?.blur();
     this.overList = false;
-    this.refresh(cx);
+    // The last refresh's range: just this file's diff. The poll catches the scope changing since.
+    const last = this.last;
+    if (last && !this.busy && this.files.some((f) => f.path === path)) {
+      cx.spawn(async (cx) => { try { await this.showFile(last, path); } finally { cx.notify(); } });
+    } else this.refresh(cx);
     cx.notify();
   }
 
