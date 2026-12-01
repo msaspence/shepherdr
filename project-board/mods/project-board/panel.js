@@ -931,21 +931,35 @@ function actions(ctx, has) {
     .when(Boolean(state.taskError), (el) => el.child(msg(t, state.taskError, t.blocked)));
 }
 
-// The attach dialog (props { variant: "attach", terminal, space }): your open tasks, filtered as you type; an ID
-// typed in full (OI-42) can be attached even when it isn't one of them.
+// The attach dialog (props { variant: "attach", terminal, space }): your Queued tasks, or as you type, every task
+// whose title matches (searched in Notion); an ID typed in full (OI-42) can be attached even when it isn't listed.
 export class AttachDialog {
   init(cx) {
     this.tasks = null;
     this.error = null;
-    this.filter = InputState.new({ placeholder: "Filter, or type a task ID (OI-42)" });
-    this.filter.on("change", (_e, cx) => cx.notify());
+    this.seq = 0;
+    this.filter = InputState.new({ placeholder: "Search all tasks, or type a task ID (OI-42)" });
+    this.filter.on("change", (_e, cx) => this.search(cx, 250));
     this.filter.focus();
-    if (checking()) return;
+    if (!checking()) this.search(cx, 0);
+  }
+
+  // Loads the list for the filter's text after a pause; a newer keystroke drops an older search.
+  search(cx, delay) {
+    const seq = ++this.seq;
+    const text = this.filter.value().trim();
+    cx.notify();
     cx.spawn(async (cx) => {
+      if (delay) await cx.sleep(delay);
+      if (seq !== this.seq) return;
+      let tasks, error = null;
       try {
         const config = (await configsFor(props().space))[0];
-        this.tasks = config ? await provider.load({ config, onBoard: new Set() }) : [];
-      } catch (err) { this.tasks = []; this.error = String(err?.message ?? err); }
+        tasks = config ? await provider.search(config, text) : [];
+      } catch (err) { tasks = []; error = String(err?.message ?? err); }
+      if (seq !== this.seq) return;
+      this.tasks = tasks;
+      this.error = error;
       cx.notify();
     });
   }
@@ -955,7 +969,7 @@ export class AttachDialog {
     const p = props();
     const f = this.filter.value().trim();
     const pick = (key) => () => { attach(p.terminal, key); closeOverlay(p.overlay); };
-    const tasks = (this.tasks ?? []).filter((task) => `${task.key} ${task.title}`.toLowerCase().includes(f.toLowerCase()));
+    const tasks = this.tasks ?? [];
     const typed = TASK_ID.exec(f)?.[1]?.toUpperCase();
     const row = (id, key, title, onClick) => h_flex().id(id).h(32).px(8).gap(8).items_center().rounded(6).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click(onClick)
@@ -969,7 +983,7 @@ export class AttachDialog {
       .child(v_flex().id("attach-tasks").flex_1().min_h(0).mx(10).mt(6).gap(1).overflow_y_scrollbar()
         .when(Boolean(typed) && !tasks.some((task) => task.key === typed), (el) => el.child(row("attach-typed", typed, `Attach ${typed}`, pick(typed))))
         .when(!this.tasks, (el) => el.child(spinning(t, "Loading tasks…")))
-        .when(Boolean(this.tasks) && !tasks.length && !typed, (el) => el.child(msg(t, this.tasks.length ? "No tasks match" : "No open tasks")))
+        .when(Boolean(this.tasks) && !tasks.length && !typed, (el) => el.child(msg(t, f ? "No tasks match" : "No queued tasks")))
         .children(tasks.map((task, i) => row(`attach-${i}`, task.key, task.title, pick(task.key)))))
       .when(Boolean(this.error), (el) => el.child(div().px(18).pt(6).text_size(12).text_color(t.blocked).child(this.error)))
       .child(h_flex().px(18).py(12).flex_none().justify_end().border_t_1().border_color(t.border)

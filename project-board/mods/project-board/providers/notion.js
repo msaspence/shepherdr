@@ -117,6 +117,26 @@ export default {
     return pages.filter((p) => p.properties.Status.status?.name !== "Done" || onBoard.has(keyOf(p))).map(toTask);
   },
 
+  // For the attach dialog: with no text, your Queued tasks; with text, every task whose title contains it,
+  // anyone's, any status, plus the task numbered as typed ("42" or "OI-42"). Capped at 50 per database.
+  async search(config, text) {
+    const token = await readToken(config);
+    const title = { property: "title", title: { contains: text } }; // "title" is the title property's fixed id
+    const n = /^(?:[a-z]{2}-?)?(\d+)$/i.exec(text)?.[1];
+    const filter = !text
+      ? { and: [{ property: "Assignee", people: { contains: config.assignee } }, { property: "Status", status: { equals: "Queued" } }] }
+      : n ? { or: [title, { property: "ID", unique_id: { equals: Number(n) } }] }
+      : title;
+    const query = (dataSource, filter) => notion(token, `data_sources/${dataSource}/query`, { page_size: 50, filter });
+    const pages = [];
+    for (const dataSource of config.projects ?? []) {
+      // A database without an ID property fails the ID filter; search its titles alone.
+      const json = await query(dataSource, filter).catch((e) => (n ? query(dataSource, title) : Promise.reject(e)));
+      pages.push(...json.results);
+    }
+    return pages.map(toTask).sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
+  },
+
   // The page whose ID is key ("OI-42") in one of config's databases, or null.
   async find(config, key) {
     const [prefix, n] = key.split("-");
