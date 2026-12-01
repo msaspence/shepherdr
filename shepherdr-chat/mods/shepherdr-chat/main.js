@@ -534,9 +534,11 @@ export default class HerdrChat extends View {
     const was = this.wasFront;
     this.wasFront = Boolean(me) && focused()?.tab === me.tab;
     if (!front || was) return false;
-    this.log("to the front");
+    this.log(`to the front: task ${this.task} hold ${this.conn.hold} launching ${Boolean(this.launching)} text ${JSON.stringify(this.composer.value)} chips ${this.composer.chips.length}`);
     // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
-    if (this.task && this.conn.hold && !this.launching && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
+    // Nothing sent yet, held or not: a host can start before the first message (a request launch can't answer offline).
+    const unsent = !this.pendingSends.length && !this.store.items.some((it) => it.kind === "user");
+    if (this.task && unsent && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
     this.refocus(cx);
     return true;
   }
@@ -1044,7 +1046,10 @@ export default class HerdrChat extends View {
     if (this.ops.length > 40) this.ops.shift();
     // Local edit: a held chat answers what it can itself (offline); anything else starts it first (launch).
     const local = this.conn.hold ? this.offline(op, args) : undefined;
-    if (local === undefined && this.conn.hold && !this.launching) this.launching = this.launch(cx).finally(() => { this.launching = null; });
+    if (local === undefined && this.conn.hold && !this.launching) {
+      this.log(`launch: for ${op}`);
+      this.launching = this.launch(cx).finally(() => { this.launching = null; });
+    }
     const sent = local !== undefined ? Promise.resolve(local) : (this.launching ?? Promise.resolve()).then(() => this.conn.req(op, args, opts));
     return sent.then((data) => {
       entry.ok = true;
