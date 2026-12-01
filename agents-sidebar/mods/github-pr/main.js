@@ -113,6 +113,33 @@ const ghButton = (t, id, url) => stop(div().id(id).size(22).flex().flex_none().i
   .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); })
   .child(svg(I("github")).size(14)));
 
+// The chat's queue of things sent with the agent's next prompt (shepherdr-chat's composer.js COMMENTS): tab -> [item].
+const COMMENTS = "chat.comments";
+const fixId = (pr, ch) => `check:${pr.url}:${ch.key}`;
+const fixPrompt = (pr, ch) => [
+  `The "${ch.name}" check is failing on PR #${pr.number} (${pr.url})${ch.url ? `; its details: ${ch.url}` : ""}.`,
+  "Research the failure before changing anything: read the check's output (gh pr checks, gh run view --log-failed) and work out exactly what fails and why.",
+  "Understand how our work caused it. If it didn't (a flaky test, a broken base branch, an outage), say so with the evidence instead of changing code to hide it.",
+  "Then fix the underlying cause in a way that keeps the system as a whole correct and resilient. The goal is not just a green check: don't skip, disable, loosen or special-case tests, lint rules or the check itself, and don't paper over flakiness with retries or longer timeouts. If the check really is wrong, explain why before changing it.",
+  "Report what failed, the root cause, and what you changed.",
+].join("\n");
+
+// A spanner on a failing check: queues a request to fix it for the agent's chat, as a chip in its composer.
+function fixButton(t, id, v, pr, ch) {
+  const tab = panes().find((p) => p.terminal === v.agent)?.tab;
+  if (!tab) return div();
+  const queued = (shared(COMMENTS)?.[tab] ?? []).some((c) => c.id === fixId(pr, ch));
+  return stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
+    .text_color(queued ? t.accent : t.muted).tooltip(queued ? "Fix queued for the agent's next prompt" : "Ask the agent to fix this check")
+    .when(!queued, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => {
+      cx.stop_propagation();
+      const all = shared(COMMENTS) ?? {};
+      setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []), { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) }] });
+      cx.notify();
+    }))
+    .child(svg(I("wrench")).size(14)));
+}
+
 // A menu/list row.
 const entry = (t, id, onClick) => h_flex().id(id).min_h(28).px(6).gap(8).items_center().rounded(6)
   .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick));
@@ -628,8 +655,9 @@ function checksMenu(v, pr) {
     const head = (el) => el.child(checkIcon(t, ch.state)).child(avatar(t, ch.avatar, ch.name, 16, 4))
       .child(h_flex().flex_1().min_w(0).gap(6).child(div().min_w(0).truncate().text_size(12.5).child(ch.name))
         .when(ch.required, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Required"))));
-    if (!ch.steps.length) return head(entry(t, id, ch.url ? (_e, cx) => cx.open_url(ch.url) : null));
-    return expander(v, id, (el) => head(el).when(Boolean(ch.url), (el) => el.child(ghButton(t, `${id}-gh`, ch.url))),
+    const fix = (el) => el.when(ch.state === "failed" && Boolean(v.agent), (el) => el.child(fixButton(t, `${id}-fix`, v, pr, ch)));
+    if (!ch.steps.length) return fix(head(entry(t, id, ch.url ? (_e, cx) => cx.open_url(ch.url) : null)));
+    return expander(v, id, (el) => fix(head(el).when(Boolean(ch.url), (el) => el.child(ghButton(t, `${id}-gh`, ch.url)))),
       () => v_flex().gap(1).children(ch.steps.map((st) => {
         const stepHead = (el) => el.child(checkIcon(t, st.state)).child(div().flex_1().min_w(0).truncate().text_size(12.5)
           .text_color(st.state === "skipped" ? t.dim : t.foreground).child(st.name));

@@ -73,13 +73,15 @@ export const skillToken = (s) => ({ id: `skill:${s.command}`, text: `/${s.comman
 
 // Code comments from the Changes and Files tabs (changes-shepherdr's comments.js), after the prompt.
 // A comment: { path, start, end, old, text }; `old`: line numbers from before the change.
+// Or a request from another mod (github-pr's failing-check spanner): { id, label, url, prompt }, sent as its prompt.
 export const COMMENTS = "chat.comments"; // tab -> [comment]
 export const FILE_COMMENTS = "agents-sidebar.file-comments"; // absolute path -> [comment]: the same comments, kept on their files
 export const commentWhere = (c) => `${c.path}:${c.start === c.end ? c.start : `${c.start}-${c.end}`}${c.old ? " (before the change)" : ""}`;
 export function withComments(text, comments) {
   if (!comments?.length) return text;
-  const lines = comments.map((c) => `- ${commentWhere(c)}: ${c.text}`);
-  return `${text}${text.trim() ? "\n\n" : ""}Comments on the code:\n${lines.join("\n")}`;
+  const code = comments.filter((c) => !c.prompt).map((c) => `- ${commentWhere(c)}: ${c.text}`);
+  return [text.trim() && text, ...comments.filter((c) => c.prompt).map((c) => c.prompt),
+    code.length && `Comments on the code:\n${code.join("\n")}`].filter(Boolean).join("\n\n");
 }
 
 // An image chip's thumbnail: a fixed box, so the composer keeps its height while the image loads.
@@ -301,6 +303,16 @@ export class Composer {
     });
     // Code comments waiting for this prompt (c.comments): where and what; a click shows it in Changes, ✕ drops it.
     for (const [i, cm] of (c.comments ?? []).entries()) {
+      if (cm.prompt) {
+        chips.push(h_flex().id(`comment-${cm.id}`).flex_none().max_w(320).h(26).pl(8).pr(6).gap(6).items_center().rounded(6).border_1().border_color(t.border)
+          .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(cm.prompt)
+          .when(Boolean(cm.url), (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click((_e, cx) => cx.open_url(cm.url)))
+          .child(icon("wrench", 12)).child(div().flex_none().text_color(t.accent).child("Fix"))
+          .child(div().min_w(0).truncate().child(cm.label))
+          .child(div().id(`comment-x-${cm.id}`).flex_none().cursor_pointer().rounded(4).hover((s) => s.text_color(t.foreground).bg(t.hover))
+            .on_click((_e, cx) => { cx.stop_propagation(); c.removeComment?.(i, cx); }).child(icon("x", 11))));
+        continue;
+      }
       chips.push(h_flex().id(`comment-${cm.id}`).flex_none().max_w(320).h(26).pl(8).pr(6).gap(6).items_center().rounded(6).border_1().border_color(t.border)
         .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(`${commentWhere(cm)}\n${cm.text}`)
         .cursor_pointer().hover((s) => s.border_color(t.accent)).on_click((_e, cx) => c.revealComment?.(cm, cx))
