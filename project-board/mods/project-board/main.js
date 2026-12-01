@@ -178,7 +178,7 @@ export default class ProjectBoard extends View {
     });
   }
 
-  // Open PRs' checks (changes requested counting as failed), by the task ID in each PR's title or branch, worst first: failed, pending, passed.
+  // Open PRs' checks (changes requested counting as failed, until checks run on a later commit), by the task ID in each PR's title or branch, worst first: failed, pending, passed.
   loadChecks(cx) {
     cx.spawn(async (cx) => {
       // The repo: where the task chats work, else any pane's folder, else the space's (often home, not a repo).
@@ -189,7 +189,7 @@ export default class ProjectBoard extends View {
       ];
       let r = null;
       for (const cwd of new Set(dirs.filter(Boolean))) {
-        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision"], { cwd }).catch(() => null);
+        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,latestReviews,commits"], { cwd }).catch(() => null);
         if (r?.code === 0) break;
       }
       if (r?.code !== 0) return; // no gh, no repo, offline: keep the last known checks
@@ -197,8 +197,12 @@ export default class ProjectBoard extends View {
       const checks = {};
       for (const pr of JSON.parse(r.stdout)) {
         const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
-        // Changes requested needs action as much as a failed check does.
-        const state = pr.reviewDecision === "CHANGES_REQUESTED" ? "failed" : prChecks(pr.statusCheckRollup ?? []);
+        // Changes requested needs action as much as a failed check does, unless checks are running on a commit
+        // pushed after the last changes-requested review (the agent has answered it; the checks are what's next).
+        const ci = prChecks(pr.statusCheckRollup ?? []);
+        const asked = (pr.latestReviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED").map((v) => v.submittedAt).sort().at(-1);
+        const answered = ci === "pending" && asked && pr.commits?.at(-1)?.committedDate > asked;
+        const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
         if (!m || !state) continue;
         const key = m[1].toUpperCase();
         if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state;
