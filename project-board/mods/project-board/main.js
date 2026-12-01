@@ -159,17 +159,27 @@ export default class ProjectBoard extends View {
 
   // Remembers the session of each task's live chat agent (shepherdr-chat's record of the chat its host terminal runs),
   // so the card can resume it once the chat is closed. ponytail: chats only; a Claude TUI's session isn't recorded.
+  // One that can't be resumed (its folder gone, e.g. a removed worktree, or its session never written: nothing was
+  // sent) is dropped, so the card offers a new agent instead.
   rememberSessions(cx) {
     cx.spawn(async () => {
       const labels = Object.fromEntries(terminals().map((term) => [term.address, term.labels ?? {}]));
       const saved = { ...(shared(SESSIONS_KEY) ?? {}) };
       let changed = false;
-      for (const [key, list] of Object.entries(this.agentsByTask())) {
+      const exists = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
+      const resumable = async (rec) => (!rec.cwd || await exists("-d", rec.cwd)) && await exists("-f", rec.sessionFile);
+      const byTask = this.agentsByTask();
+      for (const [key, rec] of Object.entries(saved)) {
+        if (byTask[key]?.length || await resumable(rec)) continue;
+        delete saved[key];
+        changed = true;
+      }
+      for (const [key, list] of Object.entries(byTask)) {
         for (const a of list) {
           const chat = labels[a.address]?.["herdr-chat.chat"];
           if (!chat || saved[key]?.chat === chat) continue;
           const entry = JSON.parse((await readTextFile(`${appHome()}/data/herdr-chat/chats/${chat}.json`).catch(() => null)) || "{}");
-          if (!entry.sessionFile) continue; // still starting: try again next time
+          if (!entry.sessionFile || !(await exists("-f", entry.sessionFile))) continue; // still starting, or nothing sent yet: try again next time
           saved[key] = { chat, sessionFile: entry.sessionFile, provider: entry.provider || "claude", cwd: entry.cwd, tab: a.tab_name };
           changed = true;
         }
@@ -217,9 +227,21 @@ export default class ProjectBoard extends View {
   }
 
   // A new chat tab on the task's last session, as Herdr's reopen-tab does.
-  resumeSession(task) {
+  resumeSession(task, cx) {
     const rec = shared(SESSIONS_KEY)?.[task.key];
     if (!rec) return;
+    // Gone since the last check (rememberSessions): a new agent instead.
+    cx.spawn(async () => {
+      const ok = (await exec("test", ["-f", rec.sessionFile]).catch(() => null))?.code === 0
+        && (!rec.cwd || (await exec("test", ["-d", rec.cwd]).catch(() => null))?.code === 0);
+      if (ok) return this.openSession(task, rec);
+      const { [task.key]: _, ...rest } = shared(SESSIONS_KEY) ?? {};
+      setShared(SESSIONS_KEY, rest);
+      this.startAgent(task);
+    });
+  }
+
+  openSession(task, rec) {
     const space = spaces().find((s) => s.active);
     run("tab.new", {
       name: rec.tab || task.key,
@@ -724,7 +746,7 @@ export default class ProjectBoard extends View {
               ? this.closedAvatar(t, `archived-${top.address}`, u, () => run("pane.focus", { pane: top.pane })) // unarchives it
               : this.avatar(t, top, u, this.checks[task.key]))
           : shared(SESSIONS_KEY)?.[task.key]
-            ? this.closedAvatar(t, `closed-${task.key}`, u, () => this.resumeSession(task))
+            ? this.closedAvatar(t, `closed-${task.key}`, u, (cx) => this.resumeSession(task, cx))
             : this.startAvatar(t, task, u, dragging)
       );
   }
@@ -739,7 +761,7 @@ export default class ProjectBoard extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        open();
+        open(cx);
       })
       .child(div().absolute().left(u(-4.5)).top(u(-4.5)).size(u(31)).rounded_full().bg(t.background))
       .child(svg("mods/project-board/dashed-ring.svg").absolute().left(u(-6)).top(u(-6)).size(u(34)).text_color(t.idle))
