@@ -655,9 +655,13 @@ function checksMenu(v, pr) {
     const head = (el) => el.child(checkIcon(t, ch.state)).child(avatar(t, ch.avatar, ch.name, 16, 4))
       .child(h_flex().flex_1().min_w(0).gap(6).child(div().min_w(0).truncate().text_size(12.5).child(ch.name))
         .when(ch.required, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Required"))));
-    const fix = (el) => el.when(ch.state === "failed" && Boolean(v.agent), (el) => el.child(fixButton(t, `${id}-fix`, v, pr, ch)));
-    if (!ch.steps.length) return fix(head(entry(t, id, ch.url ? (_e, cx) => cx.open_url(ch.url) : null)));
-    return expander(v, id, (el) => fix(head(el).when(Boolean(ch.url), (el) => el.child(ghButton(t, `${id}-gh`, ch.url)))),
+    const fixable = ch.state === "failed" && Boolean(v.agent);
+    // The spanner, then the GitHub button, 4px apart.
+    const buttons = (el) => el.when(fixable || Boolean(ch.url && ch.steps.length), (el) => el.child(h_flex().flex_none().gap(4).items_center()
+      .when(fixable, (el) => el.child(fixButton(t, `${id}-fix`, v, pr, ch)))
+      .when(Boolean(ch.url && ch.steps.length), (el) => el.child(ghButton(t, `${id}-gh`, ch.url)))));
+    if (!ch.steps.length) return buttons(head(entry(t, id, ch.url ? (_e, cx) => cx.open_url(ch.url) : null)));
+    return expander(v, id, (el) => buttons(head(el)),
       () => v_flex().gap(1).children(ch.steps.map((st) => {
         const stepHead = (el) => el.child(checkIcon(t, st.state)).child(div().flex_1().min_w(0).truncate().text_size(12.5)
           .text_color(st.state === "skipped" ? t.dim : t.foreground).child(st.name));
