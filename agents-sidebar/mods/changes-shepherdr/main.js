@@ -6,7 +6,8 @@
 // the agent's last turn. Each is two trees for `git diff A B`; the working tree side is a snapshot of it (untracked
 // files included), written with a copy of the index outside .git, so unchanged files aren't hashed again.
 // The last turn: the badge hook (the panel calls it on every render) snapshots the working tree when the agent starts
-// working, so turns are only seen while the agent's panel is open.
+// working, so turns are only seen while the agent's panel is open. Until a turn changes something, it shows the
+// last turn that did.
 // Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
 import { View, div, list, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
@@ -241,9 +242,12 @@ function trackTurn(ctx) {
   ctx.cx.spawn(async () => {
     try {
       const root = await tryGit(agent.cwd, ["rev-parse", "--show-toplevel"]);
-      if (root) setShared(TURNS, { ...(shared(TURNS) ?? {}), [term]: { root, tree: await snapshot(root), at: Date.now() } });
-    } catch {}
-    ctx.state.snapping = false;
+      if (!root) return;
+      const tree = await snapshot(root);
+      // prev: where the last turn that changed something began, shown while this one hasn't changed anything.
+      const prev = saved?.root !== root ? null : tree === saved.tree ? saved.prev ?? null : saved.tree;
+      setShared(TURNS, { ...(shared(TURNS) ?? {}), [term]: { root, tree, prev, at: Date.now() } });
+    } catch {} finally { ctx.state.snapping = false; }
   });
 }
 
@@ -307,7 +311,8 @@ class Changes {
       case "turn": {
         const turn = shared(TURNS)?.[this.agent()?.terminal];
         if (!turn || turn.root !== root) throw new Error("No agent turn seen yet: one is recorded when the agent starts working with this panel open");
-        return { a: turn.tree, b: await worktree() };
+        const b = await worktree();
+        return { a: b === turn.tree && turn.prev ? turn.prev : turn.tree, b };
       }
       default: return { a: opt.a, b: opt.b };
     }
