@@ -530,9 +530,10 @@ export default class HerdrChat extends View {
   // tab in the background may not render as it's left, so render alone can miss it going and coming back.
   checkFront(cx) {
     const me = !this.peekMode && !this.sub ? this.myPane() : null;
-    const front = Boolean(me) && focused()?.pane === me.pane;
+    // The tab, not the pane: a started host's hidden pane takes the focus first (redirectFocus hands it back).
+    const front = Boolean(me) && focused()?.tab === me.tab;
     const was = this.wasFront;
-    this.wasFront = Boolean(me) && focused()?.tab === me.tab;
+    this.wasFront = front;
     if (!front || was) return false;
     this.log(`to the front: task ${this.task} hold ${this.conn.hold} launching ${Boolean(this.launching)} text ${JSON.stringify(this.composer.value)} chips ${this.composer.chips.length}`);
     // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
