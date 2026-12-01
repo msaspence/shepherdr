@@ -124,21 +124,46 @@ const fixPrompt = (pr, ch) => [
   "Report what failed, the root cause, and what you changed.",
 ].join("\n");
 
-// A spanner on a failing check: queues a request to fix it for the agent's chat, as a chip in its composer.
-function fixButton(t, id, v, pr, ch) {
-  const tab = panes().find((p) => p.terminal === v.agent)?.tab;
+// A button that queues `item` for the agent's chat, as a chip in its composer; accent once it's queued.
+function queueButton(t, id, agent, item, name, tip, queuedTip) {
+  const tab = panes().find((p) => p.terminal === agent)?.tab;
   if (!tab) return div();
-  const queued = (shared(COMMENTS)?.[tab] ?? []).some((c) => c.id === fixId(pr, ch));
+  const queued = (shared(COMMENTS)?.[tab] ?? []).some((c) => c.id === item.id);
   return stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
-    .text_color(queued ? t.accent : t.muted).tooltip(queued ? "Fix queued for the agent's next prompt" : "Ask the agent to fix this check")
+    .text_color(queued ? t.accent : t.muted).tooltip(queued ? queuedTip : tip)
     .when(!queued, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => {
       cx.stop_propagation();
       const all = shared(COMMENTS) ?? {};
-      setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []), { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) }] });
+      setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []), item] });
       cx.notify();
     }))
-    .child(svg(I("wrench")).size(14)));
+    .child(svg(I(name)).size(14)));
 }
+
+// A spanner on a failing check: queues a request to fix it.
+const fixButton = (t, id, v, pr, ch) => queueButton(t, id, v.agent, { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) },
+  "wrench", "Ask the agent to fix this check", "Fix queued for the agent's next prompt");
+
+// A PR comment for the chat: only where it is, never its text, so the agent fetches the latest version (it may
+// have been edited or replied to since). The API path is worked out from the comment's URL fragment.
+function commentApi(url) {
+  const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)#(discussion_r|issuecomment-|pullrequestreview-)(\d+)/.exec(url ?? "");
+  if (!m) return null;
+  const [, o, r, n, kind, id] = m;
+  return kind === "discussion_r" ? `repos/${o}/${r}/pulls/comments/${id}`
+    : kind === "issuecomment-" ? `repos/${o}/${r}/issues/comments/${id}` : `repos/${o}/${r}/pulls/${n}/reviews/${id}`;
+}
+const commentPrompt = (pr, th, c) => {
+  const api = commentApi(c.url);
+  return [
+    `${c.login} left a comment on PR ${pr.number ? `#${pr.number} ` : ""}(${pr.url})${th.path ? ` on ${where(th)}` : ""}: ${c.url}`,
+    `Fetch it before acting${api ? ` (gh api ${api})` : ""}, and read its whole thread, so you work from the latest version: it may have been edited or answered since.`,
+    "Then address it: make the change it asks for, or if you think it's wrong, say why with the evidence. Report what you did.",
+  ].join("\n");
+};
+const commentButton = (t, id, agent, pr, th, c) => queueButton(t, id, agent,
+  { id: `comment:${c.url}`, kind: "pr-comment", label: `${c.login}${th.path ? ` on ${where(th)}` : ""}`, url: c.url, prompt: commentPrompt(pr, th, c) },
+  "message-share", "Send to chat", "Queued for the agent's next prompt");
 
 // A menu/list row.
 const entry = (t, id, onClick) => h_flex().id(id).min_h(28).px(6).gap(8).items_center().rounded(6)
@@ -209,7 +234,9 @@ function threadBody(t, th, id, reply = null, tag = true, link = reply) {
     .children(th.comments.map((c, i) => v_flex().gap(4)
       .child(h_flex().gap(8).items_center()
         .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
-        .child(agoLink(t, `at-${id}-${i}`, c)))
+        .child(agoLink(t, `at-${id}-${i}`, c))
+        .when(Boolean(link?.agent && link?.pr && c.url && !c.pending), (el) => el.child(div().flex_1())
+          .child(commentButton(t, `chat-${id}-${i}`, link.agent, link.pr, th, c))))
       .child(div().child(TextView.markdown(`md-${id}-${i}`, mdBody(c.body)).text_size(12.5)))))
     .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal)));
 }
