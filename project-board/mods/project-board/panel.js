@@ -703,6 +703,17 @@ function addBlock(e, md, cx) {
   });
 }
 
+// A Notion file object's URL (uploaded files' URLs expire after an hour; the page's poll fetches fresh ones).
+const fileUrl = (f) => f?.file?.url ?? f?.external?.url;
+// image() only reads local files, so it's downloaded first. Keyed by the URL's path: signed URLs change on
+// every fetch, but the path is stable for one uploaded file.
+function picture(cx, url) {
+  let path = url;
+  try { path = new URL(url).host + new URL(url).pathname; } catch {}
+  const file = cached(cx, url, `images/${path.replace(/[^\w.-]+/g, "_").slice(-150)}`);
+  return file ? image(file).max_w_full().rounded(6) : null;
+}
+
 // The marker column, including a 4px inset that matches the text boxes' padding so a bullet lines up with paragraph text.
 const MARKER_W = 16;
 const HEADING = { heading_1: 18, heading_2: 16, heading_3: 14.5 };
@@ -728,6 +739,8 @@ function blockView(ctx, e, b, number) {
       (v, cx) => saveBlockText(e, b, v, cx), code ? { size: 12, mono: true, bg: t.raised } : { size, bold: Boolean(HEADING[b.type]) });
   } else if (b.type === "divider") {
     content = div().flex_1().h(1).my(8).bg(t.border);
+  } else if (b.type === "image" && fileUrl(body)) {
+    content = picture(ctx.cx, fileUrl(body)) ?? muted(ctx.t, "Image").italic();
   } else if (b.type === "table_row") {
     content = h_flex().flex_1().gap(8).children(body.cells.map((c) => div().flex_1().min_w(0).text_size(12.5).child(plain(c))));
   } else {
@@ -869,7 +882,8 @@ function comments(ctx, e) {
       .child(h_flex().gap(8).items_center().child(head)
         .child(div().text_size(12).text_color(t.dim).child(c.pending && !c.error ? "Posting…" : commentTime(c.created_time))))
       .child(div().pl(24).when(c.pending, (el) => el.opacity(0.6))
-        .child(TextView.markdown(`comment-${c.id}`, editableMd(c.rich_text) ?? plain(c.rich_text)).text_size(13)))
+        .child(TextView.markdown(`comment-${c.id}`, editableMd(c.rich_text) ?? plain(c.rich_text)).text_size(13))
+        .children((c.attachments ?? []).filter((a) => a.category === "image" && fileUrl(a)).map((a) => picture(ctx.cx, fileUrl(a))).filter(Boolean).map((p) => div().pt(4).child(p))))
       .when(Boolean(c.error), (el) => el.child(h_flex().pl(24).gap(10).text_size(12).text_color(t.blocked)
         .child(div().flex_1().min_w(0).child(`Couldn't post: ${c.error}`))
         .child(link(`retry-${c.id}`, "Retry", (_e, cx) => send(e, c, c.rich_text.map(({ plain_text, ...r }) => r), cx)))
