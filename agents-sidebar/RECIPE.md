@@ -38,7 +38,8 @@ Top to bottom, left to right:
   The Summary tab: the agent's folder (`folder.svg`, `~` for home) with an Open In button on the right
   (opens opens-in's menu for that folder), and its git branch (`git-branch.svg`) with the change from
   the base branch on the right, `+added` in `ansi2` and `-removed` in `ansi1` (`dim` when 0). The Files
-  tab is Herdr's own Files panel, on by default; the Changes tab is changes-shepherdr's. Herdr's own Changes
+  tab is shepherdr-files'; Herdr's own Files panel is there too as "Herdr Files" (turn it off in the tab
+  chooser); the Changes tab is changes-shepherdr's. Herdr's own Changes
   panel is there too as "Herdr Changes", off until turned on in the tab chooser. Other mods can add their own tabs, and lines under these two (see
   Registering a panel tab).
 
@@ -195,6 +196,17 @@ main/master: to branch first), then reads "Asked the agent". Agents can't change
 Herdr has no way for a mod to give an agent tools. Merged and closed attached PRs show as such.
 Needs `gh` signed in. Avatars are round, check app logos
 rounded 4px (`image(...).size(n).rounded(...)` directly; a rounded parent doesn't clip an image).
+
+**shepherdr-files** (`mods/shepherdr-files`, tab "Files", `fill`): changes-shepherdr's layout for the agent's
+whole folder, without diffs. The files (`git ls-files -co --exclude-standard`, else `rg --files`) as a tree
+(folders start closed) or flat list, in a `v_virtual_list`, with the same search, list / tree switch and narrow
+fold; changes-shepherdr's icons. Picking one opens it in Herdr's `EditorState`, editable: ⌘S or the bar's Save
+writes it with `writeTextFile` against the text it was read as, so a file changed on disk since offers Reload or
+Overwrite; with no unsaved edits, a disk change reloads it (polled every 3s). Opening another file with unsaved
+edits asks first. ⌘-click a name: `rg` for a line declaring it (function / class / const / def / fn / method
+shapes), this file's first, and opens it there; a regex, not a language server, as Herdr has no webview for
+Monaco and `exec` can't hold an LSP open. The bar's VS Code icon button (`vscode.svg`, in VS Code blue) runs `code -g file:line:col` for the person's
+own VS Code and its extensions.
 
 **changes-shepherdr** (`mods/changes-shepherdr`, tab "Changes", `fill`): the agent's changed files and the
 selected one's diff. A toolbar over the files: the scope dropdown (left; its menu 4px below the trigger), and at the right end (before

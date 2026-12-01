@@ -320,7 +320,7 @@ export default class Panel extends View {
     const open = (...ids) => ids.find((id) => tabs().some((x) => x.id === id));
     const extra = enabledMods().map((id) => [id, registry()[id]]).filter(([, r]) => r?.summary);
     return v_flex()
-      .child(line("summary-folder", "folder", cwd ? cwd.replace(home(), "~") : "No folder", cwd ? this.openIn(t, cwd) : null, cwd && open("files")))
+      .child(line("summary-folder", "folder", cwd ? cwd.replace(home(), "~") : "No folder", cwd ? this.openIn(t, cwd) : null, cwd && open("shepherdr-files", "files")))
       .child(line("summary-branch", "git-branch", agent?.branch ?? "Not a git repository",
         stat ? h_flex().gap(6).flex_none().text_size(12)
           .child(div().text_color(stat.add ? t.ansi2 : t.dim).child(`+${stat.add}`))

@@ -23,8 +23,8 @@ export const KEY = "agents-sidebar.context-panel-tabs";
 const LOADED = "agents-sidebar.context-panel-loaded"; // bumped after mods load, so every panel redraws with them
 const LOAD_MS = 500; // how long a mod's loader window stays open
 // Built in: Summary (always on) and Herdr's own Files and Changes panels. Herdr's Changes starts off:
-// changes-shepherdr's tab takes its place unless it's turned back on.
-const BUILTIN = [{ id: "summary", title: "Summary", on: true }, { id: "files", title: "Files", on: true }, { id: "changes", title: "Herdr Changes", on: false }];
+// changes-shepherdr's tab takes its place unless it's turned back on. shepherdr-files' tab sits beside Herdr Files.
+const BUILTIN = [{ id: "summary", title: "Summary", on: true }, { id: "files", title: "Herdr Files", on: true }, { id: "changes", title: "Herdr Changes", on: false }];
 export const isBuiltin = (id) => BUILTIN.some((b) => b.id === id);
 export const HERDR_TABS = new Set(["files", "changes"]);
 
@@ -51,7 +51,7 @@ export async function scanTabMods() {
   const prev = config();
   const title = (id) => found.find((f) => f.id === id)?.title;
   const next = [
-    ...prev.filter((c) => isBuiltin(c.id) || title(c.id)).map((c) => ({ ...c, title: isBuiltin(c.id) ? c.title : title(c.id) })),
+    ...prev.filter((c) => isBuiltin(c.id) || title(c.id)).map((c) => ({ ...c, title: isBuiltin(c.id) ? BUILTIN.find((b) => b.id === c.id).title : title(c.id) })),
     ...found.filter((f) => !prev.some((c) => c.id === f.id)).map((f) => ({ ...f, on: true })),
   ];
   if (JSON.stringify(next) !== JSON.stringify(shared(KEY))) setShared(KEY, next);
