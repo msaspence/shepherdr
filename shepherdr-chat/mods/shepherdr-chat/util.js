@@ -184,6 +184,48 @@ export function thumbnail(id, { path, size }, w, h, c) {
     .child(image(rel).w(w).h(h));
 }
 
+// Attachments sent after a prompt (composer.js withComments): code comments { path, start, end, old, text } and fix
+// requests { label, url, prompt } (github-pr's failing-check spanner). A fix goes in a <fix-request> tag, so the chat
+// history can show it as a chip again (splitAttachments).
+export const commentWhere = (c) => `${c.path}:${c.start === c.end ? c.start : `${c.start}-${c.end}`}${c.old ? " (before the change)" : ""}`;
+const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+const unattr = (v) => v.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+export const fixBlock = (f) => `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
+
+// A sent message's own text, and the attachments withComments put after it.
+export function splitAttachments(text = "") {
+  const fixes = [], comments = [];
+  let rest = text.replace(/\n*<fix-request check="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/fix-request>/g, (_m, label, url, prompt) => {
+    fixes.push({ label: unattr(label), url: url ? unattr(url) : null, prompt });
+    return "";
+  });
+  const m = /(?:^|\n\n)Comments on the code:\n(- [\s\S]*)$/.exec(rest);
+  if (m) {
+    rest = rest.slice(0, m.index);
+    for (const line of m[1].split("\n")) {
+      const c = /^- (.+?):(\d+)(?:-(\d+))?( \(before the change\))?: ([\s\S]*)$/.exec(line);
+      if (c) comments.push({ path: c[1], start: +c[2], end: +(c[3] ?? c[2]), old: Boolean(c[4]), text: c[5] });
+      else if (comments.length) comments[comments.length - 1].text += `\n${line}`; // a comment's later lines
+    }
+  }
+  return fixes.length || comments.length ? { text: rest.trim(), fixes, comments } : { text, fixes, comments };
+}
+
+// An attachment as a chip: a fix (wrench, "Fix", the check) or a comment (bubble, file:line, its text).
+// onClick: opens it; onRemove: a ✕ (the composer's, before it's sent).
+export function attachmentChip(id, t, a, { onClick, onRemove } = {}) {
+  const fix = Boolean(a.prompt);
+  return h_flex().id(id).flex_none().max_w(320).h(26).pl(8).pr(onRemove ? 6 : 8).gap(6).items_center().rounded(6).border_1().border_color(t.border)
+    .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
+    .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click(onClick))
+    // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
+    .child(icon(fix ? "wrench" : "message-square", 12))
+    .child(div().flex_none().text_color(t.accent).child(fix ? "Fix" : commentWhere(a).split("/").pop()))
+    .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
+    .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).hover((s) => s.text_color(t.foreground).bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); onRemove(cx); }).child(icon("x", 11))));
+}
+
 // An image file image() can't show: its icon and name.
 export function fileChip(id, label, t) {
   return h_flex().id(id).flex_none().h(26).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.border)

@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, shortPath, skillsOf, spinner, thumbnail, typedText, unwrapHc } from "./util.js";
+import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, thumbnail, typedText, unwrapHc } from "./util.js";
 import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
@@ -107,8 +107,13 @@ function user(it, c) {
   const t = c.t;
   const env = unwrapHc(it.text);
   const from = it.from ?? env.from;
-  const text = env.from ? env.text : it.text;
-  if (from) return report(it, from, text, c); // an `hc send` report (external, or queued first)
+  const raw = env.from ? env.text : it.text;
+  if (from) return report(it, from, raw, c); // an `hc send` report (external, or queued first)
+  // Comments and fix requests sent with it: chips under the text, as the composer showed them.
+  const att = splitAttachments(raw);
+  const text = att.text;
+  const chips = [...att.fixes, ...att.comments].map((a, i) => attachmentChip(`att-${it.id}-${i}`, t, a, {
+    onClick: a.prompt ? (a.url && ((_e, cx) => cx.open_url(a.url))) : (_e, cx) => c.revealComment?.(a, cx) }));
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
   else if (it.source === "external") tags.push(div().child("from outside"));
@@ -127,16 +132,17 @@ function user(it, c) {
   // else under them (as the bubble's own rows: a nested column sizes the text too narrow).
   const pills = () => h_flex().gap(6).flex_wrap().items_center().children(skills.map((s, i) => skillPill(it, s, i, c)));
   let content;
-  if (!skills.length) content = [body("")];
+  if (!skills.length) content = text || !chips.length ? [body("")] : [];
   else if (!text) content = [pills(), ...skillBody];
   // One pill sits beside a short line; several wrap as a row of their own (beside the text, it can't size itself).
   else if (skills.length === 1 && !text.includes("\n") && text.length <= 80) content = [h_flex().gap(8).items_center().child(skillPill(it, skills[0], 0, c)).child(body("-i").flex_1().min_w(0)), ...skillBody];
   else content = [pills(), ...skillBody, body("-s")];
   return hoverable(h_flex().gap(6).items_end().justify_end(), it, c)
-    .child(div().flex_none().pb(2).child(actions(it, null, c, { align: "end", text: typedText(it, text) })))
+    .child(div().flex_none().pb(2).child(actions(it, null, c, { align: "end", text: typedText(it, raw) })))
     .child(v_flex().max_w("85%").gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.raised)
       .when(tags.length > 0, (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
       .children(content)
+      .when(chips.length > 0, (e) => e.child(h_flex().gap(6).flex_wrap().children(chips)))
       .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)));
 }
 
