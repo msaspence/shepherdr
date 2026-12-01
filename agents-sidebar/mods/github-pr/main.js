@@ -801,7 +801,7 @@ function menu(t, it, state, agent, cx) {
 function summaryRows(t, pr, ctx, many) {
   const s = summarize(pr);
   const { state } = ctx;
-  return v_flex().children(items(t, pr, s, ctx).filter((it) => it.key !== "conflicts" || s.conflicting).map((it) => {
+  return v_flex().gap(2).children(items(t, pr, s, ctx).filter((it) => it.key !== "conflicts" || s.conflicting).map((it) => {
     const id = `ghpr-${pr.number}-${it.key}`;
     if (!it.body || it.click) return rowHead(t, id, it).when(Boolean(it.click), (el) => el.on_click(it.click));
     if (ctx.split) return detailRow(t, id, pr, it, ctx, many);
@@ -844,7 +844,7 @@ function tabView(t, prs, ctx, loading) {
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"
     ? { ...it, body: null, click: null } : it)) }));
   const unlink = (pr) => h_flex().mt(-4).justify_end().child(removeButton(t, pr, ctx)); // snug under the last 30px row
-  return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(1).children(list.map((it) => {
+  return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(2).children(list.map((it) => {
     const k = key(pr, it), open = Boolean(state.exp?.[k]);
     if (!it.body) return rowHead(t, `tab-${k}`, it).when(Boolean(it.click), (el) => el.on_click(it.click));
     if (ctx.split) return detailRow(t, `tab-${k}`, pr, it, ctx, prs.length > 1);
