@@ -251,11 +251,16 @@ const setProp = (e, cx, name, value) => save(e, cx, async () => {
   e.task = toTask(e.page);
 });
 
-// Opens a text editor in place of the text with id; it saves (if changed) when it loses focus.
-function edit(id, value, multi, onSave, cx) {
+// Opens a text editor in place of the text with id; it saves (if changed) when it loses focus. oneLine: a
+// wrapping editor where Enter finishes (a newline typed or pasted is dropped).
+function edit(id, value, multi, onSave, cx, oneLine = false) {
   if (editing) editing.state.blur();
   const state = multi ? TextareaState.new({ value }) : InputState.new({ value });
   if (multi) state.set_auto_grow(1, 30);
+  if (oneLine) state.on("change", () => {
+    const v = state.value();
+    if (v.includes("\n")) { state.set_value(v.replace(/\s*\n+\s*/g, " ").trim()); state.blur(); }
+  });
   state.on("blur", (_e, cx) => {
     if (editing?.state !== state) return;
     editing = null;
@@ -265,7 +270,9 @@ function edit(id, value, multi, onSave, cx) {
     cx.notify();
   });
   if (!multi) state.on("submit", () => state.blur());
-  editing = { id, state };
+  // The text's height: the editor's first frame is a single row until auto-grow measures it, which made the
+  // content below jump up and back. Held at least this tall, it stays put.
+  editing = { id, state, h: heights.get(id) };
   state.focus();
   cx.notify();
 }
@@ -279,7 +286,7 @@ const textBox = (t, el, multi, look = {}) => el.w_full().px(look.mono ? 8 : 4).p
   .when(Boolean(look.mono), (el) => el.font_family(String(settings().font_family ?? "Menlo")))
   .when(Boolean(look.bg), (el) => el.bg(look.bg));
 const editor = (t, multi, look) => textBox(t, multi ? Textarea.new(editing.state) : Input.new(editing.state), multi, look)
-  .when(!multi, (el) => el.h(28)).bg(look?.bg ?? t.hover);
+  .when(!multi, (el) => el.h(28)).when(multi && Boolean(editing.h), (el) => el.min_h(editing.h)).bg(look?.bg ?? t.hover);
 
 // ---- Pieces ----
 
@@ -306,16 +313,16 @@ function pageIcon(ctx, icon, size = 16) {
 
 function person(ctx, p, size = 20) {
   const pic = cached(ctx.cx, p.avatar ?? p.avatar_url, `avatars/${p.id}${(p.avatar ?? p.avatar_url)?.match(/\.\w+$/)?.[0] ?? ""}`);
-  return h_flex().gap(6).items_center().flex_none()
-    .child(pic ? image(pic).size(size).rounded_full()
-      : div().size(size).rounded_full().bg(ctx.t.raised).flex().items_center().justify_center().text_size(size / 2).child((p.name ?? "?")[0]))
-    .child(div().text_size(13).text_color(ctx.t.foreground).child(p.name ?? "Unknown"));
+  return h_flex().gap(6).items_center().min_w(0)
+    .child(pic ? image(pic).size(size).flex_none().rounded_full()
+      : div().size(size).flex_none().rounded_full().bg(ctx.t.raised).flex().items_center().justify_center().text_size(size / 2).child((p.name ?? "?")[0]))
+    .child(div().min_w(0).truncate().text_size(13).text_color(ctx.t.foreground).child(p.name ?? "Unknown"));
 }
 
 const colorOf = (t, color) => t[ICON_COLORS[color]] ?? t.muted;
-const pill = (t, name, color) => h_flex().gap(5).items_center().px(6).rounded_full().bg(t.raised).flex_none()
-  .child(div().size(6).rounded_full().bg(colorOf(t, color)))
-  .child(div().text_size(12).text_color(t.foreground).child(name));
+const pill = (t, name, color) => h_flex().gap(5).items_center().px(6).rounded_full().bg(t.raised).min_w(0)
+  .child(div().size(6).flex_none().rounded_full().bg(colorOf(t, color)))
+  .child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name));
 const muted = (t, text) => div().text_size(13).text_color(t.dim).child(text);
 const msg = (t, text, color = t.muted) => div().px(4).py(6).text_size(12.5).text_color(color).child(text);
 // A turning ring beside the text. The near-invisible opacity loop keeps it repainting smoothly (as github-pr's does).
@@ -351,14 +358,18 @@ const openButton = (t, e, id) => div().id(id).size(26).rounded(6).bg(t.backgroun
 
 // ---- The page ----
 
-// Text that turns into an editor when clicked. md null: shown, not editable.
-function editableText(ctx, e, id, md, shown, multi, onSave, look) {
+// Each editable text's last laid-out height, for its editor's first frame.
+const heights = new Map();
+
+// Text that turns into an editor when clicked. md null: shown, not editable. oneLine: wraps, but Enter finishes.
+function editableText(ctx, e, id, md, shown, multi, onSave, look, oneLine = false) {
   const { t } = ctx;
   if (editing?.id === id) return editor(t, multi, look);
   const el = textBox(t, (multi ? div() : h_flex().items_center()).id(id).flex_1().min_w(0), multi, look).child(shown);
   if (md == null) return el;
   return el.cursor_text().hover((s) => s.bg(t.hover))
-    .on_click((_e, cx) => edit(id, md, multi, (v, cx) => onSave(v, cx), cx));
+    .when(multi, (el) => el.on_size_change((size) => heights.set(id, size.height)))
+    .on_click((_e, cx) => edit(id, md, multi, (v, cx) => onSave(v, cx), cx, oneLine));
 }
 
 function title(ctx, e) {
@@ -367,18 +378,21 @@ function title(ctx, e) {
   const md = name ? editableMd(prop.title) : null;
   return h_flex().gap(8).items_start()
     .child(div().pt(5).flex_none().child(pageIcon(ctx, e.task.icon, 18)))
-    .child(editableText(ctx, e, "task-title", md, div().text_color(t.foreground).child(e.task.title || "Untitled"), false,
-      (v, cx) => setProp(e, cx, name, { title: toRich(fromMd(v)) }), { size: 17, bold: true }))
+    .child(editableText(ctx, e, "task-title", md, div().text_color(t.foreground).child(e.task.title || "Untitled"), true,
+      (v, cx) => setProp(e, cx, name, { title: toRich(fromMd(v)) }), { size: 17, bold: true }, true))
     .child(div().flex_none().child(openButton(t, e, "task-open")));
 }
 
-// A dropdown of options (null while they load); pick(option, cx). multi keeps it open to pick more.
-function picker(ctx, id, trigger, options, pick, multi = false) {
+// A dropdown of options (list() gives them, or null while they load); pick(option, cx). multi keeps it
+// open to pick more. The list is only built while it's open: every render (each scroll frame) pays for it.
+function picker(ctx, id, trigger, list, pick, multi = false) {
   const { t, state } = ctx;
-  return Popover.new(id).anchor("top_left").open(state.open === id)
+  const open = state.open === id;
+  const options = open ? list() : null;
+  return Popover.new(id).anchor("top_left").open(open)
     .on_open_change((open, cx) => { state.open = open ? id : null; cx.notify(); })
     .trigger(trigger)
-    .content(div().pt(4).child(v_flex().id(`${id}-list`).w(220).max_h(320).overflow_y_scrollbar().p(4).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+    .content(!open ? div() : div().pt(4).child(v_flex().id(`${id}-list`).w(220).max_h(320).overflow_y_scrollbar().p(4).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_lg()
       .when(!options?.length, (el) => el.child(options ? msg(t, "No options") : spinning(t, "Loading…")))
       .children((options ?? []).map((o, i) => h_flex().id(`${id}-${i}`).h(28).px(8).gap(8).rounded(6).items_center().cursor_pointer()
         .when(Boolean(o.on), (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
@@ -386,10 +400,11 @@ function picker(ctx, id, trigger, options, pick, multi = false) {
         .child(o.view)))));
 }
 
-const valueBox = (t, id) => h_flex().id(id).flex_1().min_w(0).min_h(28).px(4).gap(6).flex_wrap().items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover));
+// One line: what doesn't fit is cut off with an ellipsis.
+const valueBox = (t, id) => h_flex().id(id).flex_1().min_w(0).min_h(28).px(4).gap(6).overflow_hidden().items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover));
 
 // A value's first line is the key's 28px row, so the two line up at the top.
-const line = (el) => h_flex().min_h(28).px(4).items_center().child(el);
+const line = (el) => h_flex().min_h(28).px(4).items_center().min_w(0).child(el.min_w(0).truncate());
 
 // One property's value, editable where Notion's API allows.
 function propValue(ctx, e, name, p) {
@@ -398,7 +413,7 @@ function propValue(ctx, e, name, p) {
   const v = p[p.type];
   const set = (value, cx) => setProp(e, cx, name, { [p.type]: value });
   const options = () => e.schema[name]?.[p.type]?.options ?? [];
-  const textProp = (shown, md, toValue) => editableText(ctx, e, id, md, div()
+  const textProp = (shown, md, toValue) => editableText(ctx, e, id, md, div().flex_1().min_w(0).truncate()
     .child(shown || muted(t, "Empty")), false, (s, cx) => {
     try { set(toValue(s.trim()), cx); } catch (err) { e.error = String(err?.message ?? err); }
   });
@@ -406,12 +421,12 @@ function propValue(ctx, e, name, p) {
     case "status":
     case "select":
       return picker(ctx, id, valueBox(t, `${id}-box`).child(v ? pill(t, v.name, v.color) : muted(t, "Empty")),
-        [...(p.type === "select" && v ? [{ view: muted(t, "Clear"), clear: true }] : []),
+        () => [...(p.type === "select" && v ? [{ view: muted(t, "Clear"), clear: true }] : []),
           ...options().map((o) => ({ ...o, on: o.name === v?.name, view: pill(t, o.name, o.color) }))],
         (o, cx) => { p[p.type] = o.clear ? null : o; set(o.clear ? null : { name: o.name }, cx); });
     case "multi_select":
       return picker(ctx, id, valueBox(t, `${id}-box`).children(v.length ? v.map((o) => pill(t, o.name, o.color)) : [muted(t, "Empty")]),
-        options().map((o) => ({ ...o, on: v.some((x) => x.name === o.name), view: pill(t, o.name, o.color) })),
+        () => options().map((o) => ({ ...o, on: v.some((x) => x.name === o.name), view: pill(t, o.name, o.color) })),
         (o, cx) => {
           p.multi_select = o.on ? v.filter((x) => x.name !== o.name) : [...v, o];
           set(p.multi_select.map((x) => ({ name: x.name })), cx);
@@ -419,7 +434,7 @@ function propValue(ctx, e, name, p) {
     case "people": {
       if (ctx.state.open === id) loadUsers(ctx.cx, e.token);
       return picker(ctx, id, valueBox(t, `${id}-box`).children(v.length ? v.map((u) => person(ctx, u, 18)) : [muted(t, "Empty")]),
-        users && users.map((u) => ({ ...u, on: v.some((x) => x.id === u.id), view: person(ctx, u, 18) })),
+        () => users && users.map((u) => ({ ...u, on: v.some((x) => x.id === u.id), view: person(ctx, u, 18) })),
         (u, cx) => {
           p.people = u.on ? v.filter((x) => x.id !== u.id) : [...v, u];
           set(p.people.map((x) => ({ id: x.id })), cx);
@@ -443,7 +458,7 @@ function propValue(ctx, e, name, p) {
     case "date":
       return datePicker(ctx, id, v, (date, cx) => { p.date = date; set(date && { start: date.start, end: date.end }, cx); });
     case "relation":
-      return h_flex().flex_1().min_w(0).min_h(28).px(4).gap(6).flex_wrap().items_center()
+      return h_flex().flex_1().min_w(0).min_h(28).px(4).gap(6).overflow_hidden().items_center()
         .children(v.length ? v.map((r) => relatedPage(ctx, e, r.id)) : [muted(t, "Empty")]);
     case "unique_id":
       return line(muted(t, `${v.prefix ? `${v.prefix}-` : ""}${v.number}`));
@@ -524,7 +539,7 @@ function datePicker(ctx, id, v, set) {
       }
       cx.notify();
     })
-    .trigger(valueBox(t, `${id}-box`).child(v ? div().text_size(13).text_color(t.foreground).child(dateText(v)) : muted(t, "Empty")))
+    .trigger(valueBox(t, `${id}-box`).child(v ? div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(dateText(v)) : muted(t, "Empty")))
     .content(cal ? div().pt(4).child(calendar(t, id, cal, v, state.timeError,
       (day, cx) => { commit(day, cx); if (!state.timeError) close(); cx.notify(); },
       (cx) => { close(); set(null, cx); cx.notify(); })) : div());
@@ -602,7 +617,7 @@ function relatedPage(ctx, e, id) {
   }
   const { t } = ctx;
   const known = r && r !== "loading";
-  return h_flex().id(`rel-${id}`).gap(6).px(6).rounded(6).bg(t.raised).items_center().max_w(260)
+  return h_flex().id(`rel-${id}`).gap(6).px(6).rounded(6).bg(t.raised).items_center().min_w(0).max_w(260)
     .when(Boolean(known?.task), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => provider.open(r.task)))
     .child(div().text_size(12).text_color(t.dim).flex_none().child(known ? r.key : "…"))
     .when(Boolean(known), (el) => el.child(div().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.title)));
@@ -645,7 +660,7 @@ function properties(ctx, e) {
     .when(addable.length > 0, (el) => el.child(h_flex().pt(6).child(picker(ctx, "add-property",
       h_flex().id("add-property-button").h(28).px(10).gap(6).items_center().rounded(6).border_1().border_color(t.input)
         .cursor_pointer().text_size(12.5).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).child("+ Add property"),
-      addable.map(([name, p]) => ({ name, p, view: div().text_size(13).child(name) })),
+      () => addable.map(([name, p]) => ({ name, p, view: div().text_size(13).child(name) })),
       (o, cx) => add([o.name, o.p], cx)))));
 }
 
@@ -689,6 +704,8 @@ function addBlock(e, md, cx) {
 }
 
 const HEADING = { heading_1: 18, heading_2: 16, heading_3: 14.5 };
+// Markdown that renders differently from its own text.
+const MARKUP = /[*_`~[\]<>\\]|https?:\/\//;
 
 function blockView(ctx, e, b, number) {
   const { t } = ctx;
@@ -699,8 +716,9 @@ function blockView(ctx, e, b, number) {
     const md = code ? plain(body.rich_text) : editableMd(body.rich_text);
     const text = md ?? plain(body.rich_text);
     const size = HEADING[b.type] ?? 13;
-    const shown = code || md == null ? div().text_color(t.foreground).child(text)
-      : !text ? div().h(20)
+    // Plain text is a plain div: a markdown view costs far more to lay out and paint on every scroll frame,
+    // so it's kept for text that has formatting or links.
+    const shown = code || md == null || !MARKUP.test(text) ? div().text_color(t.foreground).child(text || " ")
       : TextView.markdown(`md-${b.id}`, text).text_size(size).line_height(lineHeight(size));
     content = editableText(ctx, e, `block-${b.id}`, b.id.startsWith("new-") ? null : md, shown, true,
       (v, cx) => saveBlockText(e, b, v, cx), code ? { size: 12, mono: true, bg: t.raised } : { size, bold: Boolean(HEADING[b.type]) });
