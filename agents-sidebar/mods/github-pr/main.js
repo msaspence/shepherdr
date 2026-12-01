@@ -745,7 +745,7 @@ function tabView(t, prs, ctx, loading) {
 }
 
 // Unlinks the PR from this agent (it stays unlinked, even if it's the agent's branch's).
-const removeButton = (t, pr, ctx) => smallButton(t, `rm-${pr.number}`, "unlink", "Unlink from agent", (_e, cx) => {
+const removeButton = (t, pr, ctx) => smallButton(t, `rm-${pr.number}`, "unlink", "Unlink PR", (_e, cx) => {
   cx.stop_propagation();
   const term = ctx.agent?.terminal;
   if (!term) return;
