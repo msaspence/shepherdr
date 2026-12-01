@@ -154,7 +154,7 @@ export function commentCard(t, c, { w, ml = 0, bar = false }) {
           : `${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}`))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`${c.at ? ago(c.at) : ""}${!c.sent ? " · not sent yet" : c.resolved ? " · Resolved" : ""}`))
         .child(action))
-      .child(div().w_full().flex_none().whitespace_normal().line_height(LINE_H).text_color(c.resolved ? t.dim : t.foreground).child(c.text))));
+      .child(div().w_full().flex_none().whitespace_normal().line_height(`${LINE_H}px`).text_color(c.resolved ? t.dim : t.foreground).child(c.text))));
 }
 
 // Which of a card's actions `x` is on (at its header's right end): "edit", "remove", "resolve" or null.
