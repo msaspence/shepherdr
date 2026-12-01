@@ -160,6 +160,39 @@ export function diffRows(lines) {
   });
 }
 
+// The lines between hunks, from the file after the change (`text`, its lines; null: not loaded, rows as they are).
+// `shown`: [[from, to]] new line numbers revealed. Each hidden run left is one "@" row with `gap: { s, e, up, down }`
+// (its expand buttons: down reveals its top, under the hunk above; up its bottom, over the hunk below), carrying the
+// header of the hunk under it. A run revealed in full is just context lines, so its hunks join.
+export function expandRows(rows, text, shown) {
+  if (!text || rows[0]?.kind !== "@") return rows;
+  const isShown = (n) => shown.some(([a, b]) => n >= a && n <= b);
+  const out = [];
+  // New lines s..e, old numbers offset by delta; `header`: the hunk's row under them (null at the end of the file).
+  const gap = (s, e, delta, header) => {
+    for (let n = s; n <= e;) {
+      if (isShown(n)) { out.push({ kind: " ", old: n + delta, number: n, text: untab(text[n - 1] ?? "") || " " }); n++; continue; }
+      let m = n;
+      while (m < e && !isShown(m + 1)) m++;
+      out.push({ kind: "@", text: m === e && header ? header.text : "", gap: { s: n, e: m, down: n > 1, up: m < text.length } });
+      n = m + 1;
+    }
+  };
+  let end = 0, delta = 0; // the last hunk's last new line, and old minus new after it
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], m = r.kind === "@" && /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?/.exec(r.text);
+    if (!m) { out.push(r); continue; }
+    const oc = m[2] == null ? 1 : +m[2], nc = m[4] == null ? 1 : +m[4];
+    const ob = oc ? +m[1] : +m[1] + 1, nb = nc ? +m[3] : +m[3] + 1; // an empty side's number is the line before
+    gap(end + 1, nb - 1, ob - nb, r);
+    // At the file's start, nothing is hidden above it: its header stays as it is.
+    if (nb === 1) out.push(r);
+    end = nb + nc - 1; delta = ob + oc - (nb + nc);
+  }
+  gap(end + 1, text.length, delta, null);
+  return out;
+}
+
 // Side by side: each run of removed lines beside the added lines after it.
 export function splitRows(rows) {
   const out = [];
@@ -267,6 +300,17 @@ export function lineOf(r, side, mode) {
   if (mode === "split") return r.kind !== "pair" ? null : side === "old" ? r.left?.old ?? null : r.right?.number ?? null;
   if (r.kind === "@" || r.kind === "") return null;
   return (r.number != null ? "new" : "old") === side ? r.number ?? r.old : null;
+}
+
+// A hidden run's expand buttons, left to right: [icon, from, to] (the lines each reveals). A run of at most a step
+// is one button for all of it.
+const EXPAND = 20, EXPAND_W = 32;
+export function expandButtons({ s, e, up, down }) {
+  if (e - s + 1 <= EXPAND) return [[ICON("chevrons-up-down"), s, e]];
+  return [
+    ...(down ? [[CHROME("chevron-down"), s, s + EXPAND - 1]] : []),
+    ...(up ? [[ICON("chevron-up"), e - EXPAND + 1, e]] : []),
+  ];
 }
 
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
@@ -400,20 +444,40 @@ class Changes {
   }
 
   async loadDiff(root, a, b, path, key) {
+    const file = this.files.find((f) => f.path === path);
+    // The file after the change, for the lines between hunks (none to show in an added or deleted file).
+    const whole = file && file.status === "M" && !file.binary
+      ? git(root, ["cat-file", "-p", `${b}:${path}`]).then((s) => clip(s.replace(/\n$/, "").split("\n")), () => null) : null;
     const out = await git(root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", a, b, "--", path]).catch((e) => `!${e.message}`);
     const all = out.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
-    const file = this.files.find((f) => f.path === path);
     const lines = out.startsWith("!") ? ["Cannot show this diff: " + out.slice(1)]
       : first < 0 ? [file?.binary ? "Binary file changed" : "No text changes"] : all.slice(first);
+    const text = await whole;
     if (this.sel !== path) return; // picked another file meanwhile: its own load shows it
-    this.setDiff(key, clip(lines), path);
+    this.setDiff(key, clip(lines), path, text);
   }
 
-  setDiff(key, lines, path) {
+  // text: the file after the change, as lines, for expanding the context (null: none, as for a PR's patch).
+  setDiff(key, lines, path, text = null) {
     if (key !== this.diffKey) this.sx = 0; // a new diff starts at its left
     this.diffKey = key;
     this.diffPath = path ?? null; // the diff pane shows this file, not this.sel, until the picked one's diff is in
-    this.rows = highlight(diffRows(lines), path && langOf(path));
+    this.diffLines = lines; this.diffText = text;
+    // The context revealed is the file's: kept while it changes under the agent, dropped for another file.
+    if (this.revealed?.path !== this.diffPath) this.revealed = { path: this.diffPath, ranges: [] };
+    this.buildRows();
+  }
+
+  // Reveals new lines from..to of the diff's file (an expand button).
+  reveal(from, to, cx) {
+    this.revealed.ranges.push([from, to]);
+    this.buildRows();
+    cx.notify();
+  }
+
+  buildRows() {
+    const path = this.diffPath;
+    this.rows = highlight(expandRows(diffRows(this.diffLines), this.diffText, this.revealed.ranges), path && langOf(path));
     this.pairs = null;
     this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
     this.gutterChars = Math.max(3, String(Math.max(0, ...this.rows.map((r) => r.number ?? r.old ?? 0))).length);
@@ -651,7 +715,12 @@ class Changes {
     const code = (r) => !r.tokens ? div().flex_1().min_w(0).overflow_hidden().child(div().ml(-sx).whitespace_nowrap().child(r.text))
       : h_flex().flex_1().min_w(0).overflow_hidden().child(h_flex().flex_none().ml(-sx).children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
         .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s))));
-    const hunk = (r) => div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text);
+    // A hunk's header; over hidden lines, their expand buttons first (EXPAND_W each: expandAt finds them by x).
+    const hunk = (r) => !r.gap ? div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text)
+      : h_flex().w_full().h(height).flex_none().items_center().bg(t.raised).text_color(t.dim)
+        .children(expandButtons(r.gap).map(([icon]) => div().w(EXPAND_W).h_full().flex_none().flex().items_center().justify_center()
+          .cursor_pointer().text_color(t.accent).child(svg(icon).size(14))))
+        .child(div().flex_1().min_w(0).px(8).truncate().child(r.text || `${r.gap.e - r.gap.s + 1} hidden lines`));
     const unified = (r, i) => r.kind === "@" || r.kind === "" ? hunk(r)
       : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old, r.number != null ? "new" : "old", i)).child(code(r))
         .when(Boolean(inPick(r.number != null ? "new" : "old", r.number ?? r.old)), (e) => e.bg(t.accent + "26"));
@@ -720,7 +789,7 @@ class Changes {
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
     const extraItem = (key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) });
     const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
-      : [{ key: String(it.i), i: it.i }, ...after(it.i).map(extraItem)]))];
+      : [{ key: String(it.i), i: it.i, click: rows[it.i].gap && ((cx, x) => this.expandAt(rows[it.i].gap, x, cx)) }, ...after(it.i).map(extraItem)]))];
     // Measured heights, by key, for this width (a new width measures again).
     if (this.measured?.w !== W) this.measured = { w: W, h: {} };
     const measured = this.measured.h;
@@ -746,6 +815,12 @@ class Changes {
   openInVSCode(path) {
     const line = this.rows.find((r) => r.kind === "+")?.number ?? this.rows.find((r) => r.number != null)?.number ?? 1;
     exec("code", ["-g", `${this.root}/${path}:${line}`, this.root]).catch(() => {});
+  }
+
+  // A press on a hidden run's row: the expand button under x, if any.
+  expandAt(gap, x, cx) {
+    const b = expandButtons(gap)[Math.floor(x / EXPAND_W)];
+    if (b) this.reveal(b[1], b[2], cx);
   }
 
   // A list row clicked (a comment, a PR thread, the form): its click with where the press was in it, x from the
@@ -980,6 +1055,15 @@ export function check() {
   if (trs !== "0src/,1lib/,2src/lib/a.js,2src/lib/b.js,1src/c.js,0x/y/,0top.md") throw new Error(`treeRows: ${trs}`);
   if (lineOf(rows[2], "old") !== 11 || lineOf(rows[2], "new") !== null || lineOf(rows[1], "new") !== 10 || lineOf(rows[0], "new") !== null)
     throw new Error("lineOf: unified");
+  // A 3-line hunk at 10-13 of a 40-line file: hidden 1-9 (up only), then 14-40 (down only) after.
+  const text = Array.from({ length: 40 }, (_, i) => `l${i + 1}`);
+  const ex = expandRows(diffRows(["@@ -10,3 +10,4 @@ fn", " a", "-b", "+B", "+C", " d"]), text, []);
+  const gaps = ex.filter((r) => r.gap).map((r) => `${r.gap.s}-${r.gap.e}${r.gap.down ? "d" : ""}${r.gap.up ? "u" : ""}${r.text ? "h" : ""}`).join();
+  if (gaps !== "1-9uh,14-40d" || ex.length !== 7) throw new Error(`expandRows: ${gaps}`);
+  const ex2 = expandRows(diffRows(["@@ -10,3 +10,4 @@ fn", " a", "-b", "+B", "+C", " d"]), text, [[1, 9], [14, 15]]);
+  if (ex2[0].number !== 1 || ex2[0].old !== 1 || ex2[9].text !== "a" || ex2[14].old !== 13 || ex2[14].number !== 14 || ex2[16].gap?.s !== 16 || ex2.length !== 17)
+    throw new Error(`expandRows: revealed ${JSON.stringify(ex2.map((r) => [r.kind, r.old, r.number]))}`);
+  if (expandButtons({ s: 16, e: 40, down: true, up: false }).map((b) => b.slice(1).join("-")).join() !== "16-35") throw new Error("expandButtons");
   const pairs = splitRows(rows);
   if (pairs.length !== 5 || pairs[2].left?.text !== "b" || pairs[2].right?.text !== "B" || pairs[3].left || pairs[3].right?.text !== "C")
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
