@@ -190,14 +190,20 @@ const resolvedTag = (t, th) => th.threadId && h_flex().flex_none().gap(4).items_
 // A thread in full: its file and line, then each comment under its author. With reply ({ store, pr }), a Reply row
 // under it that opens a text box in place. tag: its resolved state beside the file (not when its row shows it).
 // The file and line, with reply.agent, open the Changes tab there (reply.close: the popup, first).
+// A thread's file and line (text), opening the Changes tab at its comment when there's an agent to show it for
+// (close: a popup to shut first).
+function whereLink(t, id, th, text, agent, pr, close = null) {
+  const jump = th.path && agent && pr && globalThis.contextPanel?.["changes-shepherdr"]?.goto;
+  return div().id(id).min_w(0).truncate().child(text)
+    .when(Boolean(jump), (el) => stop(el.cursor_pointer().hover((s) => s.text_color(t.foreground).underline()).tooltip("Show in Changes")
+      .on_click((_e, cx) => { cx.stop_propagation(); close?.(); jump(agent, pr.url, th.path, th.line, th.side); })));
+}
+
 function threadBody(t, th, id, reply = null, tag = true) {
-  const jump = th.path && reply?.agent && globalThis.contextPanel?.["changes-shepherdr"]?.goto;
   return v_flex().gap(10).p(6)
     .when(Boolean(th.path), (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
       .child(icon("file", t.dim, 12))
-      .child(div().id(`where-${id}`).min_w(0).truncate().child(where(th))
-        .when(Boolean(jump), (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground).underline()).tooltip("Show in Changes")
-          .on_click((_e, cx) => { cx.stop_propagation(); reply.close?.(); jump(reply.agent, reply.pr.url, th.path, th.line); })))
+      .child(whereLink(t, `where-${id}`, th, where(th), reply?.agent, reply?.pr, reply?.close))
       .child(div().flex_1())
       .when(tag, (el) => el.child(resolvedTag(t, th) || div()))))
     .children(th.comments.map((c, i) => v_flex().gap(4)
@@ -416,14 +422,17 @@ function commentList(v, threads, scope, back = "Comments", pr = null) {
   return v_flex().gap(2).children(threads.flatMap((th, i) => {
     const id = `${scope}-${th.id}`;
     const [first, ...rest] = th.comments;
-    const meta = [first.login, th.path && `${th.path.split("/").pop()}${lineRange(th.start, th.line)}`, rest.length && replies(rest.length)];
+    const file = th.path && `${th.path.split("/").pop()}${lineRange(th.start, th.line)}`;
     const head = (el) => el.py(4).items_start()
       .child(div().mt(1).flex_none().child(avatar(t, first.avatar, first.login)))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().truncate().text_size(12.5).text_color(th.resolved ? t.dim : t.foreground).child(first.snippet))
         .child(h_flex().gap(8).items_center()
           .when(Boolean(th.threadId), (el) => el.child(resolvedTag(t, th)))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(meta.filter(Boolean).join(" · ")))));
+          .child(h_flex().flex_1().min_w(0).gap(4).text_size(11).text_color(t.dim)
+            .child(div().flex_none().child(first.login))
+            .when(Boolean(file), (el) => el.child("·").child(whereLink(t, `cw-${id}`, th, file, v.agent, pr)))
+            .when(rest.length > 0, (el) => el.child("·").child(div().flex_none().child(replies(rest.length)))))));
     const row = v.inline ? expander(v, id, head, () => threadBody(t, th, id, pr && { store: (v.state.replies ??= {}), pr, agent: v.agent, reveal: v.reveal }, false))
       : head(entry(t, `c-${id}`, (_e, cx) => openPopup(v, { kind: "thread", items: threads, index: i, pr: pr && prRef(pr) }, back, threadLines(th), cx))).child(icon("chevron-right", t.dim, 12));
     return [row];

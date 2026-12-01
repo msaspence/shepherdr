@@ -892,14 +892,14 @@ class Changes {
   }
 }
 
-// Shows a PR's files here, at a file and line (path and line may be null), for the agent with this terminal: its
-// panel switches to this tab (on GOTO), and its view takes the jump on its next render. Called from a click (the
-// scroll handles are made here: a render can't make them).
+// Shows a PR's files here, at a file and line (path and line may be null; side: GitHub's LEFT or RIGHT), for the
+// agent with this terminal: its panel switches to this tab (on GOTO), and its view takes the jump on its next render.
+// Called from a click (the scroll handles are made here: a render can't make them).
 const GOTO = "agents-sidebar.changes-goto";
-const gotos = new Map(); // terminal -> { scope, path, line, scroll, xscroll }
-function goto(terminal, prUrl, path, line) {
+const gotos = new Map(); // terminal -> { scope, path, line, side, scroll, xscroll }
+function goto(terminal, prUrl, path, line, side = null) {
   if (!terminal) return;
-  gotos.set(terminal, { scope: `pr:${prUrl}`, path, line, scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
+  gotos.set(terminal, { scope: `pr:${prUrl}`, path, line, side: side === "LEFT" ? "old" : "new", scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
   setShared(GOTO, { agent: terminal, tab: MOD, at: Date.now() });
 }
 
