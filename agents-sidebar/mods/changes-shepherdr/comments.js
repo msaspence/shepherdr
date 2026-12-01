@@ -127,12 +127,14 @@ export function formHit(x, w, send = "Send to chat") {
   return null;
 }
 
-const ACTION_W = 84, HEAD_H = 24, LINE_H = 18, ICON_GAP = 4;
+const HEAD_H = 24, LINE_H = 20, ICON_GAP = 4; // LINE_H: pinned on the text, so the card's height matches it
+const ICONS_W = 2 * HEAD_H + ICON_GAP; // an unsent comment's pencil and trash can
+const resolveLabel = (c) => (c.resolved ? "Unresolve" : "Resolve");
 const ago = (at) => {
   const s = (Date.now() - at) / 1000;
   return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 };
-export const cardHeight = (c, w) => 8 + 16 + 2 + HEAD_H + 4 + textLines(c.text, w) * LINE_H;
+export const cardHeight = (c, w) => 8 + 8 + 12 + 2 + HEAD_H + 4 + textLines(c.text, w) * LINE_H;
 const ICON = (name) => `mods/changes-shepherdr/${name}.svg`;
 
 // A kept comment, under its last line: its lines, when, its text, and its actions: a pencil (edit) and a trash can
@@ -141,24 +143,24 @@ const iconBtn = (t, name) => div().w(HEAD_H).h(HEAD_H).flex().flex_none().items_
   .bg(t.raised).text_color(t.muted).child(svg(ICON(name)).size(13));
 export function commentCard(t, c, { w, ml = 0, bar = false }) {
   const action = !c.sent
-    ? h_flex().w(ACTION_W).flex_none().gap(ICON_GAP).justify_end().child(iconBtn(t, "pencil")).child(iconBtn(t, "trash"))
-    : div().w(ACTION_W).h(HEAD_H).flex().flex_none().items_center().justify_center().rounded(6).cursor_pointer()
-      .bg(t.raised).text_color(t.foreground).child(c.resolved ? "Unresolve" : "Resolve");
+    ? h_flex().w(ICONS_W).flex_none().gap(ICON_GAP).justify_end().child(iconBtn(t, "pencil")).child(iconBtn(t, "trash"))
+    : div().w(btnW(resolveLabel(c))).h(HEAD_H).flex().flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+      .bg(t.raised).text_size(12).text_color(t.foreground).child(resolveLabel(c));
   return row(t, cardHeight(c, w), w, ml, bar, div().py(4)
-    .child(font(v_flex().size_full().overflow_hidden().px(INNER).py(8).gap(4).rounded(8).border_1().border_color(t.border).bg(t.chrome))
+    .child(font(v_flex().size_full().overflow_hidden().px(INNER).pt(8).pb(12).gap(4).rounded(8).border_1().border_color(t.border).bg(t.chrome))
       .child(h_flex().h(HEAD_H).flex_none().gap(8).items_center().text_size(11.5)
         .child(svg(ICON("message")).size(12).flex_none().text_color(c.resolved ? t.dim : t.accent))
         .child(div().flex_none().text_color(t.muted).child(c.start == null ? "Whole file"
           : `${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}`))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`${c.at ? ago(c.at) : ""}${!c.sent ? " · not sent yet" : c.resolved ? " · Resolved" : ""}`))
         .child(action))
-      .child(div().w_full().flex_none().whitespace_normal().text_color(c.resolved ? t.dim : t.foreground).child(c.text))));
+      .child(div().w_full().flex_none().whitespace_normal().line_height(LINE_H).text_color(c.resolved ? t.dim : t.foreground).child(c.text))));
 }
 
 // Which of a card's actions `x` is on (at its header's right end): "edit", "remove", "resolve" or null.
 export function actionHit(c, x, w) {
   const right = w - PAD - INNER;
-  if (c.sent) return x >= right - ACTION_W && x <= right ? "resolve" : null;
+  if (c.sent) return x >= right - btnW(resolveLabel(c)) && x <= right ? "resolve" : null;
   if (x >= right - HEAD_H && x <= right) return "remove";
   if (x >= right - 2 * HEAD_H - ICON_GAP && x < right - HEAD_H - ICON_GAP) return "edit";
   return null;
