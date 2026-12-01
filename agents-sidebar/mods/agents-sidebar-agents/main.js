@@ -123,14 +123,15 @@ function closeStrayDrawers() {
   setShared("agents-sidebar.drawer.instant", false);
 }
 
-export function openChatPeek(addr) {
+// asTab: straight on to the chat's tab (the parent's space; one already open is reused), as the chat menu's Open as a chat tab.
+export function openChatPeek(addr, asTab = false) {
   const t = terminals().find((x) => x.address === addr);
   const chat = t?.labels?.["herdr-chat.chat"];
   if (!chat) return false;
   run("overlay.close", { id: "terminal-peek" });
   if (shown) closeOverlay(shown);
   const provider = t.labels["herdr-chat.provider"];
-  shown = openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: addr, ...(provider ? { provider } : {}) } });
+  shown = openOverlay({ mod: "shepherdr-chat", kind: "dialog", width: 0.8, height: 0.8, props: { chat, peek: addr, ...(provider ? { provider } : {}), ...(asTab ? { then: "tab" } : {}) } });
   return true;
 }
 
@@ -194,8 +195,8 @@ export default class SideAgents extends Agents {
     run("pane.focus", this.order.find((a) => a.address === addr)?.pending ? { pane: addr } : { terminal: addr });
   }
 
-  peek(addr) {
-    if (!openChatPeek(addr)) super.peek(addr);
+  peek(addr, asTab = false) {
+    if (!openChatPeek(addr, asTab)) super.peek(addr);
   }
 
   // The drawer follows the pointer anywhere in the window (the rail's copy sees every move): it opens

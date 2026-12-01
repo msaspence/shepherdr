@@ -152,10 +152,10 @@ export default class Agents extends View {
     run("terminal.peek", { terminal: addr });
   }
 
-  // A sub-agent with a pane (a fork) opens as its parent does; one without is peeked.
+  // A sub-agent opens full screen as its parent does: its own pane if it has one, else its chat as a tab.
   openSub(addr) {
     const a = this.agentsByAddr.get(addr);
-    a ? focusAgent(a) : this.peek(addr);
+    a ? focusAgent(a) : this.peek(addr, true);
   }
 
   // Rename a row in place: Enter, leaving the field or clicking outside it saves, Escape cancels; "" goes back to its automatic name.
