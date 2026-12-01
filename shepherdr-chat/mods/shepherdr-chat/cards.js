@@ -156,7 +156,8 @@ function attachmentBody(it, a, i, c) {
   const t = c.t;
   const fix = Boolean(a.prompt);
   const gh = fix && a.url && /^https:\/\/github\.com\//.test(a.url);
-  const label = fix ? (a.url && (gh ? "View the check on GitHub" : "View the check's details")) : "Show in Changes";
+  const label = a.kind === "pr-comment" ? a.url && "View the comment on GitHub"
+    : fix ? (a.url && (gh ? "View the check on GitHub" : "View the check's details")) : "Show in Changes";
   const go = fix ? (a.url && ((_e, cx) => cx.open_url(a.url))) : c.revealComment && ((_e, cx) => c.revealComment(a, cx));
   // A fix prompt is plain lines (github-pr's fixPrompt): each its own paragraph, as markdown would join them.
   const sent = fix ? a.prompt.replace(/\n+/g, "\n\n") : `${commentWhere(a)}: ${a.text}`;

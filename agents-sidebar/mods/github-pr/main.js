@@ -124,17 +124,24 @@ const fixPrompt = (pr, ch) => [
   "Report what failed, the root cause, and what you changed.",
 ].join("\n");
 
-// A button that queues `item` for the agent's chat, as a chip in its composer; accent once it's queued.
+// The agent's chat (its tab), whether `id` is queued for it, and queueing an item: a chip in its composer.
+const chatTab = (agent) => agent && panes().find((p) => p.terminal === agent)?.tab;
+const isQueued = (tab, id) => (shared(COMMENTS)?.[tab] ?? []).some((c) => c.id === id);
+function queue(tab, item) {
+  const all = shared(COMMENTS) ?? {};
+  setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []), item] });
+}
+
+// A button that queues `item` for the agent's chat; accent once it's queued.
 function queueButton(t, id, agent, item, name, tip, queuedTip) {
-  const tab = panes().find((p) => p.terminal === agent)?.tab;
+  const tab = chatTab(agent);
   if (!tab) return div();
-  const queued = (shared(COMMENTS)?.[tab] ?? []).some((c) => c.id === item.id);
+  const queued = isQueued(tab, item.id);
   return stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
     .text_color(queued ? t.accent : t.muted).tooltip(queued ? queuedTip : tip)
     .when(!queued, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => {
       cx.stop_propagation();
-      const all = shared(COMMENTS) ?? {};
-      setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []), item] });
+      queue(tab, item);
       cx.notify();
     }))
     .child(svg(I(name)).size(14)));
@@ -153,17 +160,33 @@ function commentApi(url) {
   return kind === "discussion_r" ? `repos/${o}/${r}/pulls/comments/${id}`
     : kind === "issuecomment-" ? `repos/${o}/${r}/issues/comments/${id}` : `repos/${o}/${r}/pulls/${n}/reviews/${id}`;
 }
+// A thread goes by its first comment; the agent reads the rest.
 const commentPrompt = (pr, th, c) => {
   const api = commentApi(c.url);
   return [
     `${c.login} left a comment on PR ${pr.number ? `#${pr.number} ` : ""}(${pr.url})${th.path ? ` on ${where(th)}` : ""}: ${c.url}`,
-    `Fetch it before acting${api ? ` (gh api ${api})` : ""}, and read its whole thread, so you work from the latest version: it may have been edited or answered since.`,
-    "Then address it: make the change it asks for, or if you think it's wrong, say why with the evidence. Report what you did.",
+    `Fetch it before acting${api ? ` (gh api ${api})` : ""}, and read its whole thread with any replies, so you work from the latest version: it may have been edited or answered since.`,
+    "Follow the prompt this came with: if it asks a question about the comment or to plan first, do that and don't change code yet.",
+    "With no other ask, address it: make the change it asks for, or if you think it's wrong, say why with the evidence. Report what you did.",
   ].join("\n");
 };
-const commentButton = (t, id, agent, pr, th, c) => queueButton(t, id, agent,
-  { id: `comment:${c.url}`, kind: "pr-comment", label: `${c.login}${th.path ? ` on ${where(th)}` : ""}`, url: c.url, prompt: commentPrompt(pr, th, c) },
-  "message-share", "Send to chat", "Queued for the agent's next prompt");
+const threadRoot = (th) => th.comments.find((c) => c.url && !c.pending);
+const chatItem = (pr, th, c = threadRoot(th)) =>
+  ({ id: `comment:${c.url}`, kind: "pr-comment", label: `${c.login}${th.path ? ` on ${where(th)}` : ""}`, url: c.url, prompt: commentPrompt(pr, th, c) });
+// The thread's Fix button state for `agent`: null (no chat, or nothing sendable), "send" or "queued".
+const chatState = (agent, pr, th) => {
+  const tab = chatTab(agent), c = pr?.url && threadRoot(th);
+  return tab && c ? (isQueued(tab, `comment:${c.url}`) ? "queued" : "send") : null;
+};
+const sendToChat = (agent, pr, th, cx) => { queue(chatTab(agent), chatItem(pr, th)); cx.notify(); };
+const CHAT_LABEL = { send: "Fix", queued: "Queued" };
+// A thread's action (Reply, Resolve, Fix), outlined as the reply form's Cancel; `width` so a list row's click can be
+// placed. iconColor: the icon's, when not muted. off: shown but not pressable (dimmed).
+const act = (t, name, label, width, { iconColor = t.muted, off = false } = {}) => h_flex().w(width).h(26).px(8).gap(6).flex_none()
+  .items_center().justify_center().rounded(6).border_1().border_color(t.border).when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
+  .child(icon(name, off ? t.dim : iconColor, 12)).child(div().text_size(12).text_color(off ? t.dim : t.foreground).child(label));
+// Fix: its spanner the color of its text.
+const chatAct = (t, state) => act(t, "wrench", CHAT_LABEL[state], actW(CHAT_LABEL[state]), { iconColor: t.foreground, off: state === "queued" });
 
 // A menu/list row.
 const entry = (t, id, onClick) => h_flex().id(id).min_h(28).px(6).gap(8).items_center().rounded(6)
@@ -234,11 +257,12 @@ function threadBody(t, th, id, reply = null, tag = true, link = reply) {
     .children(th.comments.map((c, i) => v_flex().gap(4)
       .child(h_flex().gap(8).items_center()
         .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
-        .child(agoLink(t, `at-${id}-${i}`, c))
-        .when(Boolean(link?.agent && link?.pr && c.url && !c.pending), (el) => el.child(div().flex_1())
-          .child(commentButton(t, `chat-${id}-${i}`, link.agent, link.pr, th, c))))
+        .child(agoLink(t, `at-${id}-${i}`, c)))
       .child(div().child(TextView.markdown(`md-${id}-${i}`, mdBody(c.body)).text_size(12.5)))))
-    .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal)));
+    .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal, reply.agent)))
+    // No reply row (no store to reply from): Fix on its own.
+    .when(!reply && Boolean(chatState(link?.agent, link?.pr, th)), (el) => el.child(h_flex().pt(6)
+      .child(chatButton(t, `chat-${id}`, link.agent, link.pr, th))));
 }
 
 // A PR's id and address, as a popup needs them to reply.
@@ -323,16 +347,22 @@ function toggleResolved(th, cx) {
 // reveal (the context panel's ctx.reveal): Reply scrolls the form into view from where the Reply row was pressed.
 const FORM_H = 100; // the open form, about: its text box at 2 lines, its buttons, the thread's bottom padding
 let pressedAt = null; // the window y of the last Reply row pressed
-function replyArea(t, store, pr, th, id, reveal) {
+// Fix (outlined): queues the thread for the agent's chat, when it has one.
+const chatButton = (t, id, agent, pr, th) => {
+  const state = chatState(agent, pr, th);
+  return stop(chatAct(t, state).id(id).when(state === "send", (el) => el.on_click((_e, cx) => { cx.stop_propagation(); sendToChat(agent, pr, th, cx); })));
+};
+function replyArea(t, store, pr, th, id, reveal, agent = null) {
   const r = store[th.id];
   const err = resolveErrors.get(th.id);
   if (!r) return v_flex().pt(6).gap(4)
-    .child(h_flex().ml(-6).gap(2).items_center()
-      .child(entry(t, `reply-${id}`, (_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx); })
+    .child(h_flex().gap(6).items_center()
+      .child(act(t, "message", "Reply", actW("Reply")).id(`reply-${id}`)
         .on_mouse_down("left", (e) => { pressedAt = e.bounds?.y ?? null; })
-        .child(icon("message", t.dim, 12)).child(div().text_size(12).text_color(t.muted).child("Reply")))
-      .when(Boolean(th.threadId), (el) => el.child(entry(t, `resolve-${id}`, (_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })
-        .child(icon("check", t.dim, 12)).child(div().text_size(12).text_color(t.muted).child(resolveLabel(th))))))
+        .on_click((_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx); }))
+      .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th))).id(`resolve-${id}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })))
+      .when(Boolean(chatState(agent, pr, th)), (el) => el.child(chatButton(t, `chat-${id}`, agent, pr, th))))
     .when(Boolean(err), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(err)));
   return stop(v_flex().id(`reply-box-${id}`).pt(6).gap(6)
     .child(replyField(t, r))
@@ -363,7 +393,8 @@ function replyHeight(r, w) {
   const lines = (r.draft.value() || "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 6.8) / room)), 0);
   return Math.min(8, Math.max(2, lines)) * REPLY_LINE + 12 + 2; // its py(6) and border
 }
-export function threadListItems(store, pr, th, { w = 640, ml = 0 } = {}) {
+// agent: the agent's terminal, for Fix.
+export function threadListItems(store, pr, th, { w = 640, ml = 0, agent = null } = {}) {
   const r = store[th.id], ui = settings().ui_font ?? "Geist";
   // One slice of the card: top (rounded, open below), middle, or bottom (rounded, open above).
   const slice = (t, part, inner) => div().w_full().child(div().ml(ml).w(w).px(CARD_PAD).font_family(ui).text_size(12.5)
@@ -371,10 +402,6 @@ export function threadListItems(store, pr, th, { w = 640, ml = 0 } = {}) {
     .child(v_flex().w_full().px(CARD_INNER).bg(t.chrome).border_color(t.border).border_l_1().border_r_1()
       .when(part === "top", (e) => e.pt(10).rounded_t(8).border_t_1()).when(part === "bottom", (e) => e.pb(10).rounded_b(8).border_b_1())
       .child(inner)));
-  // Outlined, as the reply form's Cancel.
-  const act = (t, name, label, width) => h_flex().w(width).h(26).px(8).gap(6).flex_none().items_center().justify_center().rounded(6)
-    .border_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
-    .child(icon(name, t.muted, 12)).child(div().text_size(12).text_color(t.foreground).child(label));
   const left = CARD_PAD + CARD_INNER;
   // One row per comment (the first opens the card): a click on its time opens it on GitHub (agoAt places it).
   const items = th.comments.map((c, i) => ({ key: `t${th.id}-${c.id}`,
@@ -384,13 +411,15 @@ export function threadListItems(store, pr, th, { w = 640, ml = 0 } = {}) {
   if (!r) items.push({ key: `a${th.id}`,
     el: (t) => slice(t, "bottom", v_flex().pt(REPLY_GAP).gap(4)
       .child(h_flex().gap(6).items_center().child(act(t, "message", "Reply", actW("Reply")))
-        .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th))))))
+        .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th)))))
+        .when(Boolean(chatState(agent, pr, th)), (el) => el.child(chatAct(t, chatState(agent, pr, th)))))
       .when(resolveErrors.has(th.id), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(resolveErrors.get(th.id))))),
     click: (cx, x) => {
       const at = x - left;
-      const rw = actW("Reply"), sw = actW(resolveLabel(th));
+      const rw = actW("Reply"), sw = th.threadId ? actW(resolveLabel(th)) + 6 : 0, cx0 = rw + 6 + sw;
       if (at >= 0 && at <= rw) startReply(store, pr, th, cx);
-      else if (th.threadId && at > rw + 6 && at <= rw + 6 + sw) toggleResolved(th, cx);
+      else if (sw && at > rw + 6 && at <= rw + sw) toggleResolved(th, cx);
+      else if (chatState(agent, pr, th) === "send" && at > cx0 && at <= cx0 + actW(CHAT_LABEL.send)) sendToChat(agent, pr, th, cx);
     } });
   else items.push({ key: `w${th.id}`, h: REPLY_GAP + replyHeight(r, w), el: (t) => slice(t, "mid", div().pt(REPLY_GAP).child(replyField(t, r).h(replyHeight(r, w)))) },
     { key: `s${th.id}`,
@@ -646,15 +675,27 @@ const threadCount = (r) => {
 
 // A review in full: who and their verdict, what they wrote, then the threads they took part in.
 // Expanded in place (`inline`), its row above already says who, the verdict and the threads. link: threadBody's.
+// A review's own text, collapsed to a line by default (bots' summaries run long): a chevron row opens it.
+// Open ones by id, for this copy of the mod.
+const openReviewText = new Set();
+function reviewText(t, r, id) {
+  const open = openReviewText.has(id);
+  return v_flex().gap(4)
+    .child(entry(t, `rt-${id}`, (_e, cx) => { cx.stop_propagation(); open ? openReviewText.delete(id) : openReviewText.add(id); cx.notify(); })
+      .ml(-6).child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(open ? "Review summary" : snippet(r.body))))
+    .when(open, (el) => el.child(TextView.markdown(`md-${id}`, r.body).text_size(12.5)));
+}
+
 function reviewBody(t, r, id, inline = false, link = null) {
   return v_flex().gap(8).p(6)
     .when(!inline, (el) => el.child(h_flex().gap(8).items_center()
       .child(avatar(t, r.avatar, r.login)).child(div().font_semibold().child(r.login))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(verdictColor(t, r.state)).child(VERDICT[r.state] ?? ""))
       .when(Boolean(r.url), (el) => el.child(ghButton(t, `gh-${id}`, r.url)))))
-    .when(Boolean(r.body), (el) => el.child(div().when(!inline, (el) => el.pl(26)).child(TextView.markdown(`md-${id}`, r.body).text_size(12.5))))
+    .when(Boolean(r.body), (el) => el.child(div().when(!inline, (el) => el.pl(26)).child(reviewText(t, r, id))))
     .when(!inline && r.threads.length > 0, (el) => el.child(div().pt(4).text_size(11.5).text_color(t.dim).child(threadCount(r))))
-    .children(r.threads.map((th, i) => div().when(!inline || i > 0 || Boolean(r.body), (el) => el.border_t_1()).border_color(t.border).child(threadBody(t, th, `${id}-${th.id}`, null, true, link))));
+    .children(r.threads.map((th, i) => div().when(!inline || i > 0 || Boolean(r.body), (el) => el.border_t_1()).border_color(t.border).child(threadBody(t, th, `${id}-${th.id}`, link?.store ? link : null, true, link))));
 }
 
 // Reviewers, the ones that need you first: each one's verdict, the start of what they wrote, and their threads.
@@ -675,7 +716,10 @@ function reviewsMenu(v, pr) {
         .when(Boolean(meta), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(meta))))
       .child(div().mt(1).flex_none().child(reviewIcon(t, r.state)));
     if (!r.body && !r.threads.length) return head(entry(t, `rv-${id}`, null)).child(div().w(12)); // nothing more to show
-    if (v.inline) return expander(v, id, head, () => reviewBody(t, r, id, true, { agent: v.agent, pr }));
+    // In place: what they wrote, then its threads as the Comments row's collapsible rows.
+    if (v.inline) return expander(v, id, head, () => v_flex()
+      .when(Boolean(r.body), (el) => el.child(reviewBody(t, { ...r, threads: [] }, id, true)))
+      .when(r.threads.length > 0, (el) => el.child(commentList(v, r.threads, id, "Reviews", pr))));
     const lines = 2 + (r.body ? textLines(r.body) : 0) + r.threads.reduce((n, th) => n + threadLines(th), 0);
     return head(entry(t, `rv-${id}`, (_e, cx) => openPopup(v, { kind: "review", items: openable, index: openable.indexOf(r), prUrl: pr.url }, "Reviews", lines, cx))).child(icon("chevron-right", t.dim, 12));
   }));
@@ -1093,7 +1137,7 @@ export default class GithubPr extends View {
           .flex_1().min_w(0).child(icon("chevron-left", t.dim, 12)).child(div().flex_1().truncate().text_color(t.muted).child(p.back.title ?? "Back")))
         .when(n > 1, (el) => el.child(div().flex_none().px(4).text_size(11.5).text_color(t.dim).child(`${i + 1} of ${n}`))
           .child(step(i - 1, "chevron-left", "Previous")).child(step(i + 1, "chevron-right", "Next"))))
-      .child(p.kind === "review" ? reviewBody(t, this.items[i], `pop-${i}`, false, p.prUrl && { agent: p.back?.agent, pr: { url: p.prUrl }, close: () => closeOverlay(p.overlay) })
+      .child(p.kind === "review" ? reviewBody(t, this.items[i], `pop-${i}`, false, p.prUrl && { agent: p.back?.agent, pr: { url: p.prUrl }, store: this.replies, close: () => closeOverlay(p.overlay) })
         : threadBody(t, this.items[i], `pop-${i}`, p.pr && { store: this.replies, pr: p.pr, agent: p.back?.agent, close: () => closeOverlay(p.overlay) }));
   }
 }

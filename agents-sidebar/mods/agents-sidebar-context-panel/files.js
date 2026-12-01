@@ -129,7 +129,7 @@ export default class FilesWithComments extends Files {
       else if (hit === "cancel") this.endPick(cx);
     };
     const items = this.items(this.code.value(), found).flatMap((it) => {
-      if (it.th) return gh ? gh.threadListItems(store, it.pr, it.th, { w: W }) : [];
+      if (it.th) return gh ? gh.threadListItems(store, it.pr, it.th, { w: W, agent: this.agent()?.terminal }) : [];
       const after = shown.filter((c) => !c.old && c.end === it.n && !(pk && c.id === this.editing)).map((c) => ({ key: `c${c.id}`, el: () => ch.commentCard(t, c, { w: W }),
         click: (cx) => {
           const which = ch.actionHit(c, pressX(), W);

@@ -711,7 +711,7 @@ class Changes {
     const extraH = (key) => (key === "form" ? fh.top : key === "form-btns" ? fh.buttons : cardHeight(byId.get(key.slice(2)), W));
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
     const extraItem = (key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) });
-    const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml }).map(barred)
+    const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
       : [{ key: String(it.i), i: it.i }, ...after(it.i).map(extraItem)]))];
     // Measured heights, by key, for this width (a new width measures again).
     if (this.measured?.w !== W) this.measured = { w: W, h: {} };

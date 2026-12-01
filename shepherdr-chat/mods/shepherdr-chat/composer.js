@@ -73,7 +73,8 @@ export const skillToken = (s) => ({ id: `skill:${s.command}`, text: `/${s.comman
 
 // Code comments from the Changes and Files tabs (changes-shepherdr's comments.js), after the prompt.
 // A comment: { path, start, end, old, text }; `old`: line numbers from before the change.
-// Or a request from another mod (github-pr's failing-check spanner): { id, label, url, prompt }, sent as its prompt.
+// Or a request from another mod (github-pr's failing-check spanner, or a PR comment's send-to-chat with kind
+// "pr-comment"): { id, kind?, label, url, prompt }, sent as its prompt.
 export const COMMENTS = "chat.comments"; // tab -> [comment]
 export const FILE_COMMENTS = "agents-sidebar.file-comments"; // absolute path -> [comment]: the same comments, kept on their files
 export { commentWhere };

@@ -191,13 +191,17 @@ export const commentWhere = (c) => c.start == null ? `${c.path} (whole file)`
   : `${c.path}:${c.start === c.end ? c.start : `${c.start}-${c.end}`}${c.old ? " (before the change)" : ""}`;
 const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const unattr = (v) => v.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-export const fixBlock = (f) => `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
+// A PR comment (kind "pr-comment", github-pr's send-to-chat) goes in a <pr-comment> tag the same way: its prompt
+// points at the comment on GitHub, not its text, so the agent fetches the latest version.
+export const fixBlock = (f) => f.kind === "pr-comment"
+  ? `<pr-comment on="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</pr-comment>`
+  : `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
 
 // A sent message's own text, and the attachments withComments put after it.
 export function splitAttachments(text = "") {
   const fixes = [], comments = [];
-  let rest = text.replace(/\n*<fix-request check="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/fix-request>/g, (_m, label, url, prompt) => {
-    fixes.push({ label: unattr(label), url: url ? unattr(url) : null, prompt });
+  let rest = text.replace(/\n*<(fix-request|pr-comment) (?:check|on)="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/\1>/g, (_m, tag, label, url, prompt) => {
+    fixes.push({ ...(tag === "pr-comment" && { kind: "pr-comment" }), label: unattr(label), url: url ? unattr(url) : null, prompt });
     return "";
   });
   const m = /(?:^|\n\n)Comments on the code:\n(- [\s\S]*)$/.exec(rest);
@@ -231,13 +235,13 @@ export function hov(el, key, style) {
 
 // open: true/false shows a chevron (a sent message's chip opens in place); undefined: none.
 export function attachmentChip(id, t, a, { onClick, onRemove, open } = {}) {
-  const fix = Boolean(a.prompt);
+  const fix = Boolean(a.prompt), prc = a.kind === "pr-comment";
   return h_flex().id(id).flex_none().max_w(320).h(26).pl(8).pr(onRemove ? 6 : 8).gap(6).items_center().rounded(6).border_1().border_color(t.border)
     .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
     .when(Boolean(onClick), (el) => el.cursor_pointer().map((h) => hov(h, id, (s) => s.border_color(t.accent))).on_click(onClick))
     // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
-    .child(icon(fix ? "wrench" : "message-square", 12))
-    .child(div().flex_none().text_color(t.accent).child(fix ? "Fix" : commentWhere(a).split("/").pop()))
+    .child(icon(fix && !prc ? "wrench" : "message-square", 12))
+    .child(div().flex_none().text_color(t.accent).child(prc ? "PR comment" : fix ? "Fix" : commentWhere(a).split("/").pop()))
     .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
     .when(open != null, (el) => el.child(icon(open ? "chevron-up" : "chevron-down", 10)))
     .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).map((h) => hov(h, `${id}-x`, (s) => s.text_color(t.foreground).bg(t.hover)))
