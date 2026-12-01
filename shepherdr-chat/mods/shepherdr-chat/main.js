@@ -52,7 +52,7 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
-import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, spansText, skillsOf, uiScale, spinner, tildePath, typedText, unwrapHc } from "./util.js";
+import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, tildePath, typedText, unwrapHc } from "./util.js";
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -1800,6 +1800,22 @@ export default class HerdrChat extends View {
     cx.notify();
   }
 
+  // A wheel moved the timeline (its handler: the chat's cx). From the first one until the scroll stops, rows
+  // and code blocks are built without hover styles (scrollHover): the rows rebuild twice a scroll, not per frame.
+  wheeled(cx) {
+    if (this.hoverOff) return;
+    this.hoverOff = true;
+    this.frozenHover = scrollHover.live; // the control under the pointer now keeps its hover look
+    for (const v of this.codeViews.values()) cx.notify(v.entity);
+    const check = (cx) => {
+      if (this.timeline.scrolling()) return void cx.timer.after(100, check);
+      this.hoverOff = false;
+      for (const v of this.codeViews.values()) cx.notify(v.entity);
+      cx.notify();
+    };
+    cx.timer.after(160, check);
+  }
+
   hoverLater(want, cx) {
     this.hoverWant = want;
     // (A timer stamp, not a flag: the timer can be a retained row's, cancelled if that row's view goes.)
@@ -2573,6 +2589,8 @@ export default class HerdrChat extends View {
 
   renderChat(cx) {
     this.renders = (this.renders ?? 0) + 1;
+    scrollHover.off = Boolean(this.hoverOff);
+    scrollHover.frozen = this.hoverOff ? this.frozenHover : null;
     // Local edit: a held chat's text, saved for the folder (saveDraft). Here, not on the field's change event: a
     // set() (a recalled prompt, an @file, a command) doesn't fire that.
     const typed = this.composer.value;
@@ -2661,11 +2679,17 @@ export default class HerdrChat extends View {
     const timeline = this.timeline.view(rows, (r) => this.rowEl(r, c), {
       onNearTop: () => this.wantOlder(),
       thumb: alpha(t.muted, 0.35),
+      onWheel: (cx) => this.wheeled(cx),
     });
     this.syncRows(cx);
     return this.hud(root
       .child(div().relative().flex_1().min_h(0).flex().flex_col()
         .child(timeline)
+        // Scrolling: a bare cover on top holds the cursor (the topmost element's wins) at what it was when the
+        // scroll started, a hand over a control, else the arrow, while rows slide under it. No handlers: wheels
+        // and clicks still reach the timeline.
+        .when(Boolean(this.hoverOff), (e) => e.child(div().id("scroll-cursor").absolute().inset_0()
+          .map((c) => (this.frozenHover ? c.cursor_pointer() : c.cursor_default()))))
         // Scrolled up: a band of background at the bottom edge, so ↓ Latest sits on it, never on text.
         .when(!this.timeline.sticky, (e) => e.child(div().absolute().bottom(0).left(0).right(0).h(16).bg(alpha(t.background, 0.92)))))
       // ↓ Latest sits on the timeline's bottom edge, over the gap above the composer, not the text.
@@ -2730,7 +2754,7 @@ export default class HerdrChat extends View {
   rowGen(t) {
     const m = this.store.state.model;
     return JSON.stringify([t, monoFont(), this.colW(), this.cwd, this.caps()?.cost !== false, Math.floor(Date.now() / 30000),
-      [...this.expanded], [...this.full], [...this.copiedAt.keys()], [...this.groups], this.svgHover ?? null,
+      Boolean(this.hoverOff), this.frozenHover ?? null, [...this.expanded], [...this.full], [...this.copiedAt.keys()], [...this.groups], this.svgHover ?? null,
       [...this.svgSizes.values()].filter(Boolean).length, this.codeViews.size, m?.id ?? null, m?.name ?? null, this.modelNames?.size ?? 0]);
   }
 
@@ -2749,6 +2773,8 @@ export default class HerdrChat extends View {
   // RowView.render: the row as of the chat's latest render.
   rowBody(id) {
     const r = this.rowById?.get(id);
+    scrollHover.off = Boolean(this.hoverOff);
+    scrollHover.frozen = this.hoverOff ? this.frozenHover : null;
     return r ? this.column(row(r, this.rowCtx)) : div();
   }
 

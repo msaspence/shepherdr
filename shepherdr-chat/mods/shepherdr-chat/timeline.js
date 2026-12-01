@@ -112,7 +112,7 @@ export class Timeline {
 
   // items: the rows (rows.js); row(r): its element; onNearTop(): page older
   // items; thumb: the scrollbar's color (drawn at the pane's edge while scrolled up).
-  view(items, row, { onNearTop, thumb } = {}) {
+  view(items, row, { onNearTop, thumb, onWheel } = {}) {
     let total = 0;
     const offs = new Array(items.length);
     for (let i = 0; i < items.length; i++) {
@@ -183,6 +183,7 @@ export class Timeline {
       })
       .on_scroll_wheel((e, cx) => {
         this.wheelAt = Date.now();
+        onWheel?.(cx);
         const before = [this.top, this.sticky];
         this.scrollBy(e.delta.y / this.scale()); // window pt: the content follows the finger
         if (before[0] !== this.top || before[1] !== this.sticky) cx.notify();

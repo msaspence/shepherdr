@@ -216,16 +216,29 @@ export function splitAttachments(text = "") {
 
 // An attachment as a chip: a fix (wrench, "Fix", the check) or a comment (bubble, file:line, its text).
 // onClick: opens it; onRemove: a ✕ (the composer's, before it's sent).
+// While the chat scrolls, rows drop their hover styles (the content slides under the pointer and they'd flash).
+// Set by the chat that's building (main.js hoverOff), per render: copies share this module.
+export const scrollHover = { off: false, live: null, frozen: null };
+
+// `style` as the element's hover style. Its hover is recorded (scrollHover.live: one pointer, so one for the
+// app) without a render; while a scroll runs only the element hovered when it started (frozen) keeps the look.
+export function hov(el, key, style) {
+  el = el.on_hover((on) => { if (on) scrollHover.live = key; else if (scrollHover.live === key) scrollHover.live = null; });
+  if (!scrollHover.off) return el.hover(style);
+  if (key === scrollHover.frozen) style(el);
+  return el;
+}
+
 export function attachmentChip(id, t, a, { onClick, onRemove } = {}) {
   const fix = Boolean(a.prompt);
   return h_flex().id(id).flex_none().max_w(320).h(26).pl(8).pr(onRemove ? 6 : 8).gap(6).items_center().rounded(6).border_1().border_color(t.border)
     .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
-    .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click(onClick))
+    .when(Boolean(onClick), (el) => el.cursor_pointer().map((h) => hov(h, id, (s) => s.border_color(t.accent))).on_click(onClick))
     // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
     .child(icon(fix ? "wrench" : "message-square", 12))
     .child(div().flex_none().text_color(t.accent).child(fix ? "Fix" : commentWhere(a).split("/").pop()))
     .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
-    .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).hover((s) => s.text_color(t.foreground).bg(t.hover))
+    .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).map((h) => hov(h, `${id}-x`, (s) => s.text_color(t.foreground).bg(t.hover)))
       .on_click((_e, cx) => { cx.stop_propagation(); onRemove(cx); }).child(icon("x", 11))));
 }
 

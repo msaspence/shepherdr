@@ -13,7 +13,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, Scrollbar } from "gpui-base";
 import { theme } from "herdr";
-import { alpha, monoFont, uiScale } from "./util.js";
+import { alpha, monoFont, scrollHover, uiScale } from "./util.js";
 import { LINE_H, codeCard, markdown } from "./rich.js";
 
 export const owners = new Map(); // owner id → the chat view (main.js)
@@ -143,6 +143,9 @@ export class CodeView extends View {
 
   render() {
     const p = this.p;
+    const o = owners.get(p.owner);
+    scrollHover.off = Boolean(o?.hoverOff);
+    scrollHover.frozen = o?.hoverOff ? o.frozenHover : null;
     if (p.markdown != null) return markdown(p.id, p.markdown);
     const t = theme();
     const key = p.key;

@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, thumbnail, typedText, unwrapHc } from "./util.js";
+import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, thumbnail, typedText, unwrapHc } from "./util.js";
 import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
@@ -78,7 +78,7 @@ function actions(it, footer, c, { align = "start", text } = {}) {
   const t = c.t;
   const on = it && c.hover === it.id;
   const btn = (id, ic, tip, fn) => h_flex().id(id).h(22).w(24).items_center().justify_center().rounded(6).cursor_pointer()
-    .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(fn).child(icon(ic, 12.5));
+    .text_color(t.dim).map((h) => hov(h, id, (s) => s.bg(t.hover).text_color(t.foreground))).tooltip(tip).on_click(fn).child(icon(ic, 12.5));
   const acts = it ? h_flex().gap(2).items_center().opacity(on ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" })
     .child(div().id(`ts-${it.id}`).px(4).text_size(11).text_color(t.dim).tooltip(absTime(it.ts)).child(relTime(it.ts, c.now)))
     .when(on, (e) => e.child(copyButton(`msg:${it.id}`, text ?? it.text ?? "", c, { size: 12.5 }))
@@ -158,7 +158,7 @@ function skillPill(it, s, i, c) {
   const tip = [s.path ? s.path.replace(/^\/Users\/[^/]+/, "~") : `/${s.command}`, s.body ? (open ? "click to hide it" : "click to read it") : null].filter(Boolean).join(" · ");
   return h_flex().id(`skill-pill-${it.id}-${i}`).flex_none().h(22).px(7).gap(5).items_center().rounded(6)
     .bg(alpha(t.accent, 0.14)).text_color(t.accent).text_size(12).font_medium().tooltip(tip)
-    .when(Boolean(s.body), (e) => e.cursor_pointer().hover((x) => x.bg(alpha(t.accent, 0.22))).on_click((_e, cx) => c.toggle(key, cx)))
+    .when(Boolean(s.body), (e) => e.cursor_pointer().map((h) => hov(h, `skill-pill-${it.id}-${i}`, (x) => x.bg(alpha(t.accent, 0.22)))).on_click((_e, cx) => c.toggle(key, cx)))
     .child(icon("book", 12)).child(s.name)
     .when(Boolean(s.body), (e) => e.child(icon(open ? "chevron-up" : "chevron-down", 10)));
 }
@@ -178,7 +178,7 @@ function report(it, from, text, c) {
   return hoverable(v_flex(), it, c)
     .child(v_flex().id(`report-${it.id}`).w_full().rounded(10).border_1().border_color(t.border).bg(t.surface).overflow_hidden()
       .child(h_flex().id(`report-head-${it.id}`).h(30).px(10).gap(7).items_center().text_size(12).text_color(t.muted)
-        .when(long, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)))
+        .when(long, (e) => e.cursor_pointer().map((h) => hov(h, `report-head-${it.id}`, (s) => s.bg(t.hover))).on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)))
         .child(icon("corner-up-right", 12).text_color(t.dim))
         .child(div().flex_none().child("from"))
         .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(from))
@@ -216,7 +216,7 @@ export function thinking(it, c) {
   const label = it.streaming ? "Thinking…" : it.durationMs != null ? `Thought for ${duration(Math.max(1000, it.durationMs)).replace(/\.\d+s$/, "s")}` : "Thought";
   return v_flex()
     .child(h_flex().id(`think-${it.id}`).h(28).gap(6).items_center().rounded(6).px(4).cursor_pointer().text_size(12.5).text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.muted)).on_click((_e, cx) => c.toggle(it.id, cx))
+      .map((h) => hov(h, `think-${it.id}`, (s) => s.bg(t.hover).text_color(t.muted))).on_click((_e, cx) => c.toggle(it.id, cx))
       .child(icon(open ? "chevron-down" : "chevron-right", 12))
       .child(it.streaming
         ? div().flex_none().text_color(t.muted).child(label).loop("opacity", { from: 0.35, to: 1, period: 1400 })
@@ -257,7 +257,7 @@ export function toolTitle(it, d, c) {
     return h_flex().flex_1().min_w(0).gap(6).items_center()
       .child(div().flex_none().text_size(12.5).text_color(t.muted).child(VERB[d.type]))
       .child(div().id(`path-${it.id}`).min_w(0).truncate().font_family(c.mono).text_size(12.5).text_color(t.foreground).cursor_pointer()
-        .hover((s) => s.text_color(t.accent).text_decoration_1()).tooltip(`Open ${shown}`)
+        .map((h) => hov(h, `path-${it.id}`, (s) => s.text_color(t.accent).text_decoration_1())).tooltip(`Open ${shown}`)
         .on_click((_e, cx) => { cx.stop_propagation(); c.openFile(d.path, lineOf(d), cx); })
         .child(shown))
       .when(Boolean(rest) && !/^\s*$/.test(rest), (e) => e.child(div().flex_none().font_family(c.mono).text_size(12).text_color(t.dim).child(rest.trim())));
@@ -276,7 +276,7 @@ export function tool(it, c) {
   const title = toolTitle(it, d, c);
   const added = d.added ?? null, removed = d.removed ?? null;
   const head = h_flex().id(`tool-${it.id}`).h(34).px(10).gap(8).items_center().cursor_pointer()
-    .hover((s) => s.bg(t.hover)).on_click((_e, cx) => c.toggle(it.id, cx))
+    .map((h) => hov(h, `tool-${it.id}`, (s) => s.bg(t.hover))).on_click((_e, cx) => c.toggle(it.id, cx))
     .child(icon(TOOL_ICON[d.type] ?? "wrench", 13).text_color(t.dim))
     .child(title)
     .when(d.type === "edit" && (added != null || removed != null), (e) => e.child(h_flex().flex_none().gap(6).font_family(c.mono).text_size(11.5)
@@ -339,7 +339,7 @@ function group(r, c) {
   const open = c.groupOpen(r.id) ?? defaultOpen(r);
   const members = groupCards(r, open, c.children);
   const head = h_flex().id(`grp-${r.id}`).h(30).px(6).gap(7).items_center().rounded(8).cursor_pointer()
-    .text_size(12.5).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+    .text_size(12.5).text_color(t.muted).map((h) => hov(h, `grp-${r.id}`, (x) => x.bg(t.hover).text_color(t.foreground)))
     .on_click((_e, cx) => c.toggle(r.id, cx))
     .child(icon(open ? "chevron-down" : "chevron-right", 12).text_color(t.dim))
     .child(div().flex_none().max_w_full().truncate().child(s.text))
@@ -404,7 +404,7 @@ function agentCard(it, d, c) {
   const open = c.expanded.has(`kids:${it.id}`);
   const live = open ? [] : cardLive(it, c.children);
   const head = h_flex().id(`agent-${it.id}`).h(34).px(10).gap(8).items_center().cursor_pointer()
-    .hover((s) => s.bg(t.hover)).on_click((_e, cx) => c.toggle(`kids:${it.id}`, cx))
+    .map((h) => hov(h, `agent-${it.id}`, (s) => s.bg(t.hover))).on_click((_e, cx) => c.toggle(`kids:${it.id}`, cx))
     .child(icon("bot", 13).text_color(t.dim))
     .child(div().flex_none().text_size(12.5).text_color(t.muted).child("Agent"))
     .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(d.description || it.title || it.name))

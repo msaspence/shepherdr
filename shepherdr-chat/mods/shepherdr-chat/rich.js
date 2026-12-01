@@ -7,7 +7,7 @@
 import { div, image } from "gpui-kit";
 import { appHome } from "herdr";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { alpha, codeLine, homeRel, icon, plural, spinner } from "./util.js";
+import { alpha, codeLine, homeRel, icon, plural, hov, spinner } from "./util.js";
 import { SPACE } from "./space.js";
 
 export const CODE_CAP = 30; // lines shown before "Show all N lines"
@@ -96,7 +96,7 @@ export function copyButton(id, text, c, { size = 12, label = null } = {}) {
   const t = c.t;
   const done = c.copied(id);
   return h_flex().id(`copy-${id}`).h(22).px(6).gap(5).items_center().rounded(6).cursor_pointer()
-    .text_size(11.5).text_color(done ? t.ansi2 : t.dim).hover((s) => s.bg(t.hover).text_color(done ? t.ansi2 : t.foreground))
+    .text_size(11.5).text_color(done ? t.ansi2 : t.dim).map((h) => hov(h, `copy-${id}`, (s) => s.bg(t.hover).text_color(done ? t.ansi2 : t.foreground)))
     .tooltip(done ? "Copied" : "Copy").on_click((_e, cx) => c.copy(id, text, cx))
     .child(icon(done ? "check" : "copy", size)).when(Boolean(label), (e) => e.child(done ? "Copied" : label));
 }
@@ -123,7 +123,7 @@ export function codeCard(key, lang, code, lines, open, c) {
     .font_family(c.mono).text_size(12.5).line_height(`${LINE_H}px`).text_color(t.foreground);
   const foot = more > 0 || (full && n > CODE_CAP)
     ? h_flex().id(`code-more-${key}`).h(28).px(12).items_center().gap(6).border_t_1().border_color(c.line).cursor_pointer()
-      .text_size(11.5).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .text_size(11.5).text_color(t.muted).map((h) => hov(h, `code-more-${key}`, (s) => s.bg(t.hover).text_color(t.foreground)))
       .on_click((_e, cx) => c.toggle(`code:${key}`, cx))
       .child(icon(full ? "chevron-up" : "chevron-down", 12))
       .child(full ? (more > 0 ? `Showing ${shown.length} of ${n} lines · copy for the rest` : "Show less") : `Show all ${n} lines`)
@@ -143,10 +143,10 @@ function mermaid(key, b, c) {
   const head = h_flex().h(30).pl(12).pr(6).gap(4).items_center().border_b_1().border_color(c.line)
     .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(b.error && !rel ? "mermaid · shown as text" : "mermaid"))
     .child(h_flex().id(`src-${key}`).h(22).px(6).gap(5).items_center().rounded(6).cursor_pointer().text_size(11.5).text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => c.toggle(`src:${key}`, cx))
+      .map((h) => hov(h, `src-${key}`, (s) => s.bg(t.hover).text_color(t.foreground))).on_click((_e, cx) => c.toggle(`src:${key}`, cx))
       .child(icon("code", 12)).child(src ? "Hide source" : "Show source"))
     .when(Boolean(rel), (e) => e.child(h_flex().id(`zoom-${key}`).h(22).px(6).items_center().rounded(6).cursor_pointer().text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Enlarge").on_click((_e, cx) => c.enlarge(b.svg, size, cx))
+      .map((h) => hov(h, `zoom-${key}`, (s) => s.bg(t.hover).text_color(t.foreground))).tooltip("Enlarge").on_click((_e, cx) => c.enlarge(b.svg, size, cx))
       .child(icon("maximize", 12))))
     .child(copyButton(`code:${key}`, b.source ?? "", c));
   let body;
