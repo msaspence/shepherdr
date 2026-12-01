@@ -290,7 +290,8 @@ export default class Panel extends View {
     this.modState ??= {};
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
       state: (this.modState[id] ??= {}), show: (tab) => { this.active = tab; },
-      scrollToEnd: () => this.scroll?.scroll_to_item(1),
+      // Split with a detail shown, the detail column's end (where a mod's last controls are).
+      scrollToEnd: () => (this.split && this.chosen ? this.detailScroll : this.scroll)?.scroll_to_item(1),
       reveal: (y, h) => {
         const p = this.pressed;
         if (!p) return;
