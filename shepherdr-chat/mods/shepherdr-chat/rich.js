@@ -5,16 +5,30 @@
 // without blocks a message is one markdown block, as in v1.
 
 import { div, image } from "gpui-kit";
-import { appHome } from "herdr";
+import { appHome, openOverlay } from "herdr";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { alpha, codeLine, homeRel, icon, plural, hov, spinner } from "./util.js";
+import { MOD, alpha, codeLine, homeRel, icon, plural, hov, spinner } from "./util.js";
 import { SPACE } from "./space.js";
 
 export const CODE_CAP = 30; // lines shown before "Show all N lines"
 const RENDER_MAX = 600; // lines ever built for one block (the rest: copy it)
 export const LINE_H = 19;
 
-export const prose = (id, text) => TextView.markdown(id, text).selectable(true);
+// Text with links: a right-click opens a menu to copy them. TextView doesn't say which link is under the
+// pointer, so the menu lists every link in this chunk (a paragraph, mdChunks), usually just the one.
+export function prose(id, text) {
+  const tv = TextView.markdown(id, text).selectable(true);
+  const links = linksIn(text);
+  if (!links.length) return tv;
+  return div().min_w(0).child(tv).on_mouse_down("right", () => openOverlay({ mod: MOD, kind: "popup", at: "pointer",
+    width: links.length > 1 ? 360 : 160, height: 8 + 32 * links.length, props: { linkMenu: links } }));
+}
+
+// The http(s) URLs in markdown (inline links, autolinks, bare), in order, once each, at most 8.
+export function linksIn(text) {
+  const urls = (text.match(/https?:\/\/[^\s<>()\[\]"'`]+/g) ?? []).map((u) => u.replace(/[.,;:!?*_~]+$/, ""));
+  return [...new Set(urls)].slice(0, 8);
+}
 
 // Markdown → the chunks drawn one TextView each, so the space between
 // paragraphs, lists, tables and headings is ours (space.js), not the

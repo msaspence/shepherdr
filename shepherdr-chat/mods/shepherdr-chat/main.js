@@ -161,6 +161,11 @@ export default class HerdrChat extends View {
       this.viewer = new Viewer(p.viewer, cx);
       return;
     }
+    if (p.linkMenu) {
+      // A link's right-click menu, opened by prose() (rich.js).
+      this.linkMenu = p.linkMenu;
+      return;
+    }
     if (p.termbar) {
       // The bar over an agent's terminal a chat opened in a dialog (termbar.js).
       this.termbar = new TermBar(p.termbar, cx);
@@ -2270,7 +2275,7 @@ export default class HerdrChat extends View {
   }
 
   close() {
-    if (this.viewer || this.termbar) return;
+    if (this.viewer || this.termbar || this.linkMenu) return;
     owners.delete(this.uid);
     for (const v of this.rowViews?.values() ?? []) v.entity.release();
     // A sub-agent's host is its parent's: closing its peek or its tab leaves it running.
@@ -2560,6 +2565,13 @@ export default class HerdrChat extends View {
   render(cx) {
     if (this.viewer) return this.viewer.render(cx);
     if (this.termbar) return this.termbar.render(cx);
+    if (this.linkMenu) {
+      const t = theme(), one = this.linkMenu.length === 1;
+      return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover).children(this.linkMenu.map((url, i) =>
+        h_flex().id(`link-copy-${i}`).h(30).px(10).rounded(6).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.write_to_clipboard(url); closeOverlay(props()?.overlay); })
+          .child(div().flex_1().min_w(0).truncate().child(one ? "Copy link" : `Copy ${url.replace(/^https?:\/\//, "")}`))));
+    }
     // The host's hidden pane took the focus (agent.focus, the agents list, cmd-]): a
     // focus change re-renders, so give it back now, not on the next tick.
     const fp = focused()?.pane;
