@@ -187,23 +187,23 @@ const resolvedTag = (t, th) => th.threadId && h_flex().flex_none().gap(4).items_
   .child(icon(th.resolved ? "circle-check" : "circle", th.resolved ? C(t).green : t.dim, 13))
   .child(th.resolved ? "Resolved" : "Unresolved");
 
-// A thread in full: its file and line, then each comment under its author. With reply ({ store, pr }), a Reply row
-// under it that opens a text box in place. tag: its resolved state beside the file (not when its row shows it).
-// The file and line, with reply.agent, open the Changes tab there (reply.close: the popup, first).
 // A thread's file and line (text), opening the Changes tab at its comment when there's an agent to show it for
 // (close: a popup to shut first).
 function whereLink(t, id, th, text, agent, pr, close = null) {
   const jump = th.path && agent && pr && globalThis.contextPanel?.["changes-shepherdr"]?.goto;
   return div().id(id).min_w(0).truncate().child(text)
-    .when(Boolean(jump), (el) => stop(el.cursor_pointer().hover((s) => s.text_color(t.foreground).underline()).tooltip("Show in Changes")
+    .when(Boolean(jump), (el) => stop(el.cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip("Show in Changes")
       .on_click((_e, cx) => { cx.stop_propagation(); close?.(); jump(agent, pr.url, th.path, th.line, th.side); })));
 }
 
-function threadBody(t, th, id, reply = null, tag = true) {
+// A thread in full: its file and line, then each comment under its author. With reply ({ store, pr }), a Reply row
+// under it that opens a text box in place. tag: its resolved state beside the file (not when its row shows it).
+// The file and line, with link.agent (link: reply unless given), open the Changes tab there (link.close: the popup, first).
+function threadBody(t, th, id, reply = null, tag = true, link = reply) {
   return v_flex().gap(10).p(6)
     .when(Boolean(th.path), (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
       .child(icon("file", t.dim, 12))
-      .child(whereLink(t, `where-${id}`, th, where(th), reply?.agent, reply?.pr, reply?.close))
+      .child(whereLink(t, `where-${id}`, th, where(th), link?.agent, link?.pr, link?.close))
       .child(div().flex_1())
       .when(tag, (el) => el.child(resolvedTag(t, th) || div()))))
     .children(th.comments.map((c, i) => v_flex().gap(4)
@@ -618,8 +618,8 @@ const threadCount = (r) => {
 };
 
 // A review in full: who and their verdict, what they wrote, then the threads they took part in.
-// Expanded in place (`inline`), its row above already says who, the verdict and the threads.
-function reviewBody(t, r, id, inline = false) {
+// Expanded in place (`inline`), its row above already says who, the verdict and the threads. link: threadBody's.
+function reviewBody(t, r, id, inline = false, link = null) {
   return v_flex().gap(8).p(6)
     .when(!inline, (el) => el.child(h_flex().gap(8).items_center()
       .child(avatar(t, r.avatar, r.login)).child(div().font_semibold().child(r.login))
@@ -627,7 +627,7 @@ function reviewBody(t, r, id, inline = false) {
       .when(Boolean(r.url), (el) => el.child(ghButton(t, `gh-${id}`, r.url)))))
     .when(Boolean(r.body), (el) => el.child(div().when(!inline, (el) => el.pl(26)).child(TextView.markdown(`md-${id}`, r.body).text_size(12.5))))
     .when(!inline && r.threads.length > 0, (el) => el.child(div().pt(4).text_size(11.5).text_color(t.dim).child(threadCount(r))))
-    .children(r.threads.map((th, i) => div().when(!inline || i > 0 || Boolean(r.body), (el) => el.border_t_1()).border_color(t.border).child(threadBody(t, th, `${id}-${th.id}`))));
+    .children(r.threads.map((th, i) => div().when(!inline || i > 0 || Boolean(r.body), (el) => el.border_t_1()).border_color(t.border).child(threadBody(t, th, `${id}-${th.id}`, null, true, link))));
 }
 
 // Reviewers, the ones that need you first: each one's verdict, the start of what they wrote, and their threads.
@@ -648,9 +648,9 @@ function reviewsMenu(v, pr) {
         .when(Boolean(meta), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(meta))))
       .child(div().mt(1).flex_none().child(reviewIcon(t, r.state)));
     if (!r.body && !r.threads.length) return head(entry(t, `rv-${id}`, null)).child(div().w(12)); // nothing more to show
-    if (v.inline) return expander(v, id, head, () => reviewBody(t, r, id, true));
+    if (v.inline) return expander(v, id, head, () => reviewBody(t, r, id, true, { agent: v.agent, pr }));
     const lines = 2 + (r.body ? textLines(r.body) : 0) + r.threads.reduce((n, th) => n + threadLines(th), 0);
-    return head(entry(t, `rv-${id}`, (_e, cx) => openPopup(v, { kind: "review", items: openable, index: openable.indexOf(r) }, "Reviews", lines, cx))).child(icon("chevron-right", t.dim, 12));
+    return head(entry(t, `rv-${id}`, (_e, cx) => openPopup(v, { kind: "review", items: openable, index: openable.indexOf(r), prUrl: pr.url }, "Reviews", lines, cx))).child(icon("chevron-right", t.dim, 12));
   }));
 }
 
@@ -1066,7 +1066,7 @@ export default class GithubPr extends View {
           .flex_1().min_w(0).child(icon("chevron-left", t.dim, 12)).child(div().flex_1().truncate().text_color(t.muted).child(p.back.title ?? "Back")))
         .when(n > 1, (el) => el.child(div().flex_none().px(4).text_size(11.5).text_color(t.dim).child(`${i + 1} of ${n}`))
           .child(step(i - 1, "chevron-left", "Previous")).child(step(i + 1, "chevron-right", "Next"))))
-      .child(p.kind === "review" ? reviewBody(t, this.items[i], `pop-${i}`)
+      .child(p.kind === "review" ? reviewBody(t, this.items[i], `pop-${i}`, false, p.prUrl && { agent: p.back?.agent, pr: { url: p.prUrl }, close: () => closeOverlay(p.overlay) })
         : threadBody(t, this.items[i], `pop-${i}`, p.pr && { store: this.replies, pr: p.pr, agent: p.back?.agent, close: () => closeOverlay(p.overlay) }));
   }
 }
