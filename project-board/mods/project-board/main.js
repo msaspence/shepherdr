@@ -291,7 +291,11 @@ export default class ProjectBoard extends View {
     const attached = shared(ATTACHED) ?? {};
     const allPanes = panes(); // once: render runs every pan/zoom frame
     const terminalOf = Object.fromEntries(allPanes.map((p) => [p.pane, p.terminal]));
-    for (const a of agents()) {
+    // Archived (as the agents list does it): the agent's tab is settled, or its archive was just clicked.
+    const settled = new Set(spaces().flatMap((sp) => sp.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
+    for (const tab of shared("agents-sidebar.archiving") ?? []) settled.add(tab);
+    for (const raw of agents()) {
+      const a = settled.has(raw.tab) ? { ...raw, archived: true } : raw;
       // Attached in the Task tab ("" detached) wins over an ID in its names.
       const key = attached[terminalOf[a.pane]];
       if (key != null) { if (key) (out[key] ??= []).push(a); continue; }
@@ -305,7 +309,7 @@ export default class ProjectBoard extends View {
     for (const tab of spaces().flatMap((sp) => sp.tabs)) {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);
-      if (!m || !pane || agentTabs.has(tab.id)) continue;
+      if (!m || !pane || agentTabs.has(tab.id) || settled.has(tab.id)) continue;
       (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, status: "starting", program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
     }
     return out;
@@ -680,24 +684,26 @@ export default class ProjectBoard extends View {
       .gap(u(10))
       .children(
         workers.length
-          ? workers.map((a) => this.avatar(t, a, u, this.checks[task.key]))
+          ? workers.map((a) => a.archived
+            ? this.closedAvatar(t, `archived-${a.address}`, u, () => run("pane.focus", { pane: a.pane })) // unarchives it
+            : this.avatar(t, a, u, this.checks[task.key]))
           : shared(SESSIONS_KEY)?.[task.key]
-            ? [this.closedAvatar(t, task, u)]
+            ? [this.closedAvatar(t, `closed-${task.key}`, u, () => this.resumeSession(task))]
             : [this.startAvatar(t, task, u, dragging)]
       );
   }
 
-  // Had a chat session that's closed now: a dashed ring, always shown; clicking resumes the session.
-  closedAvatar(t, task, u) {
+  // An archived agent, or a chat session that's closed now: a dashed ring, always shown; clicking brings it back.
+  closedAvatar(t, id, u, open) {
     return div()
-      .id(`closed-${task.key}`)
+      .id(id)
       .relative()
       .size(u(22))
       .cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.resumeSession(task);
+        open();
       })
       .child(div().absolute().left(u(-4.5)).top(u(-4.5)).size(u(31)).rounded_full().bg(t.background))
       .child(svg("mods/project-board/dashed-ring.svg").absolute().left(u(-6)).top(u(-6)).size(u(34)).text_color(t.idle))
