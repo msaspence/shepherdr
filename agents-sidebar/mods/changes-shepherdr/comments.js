@@ -29,11 +29,12 @@ export function addComment(tab, c) {
 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-// A new comment on `abs`: kept on the file and queued for the tab's chat.
-export function submitComment(tab, abs, cwd, { start, end, old, text }) {
+// A new comment on `abs`: kept on the file and queued for the tab's chat. `submit`: the chat sends it straight away
+// (the form's Fix), with whatever else is queued or typed.
+export function submitComment(tab, abs, cwd, { start, end, old, text }, submit = false) {
   const id = newId(), all = shared(FILE_COMMENTS) ?? {};
   setShared(FILE_COMMENTS, { ...all, [abs]: [...(all[abs] ?? []), { id, start, end, old, text, at: Date.now(), resolved: false }] });
-  addComment(tab, { id, path: relTo(abs, cwd), start, end, old, text });
+  addComment(tab, { id, path: relTo(abs, cwd), start, end, old, text, ...(submit ? { submit: true } : {}) });
 }
 
 export const showResolved = () => Boolean(shared(SHOW_RESOLVED));
@@ -72,8 +73,11 @@ export function commentDraft(placeholder, done, changed) {
 
 const PAD = 10, INNER = 12; // a card's margin in its row, and its own padding: buttons end PAD + INNER from the right
 const GAP = 6, BTN_H = 26; // sized like github-pr's small buttons (Create New)
-// A button's width from its label (12px text and 8px padding a side), so a click can be placed without layout.
-const btnW = (label) => Math.ceil(label.length * 6.4) + 18;
+// A button's width from its label (12px text, about 6.4px a letter and 3px a space, and 9px padding a side), so a
+// click can be placed without layout.
+const btnW = (label) => Math.ceil(label.replace(/ /g, "").length * 6.4 + (label.split(" ").length - 1) * 3) + 18;
+// The form's buttons, left to right: [hit, label]. Fix (send and submit in one click) only for a new comment.
+const formBtnList = (send) => [["cancel", "Cancel"], ...(send === "Save" ? [] : [["fix", "Fix"]]), ["send", send]];
 const TA_LINE = 22, TA_PAD = 7, TA_MAX = 8; // the textarea: its rows' height, padding, and most rows before it scrolls
 const font = (el) => el.font_family(settings().ui_font ?? "Geist").text_size(12.5); // the app's font, not the code's
 const button = (t, label, primary) => div().w(btnW(label)).h(BTN_H).flex().flex_none().items_center().justify_center().rounded(6)
@@ -110,15 +114,16 @@ export function commentFormButtons(t, { where, input, w, ml = 0, bar = false, se
     .items_start().rounded_b(8).border_b_1().border_l_1().border_r_1().border_color(t.accent).bg(t.chrome))
     // pl: the textarea's border and padding, so this starts where its text does.
     .child(div().flex_1().min_w(0).h(BTN_H).pl(9).flex().items_center().truncate().text_size(11.5).text_color(t.muted).child(where))
-    .child(button(t, "Cancel", false))
-    .child(button(t, send, true))));
+    .children(formBtnList(send).map(([hit, label]) => button(t, label, hit === "send")))));
 }
 
-// Which of the form's buttons `x` (from the row's left) is on: "send", "cancel" or null. `send`: its label, as drawn.
+// Which of the form's buttons `x` (from the row's left) is on: "send", "fix", "cancel" or null. `send`: its label, as drawn.
 export function formHit(x, w, send = "Send to chat") {
-  const right = w - PAD - INNER, sw = btnW(send), cw = btnW("Cancel");
-  if (x >= right - sw && x <= right) return "send";
-  if (x >= right - sw - GAP - cw && x < right - sw - GAP) return "cancel";
+  let right = w - PAD - INNER;
+  for (const [hit, label] of formBtnList(send).reverse()) {
+    if (x >= right - btnW(label) && x <= right) return hit;
+    right -= btnW(label) + GAP;
+  }
   return null;
 }
 
@@ -184,7 +189,9 @@ export function resolvedToggle(t, abs, id) {
 
 // Assertions for `herdr-app check` (main.js calls this).
 export function checkComments() {
-  if (formHit(400 - 22 - 10, 400) !== "send" || formHit(400 - 22 - btnW("Send to chat") - GAP - 10, 400) !== "cancel" || formHit(100, 400) !== null
+  const sw = btnW("Send to chat");
+  if (formHit(400 - 22 - 10, 400) !== "send" || formHit(400 - 22 - sw - GAP - 10, 400) !== "fix"
+    || formHit(400 - 22 - sw - GAP - btnW("Fix") - GAP - 10, 400) !== "cancel" || formHit(100, 400) !== null
     || formHit(400 - 22 - btnW("Save") - GAP - 4, 400, "Save") !== "cancel" || formHit(400 - 22 - 4, 400, "Save") !== "send")
     throw new Error("formHit");
   if (actionHit({ sent: true }, 400 - 30, 400) !== "resolve" || actionHit({ sent: true }, 100, 400) || actionHit({}, 400 - 30, 400) !== "remove"

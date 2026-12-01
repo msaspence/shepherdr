@@ -77,10 +77,10 @@ export default class FilesWithComments extends Files {
     this.draft.set_value(c.text);
   }
 
-  send(text, cx) {
+  send(text, cx, submit = false) {
     const { file, a, b } = this.picked;
     if (this.editing) { comments().updateComment(`${this.root}/${file}`, this.editing, text); this.endPick(cx); return; }
-    comments().submitComment(this.tab, `${this.root}/${file}`, this.agent()?.cwd, { start: Math.min(a, b), end: Math.max(a, b), old: false, text });
+    comments().submitComment(this.tab, `${this.root}/${file}`, this.agent()?.cwd, { start: Math.min(a, b), end: Math.max(a, b), old: false, text }, submit);
     this.endPick(cx);
   }
 
@@ -125,7 +125,7 @@ export default class FilesWithComments extends Files {
     const pressX = () => (this.press?.x ?? -1) / (Number(settings().zoom) || 1);
     const formClick = (cx) => {
       const hit = ch.formHit(pressX(), W, this.editing ? "Save" : "Send to chat");
-      if (hit === "send") { const text = this.draft.value().trim(); if (text) this.send(text, cx); }
+      if (hit === "send" || hit === "fix") { const text = this.draft.value().trim(); if (text) this.send(text, cx, hit === "fix"); }
       else if (hit === "cancel") this.endPick(cx);
     };
     const items = this.items(this.code.value(), found).flatMap((it) => {

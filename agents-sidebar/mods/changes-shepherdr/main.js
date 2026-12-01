@@ -837,18 +837,19 @@ class Changes {
     this.draft.set_value(c.text);
   }
 
-  sendForm(text, cx) {
+  // `submit`: Fix, the chat sends it now.
+  sendForm(text, cx, submit = false) {
     const { path, side, a, b, file } = this.formPk;
     if (this.editing) { updateComment(`${this.root}/${path}`, this.editing, text); this.endPick(cx); return; }
     submitComment(this.tab, `${this.root}/${path}`, this.agent()?.cwd,
-      file ? { start: null, end: null, old: false, text } : { start: Math.min(a, b), end: Math.max(a, b), old: side === "old", text });
+      file ? { start: null, end: null, old: false, text } : { start: Math.min(a, b), end: Math.max(a, b), old: side === "old", text }, submit);
     this.endPick(cx);
   }
 
-  // A press on the form's row: Send to chat or Cancel, found by x (comments.js formHit).
+  // A press on the form's row: Send to chat, Fix or Cancel, found by x (comments.js formHit).
   formClick(x, w, cx) {
     const hit = formHit(x, w, this.editing ? "Save" : "Send to chat");
-    if (hit === "send") { const text = this.draft?.value().trim(); if (text && this.formPk) this.sendForm(text, cx); }
+    if (hit === "send" || hit === "fix") { const text = this.draft?.value().trim(); if (text && this.formPk) this.sendForm(text, cx, hit === "fix"); }
     else if (hit === "cancel") this.endPick(cx);
   }
 

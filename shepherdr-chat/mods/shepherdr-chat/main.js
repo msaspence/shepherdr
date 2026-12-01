@@ -2629,6 +2629,11 @@ export default class HerdrChat extends View {
     // focus change re-renders, so give it back now, not on the next tick.
     const fp = focused()?.pane;
     this.checkFront(cx);
+    // A comment queued with `submit` (the comment form's Fix) sends the prompt now, next tick: send() changes state.
+    if (!this.autoSubmit && this.comments().some((c) => c.submit)) {
+      this.autoSubmit = true;
+      cx.spawn(async (cx) => { await cx.sleep(1); this.autoSubmit = false; if (this.comments().some((c) => c.submit)) this.send(cx); cx.notify(); });
+    }
     if (fp && fp === this.hide?.pane && !this.handoff) cx.spawn(async (cx) => { await cx.sleep(1); if (this.redirectFocus(cx)) { this.redirectsFromRender = (this.redirectsFromRender ?? 0) + 1; this.debug.mark(); cx.notify(); } });
     const t0 = Date.now();
     let el;
