@@ -10,7 +10,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { readdir, readFile } from "fs/promises";
-import { archiveDialog, hiding, initArchive, restore, undoArchive } from "./archive.js";
+import { archiveDialog, hiding, initArchive, restore, takeCleanUps, undoArchive } from "./archive.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, sidebarIdle } from "./drawer.js";
 
 let shown = null; // the chat dialog this list opened last
@@ -379,6 +379,7 @@ export default class SideAgents extends Agents {
     if (props()?.harness) return this.harnessMenu(t);
     if (props()?.archive) return archiveDialog(this, t);
     if (!props()?.peek) focusNewChat();
+    if (!props()?.peek && !checking()) takeCleanUps(cx);
     const el = super.render(cx);
     // The rail draws the full panel under drawer.js's veil.
     const collapsed = false;

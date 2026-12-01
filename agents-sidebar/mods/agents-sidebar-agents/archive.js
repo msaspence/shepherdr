@@ -172,6 +172,16 @@ async function cleanUp(info, prs, o) {
 }
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
+// The dialog can't run the clean-up itself: closing it cancels its copy's pending execs, so nothing ran.
+// It queues the job here and the sidebar's own copy (main.js render) takes it.
+const QUEUE = "agents-sidebar.cleanup";
+export function takeCleanUps(cx) {
+  const jobs = shared(QUEUE);
+  if (!jobs?.length) return;
+  setShared(QUEUE, []);
+  for (const j of jobs) cx.spawn(async () => cleanUp(j.info, j.prs, j.chosen));
+}
+
 export function archiveDialog(view, t) {
   const arch = props().archive;
   const { info, prs, opts: o } = view;
@@ -220,6 +230,6 @@ export function archiveDialog(view, t) {
         closeOverlay(props().overlay);
         run("tab.settle", { id: arch.tab });
         archived(arch);
-        if (info && Object.values(chosen).some(Boolean)) cleanUp(info, prs ?? [], chosen);
+        if (info && Object.values(chosen).some(Boolean)) setShared(QUEUE, [...(shared(QUEUE) ?? []), { info, prs: prs ?? [], chosen }]);
       })));
 }
