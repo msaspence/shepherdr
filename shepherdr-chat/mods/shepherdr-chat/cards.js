@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, thumbnail, typedText, unwrapHc } from "./util.js";
+import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc } from "./util.js";
 import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
@@ -112,8 +112,12 @@ function user(it, c) {
   // Comments and fix requests sent with it: chips under the text, as the composer showed them.
   const att = splitAttachments(raw);
   const text = att.text;
-  const chips = [...att.fixes, ...att.comments].map((a, i) => attachmentChip(`att-${it.id}-${i}`, t, a, {
-    onClick: a.prompt ? (a.url && ((_e, cx) => cx.open_url(a.url))) : (_e, cx) => c.revealComment?.(a, cx) }));
+  // A click opens one in place: what the agent got, with a link to its source (the check, or the comment's line).
+  const atts = [...att.fixes, ...att.comments];
+  const attKey = (i) => `att:${it.id}:${i}`;
+  const chips = atts.map((a, i) => attachmentChip(`att-${it.id}-${i}`, t, a, {
+    open: c.expanded.has(attKey(i)), onClick: (_e, cx) => c.toggle(attKey(i), cx) }));
+  const attBody = atts.flatMap((a, i) => (c.expanded.has(attKey(i)) ? [attachmentBody(it, a, i, c)] : []));
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
   else if (it.source === "external") tags.push(div().child("from outside"));
@@ -143,7 +147,24 @@ function user(it, c) {
       .when(tags.length > 0, (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
       .children(content)
       .when(chips.length > 0, (e) => e.child(h_flex().gap(6).flex_wrap().children(chips)))
+      .children(attBody)
       .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)));
+}
+
+// An opened attachment: the text the agent got for it, then a link to where it came from.
+function attachmentBody(it, a, i, c) {
+  const t = c.t;
+  const fix = Boolean(a.prompt);
+  const gh = fix && a.url && /^https:\/\/github\.com\//.test(a.url);
+  const label = fix ? (a.url && (gh ? "View the check on GitHub" : "View the check's details")) : "Show in Changes";
+  const go = fix ? (a.url && ((_e, cx) => cx.open_url(a.url))) : c.revealComment && ((_e, cx) => c.revealComment(a, cx));
+  // A fix prompt is plain lines (github-pr's fixPrompt): each its own paragraph, as markdown would join them.
+  const sent = fix ? a.prompt.replace(/\n+/g, "\n\n") : `${commentWhere(a)}: ${a.text}`;
+  return v_flex().gap(6).pl(12).border_l_1().border_color(t.border).text_size(12.5).line_height("19px").text_color(t.muted)
+    .child(prose(`att-body-${it.id}-${i}`, sent))
+    .when(Boolean(label && go), (e) => e.child(h_flex().id(`att-link-${it.id}-${i}`).gap(5).items_center().cursor_pointer()
+      .text_size(12).text_color(t.accent)
+      .on_click(go).child(icon(fix ? "external-link" : "message-square", 11)).child(label)));
 }
 
 // The key in `c.expanded` that opens a message's i-th skill.

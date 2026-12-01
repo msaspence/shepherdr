@@ -229,7 +229,8 @@ export function hov(el, key, style) {
   return el;
 }
 
-export function attachmentChip(id, t, a, { onClick, onRemove } = {}) {
+// open: true/false shows a chevron (a sent message's chip opens in place); undefined: none.
+export function attachmentChip(id, t, a, { onClick, onRemove, open } = {}) {
   const fix = Boolean(a.prompt);
   return h_flex().id(id).flex_none().max_w(320).h(26).pl(8).pr(onRemove ? 6 : 8).gap(6).items_center().rounded(6).border_1().border_color(t.border)
     .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
@@ -238,6 +239,7 @@ export function attachmentChip(id, t, a, { onClick, onRemove } = {}) {
     .child(icon(fix ? "wrench" : "message-square", 12))
     .child(div().flex_none().text_color(t.accent).child(fix ? "Fix" : commentWhere(a).split("/").pop()))
     .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
+    .when(open != null, (el) => el.child(icon(open ? "chevron-up" : "chevron-down", 10)))
     .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).map((h) => hov(h, `${id}-x`, (s) => s.text_color(t.foreground).bg(t.hover)))
       .on_click((_e, cx) => { cx.stop_propagation(); onRemove(cx); }).child(icon("x", 11))));
 }
