@@ -112,6 +112,7 @@ export class Timeline {
     this.laid = { items, offs };
     const rows = [];
     let place;
+    let split = 0; // scrolled: rows[0..split) sit above the anchor (the first row on screen)
     if (this.sticky || total <= this.viewH) {
       let used = 0;
       let i = items.length - 1;
@@ -125,7 +126,14 @@ export class Timeline {
       while (i < items.length && offs[i] + this.h(items[i]) < this.top - OVERSCAN) i++;
       const first = i < items.length ? offs[i] : 0;
       while (i < items.length && offs[i] < this.top + this.viewH + OVERSCAN) rows.push(i++);
-      place = (e) => e.top(first - this.top);
+      // The first row on screen is the anchor: the rows above it hang from its top (absolute bottom 0 in a
+      // 0 px box) and the rest stack below it. A width change rewraps rows above the view; they grow upward
+      // in the same frame instead of pushing the screen down until the next render puts top right.
+      let a = rows.findIndex((k) => offs[k] + this.h(items[k]) > this.top);
+      if (a < 0) a = rows.length;
+      split = a;
+      this.anchorOff = a < rows.length ? offs[rows[a]] : first;
+      place = null;
     }
     this.offsets = new Map(rows.map((i) => [items[i].id, offs[i]]));
     this.shown = rows.map((i) => items[i].id);
@@ -142,8 +150,9 @@ export class Timeline {
       // A row above the viewport changed size: keep the view still. The rows
       // after it move by as much, so their offsets (a prepend's anchor) do too.
       const off = this.offsets.get(it.id);
-      if (!this.sticky && off !== undefined && off < this.top) {
+      if (!this.sticky && off !== undefined && off < (this.anchorOff ?? this.top)) {
         this.top += h - was;
+        this.anchorOff += h - was;
         for (const [id, o] of this.offsets) if (o > off) this.offsets.set(id, o + h - was);
       }
       // Sticky, a known row growing needs no redraw: it's pinned to the bottom.
@@ -160,7 +169,11 @@ export class Timeline {
         this.scrollBy(e.delta.y / this.scale()); // window pt: the content follows the finger
         if (before[0] !== this.top || before[1] !== this.sticky) cx.notify();
       })
-      .child(place(v_flex().absolute().left(0).right(0)).children(rows.map((i) => measured(items[i]))))
+      .children(place ? [place(v_flex().absolute().left(0).right(0)).children(rows.map((i) => measured(items[i])))] : [
+        div().absolute().left(0).right(0).h(0).top(this.anchorOff - this.top)
+          .child(v_flex().absolute().left(0).right(0).bottom(0).children(rows.slice(0, split).map((i) => measured(items[i])))),
+        v_flex().absolute().left(0).right(0).top(this.anchorOff - this.top).children(rows.slice(split).map((i) => measured(items[i]))),
+      ])
       .when(!this.sticky && total > this.viewH && Boolean(thumb), (e) => {
         const h = Math.max(28, (this.viewH * this.viewH) / total);
         const y = ((this.viewH - h) * this.top) / Math.max(1, total - this.viewH);
