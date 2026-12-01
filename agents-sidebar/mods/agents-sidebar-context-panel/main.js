@@ -78,11 +78,16 @@ export default class Panel extends View {
     this.variant = props()?.variant ?? (props()?.tab ? "panel" : "settings");
     if (this.variant === "settings") return checking() || initSettings(cx);
     if (this.variant !== "panel") return;
-    this.active = "summary";
+    // What the panel was showing for this agent, kept through a close (in memory, until the app quits): the shown
+    // tab, the selected detail per tab, and the tab mods' state.
+    const kept = ((globalThis.contextPanelKept ??= {})[this.agent()?.terminal ?? props().tab] ??= { active: "summary", sel: {}, modState: {} });
+    this.kept = kept;
+    this.active = kept.active;
     this.width = 0;
     this.stat = null; // { cwd, add, del }
     this.scroll = ScrollHandle.new(); // the tab body's, so a mod can scroll it to the end (ctx.scrollToEnd)
-    this.sel = {}; // panel tab -> the selected detail's key, when split
+    this.sel = kept.sel; // panel tab -> the selected detail's key, when split
+    this.modState = kept.modState;
     this.keys = {}; // panel tab -> the detail keys its last render offered
     this.views = {}; // Herdr's panels, nested (cx.new) the first time their tab is shown: id -> Entity | { error }
     if (checking()) return;
@@ -162,7 +167,7 @@ export default class Panel extends View {
     // Another mod asked this agent's panel to show a tab (changes-shepherdr's jump from a PR comment), lately.
     const go = shared("agents-sidebar.changes-goto");
     if (go && go.at !== this.goneAt && go.agent === this.agent()?.terminal && Date.now() - go.at < 5000) { this.goneAt = go.at; this.active = go.tab; }
-    this.active = this.shown();
+    this.active = this.kept.active = this.shown();
     // The focused panel's agent, once it has sizes, is what a new agent's panel copies.
     const term = this.agent()?.terminal;
     if (term && focused()?.tab === props()?.tab && (shared(SIZES) ?? {})[term] && shared(LAST) !== term) setShared(LAST, term);
@@ -170,11 +175,13 @@ export default class Panel extends View {
     return h_flex().id("panel").size_full().bg(t.chrome).text_size(13).text_color(t.foreground)
       .on_size_change((size, cx) => this.sized(size, cx))
       .child(div().w(1).h_full().flex_none().bg(t.border))
-      .child(v_flex().flex_1().min_w(0).h_full()
+      // A new pane paints at half the tab before its resize lands: blank until it's at its width, so the
+      // content doesn't draw twice.
+      .when(Boolean(this.placed), (el) => el.child(v_flex().flex_1().min_w(0).h_full()
       .child(this.tabs(t, cx))
       .child(HERDR_TABS.has(this.active)
         ? v_flex().id("panel-body").flex_1().min_h(0).p(4).child(this.herdrTab(t, this.active, cx))
-        : this.body(t, cx)));
+        : this.body(t, cx))));
   }
 
   // A mod's tab, or Summary. Wide, rows that offer a detail (ctx.detail) make it a list beside the selected row's
