@@ -28,7 +28,7 @@
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, closeOverlay, exec, focused as hostFocused, hc, home, nextCommand, notify, openOverlay, panes as hostPanes, props, run as hostRun, settings, setShared, shared, spaces as hostSpaces, terminals as hostTerminals, theme, updates, window as appWindow } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 import { modPanes, readDoc } from "./place.js";
@@ -53,6 +53,14 @@ import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
 import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, tildePath, typedText, unwrapHc } from "./util.js";
+
+// Each host read converts the whole list (every pane, terminal, space) into JS, and a tick makes ~25 of
+// them; every live chat ticks, hidden ones too. So inside a tick each list is read once and shared;
+// run() drops the shared copy so a read after a change sees it.
+let held = null;
+const hold = (k, read) => () => (held ? (held[k] ??= read()) : read());
+const panes = hold("panes", hostPanes), terminals = hold("terminals", hostTerminals), spaces = hold("spaces", hostSpaces), focused = hold("focused", hostFocused);
+const run = (...a) => { if (held) held = {}; return hostRun(...a); };
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -567,6 +575,11 @@ export default class HerdrChat extends View {
   }
 
   tick(cx) {
+    held = {};
+    try { this.tickHeld(cx); } finally { held = null; }
+  }
+
+  tickHeld(cx) {
     if (this.checkFront(cx)) cx.notify();
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
