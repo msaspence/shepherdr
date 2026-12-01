@@ -158,3 +158,20 @@ export class CodeView extends View {
     return codeCard(key, p.lang, p.code ?? "", p.lines, false, c);
   }
 }
+
+// A timeline row as a retained nested view (main.js rowEl): a scroll re-renders the chat, which only moves
+// the rows; one whose inputs haven't changed (its key) keeps its description instead of being rebuilt.
+// The row is built by the chat that owns it, from that chat's latest render.
+export class RowView extends View {
+  init(props) {
+    this.p = props ?? {};
+  }
+
+  update(props) {
+    this.p = props ?? {};
+  }
+
+  render() {
+    return owners.get(this.p.owner)?.rowBody(this.p.id) ?? div();
+  }
+}

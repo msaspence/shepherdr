@@ -42,14 +42,14 @@ import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
 import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
-import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
+import { branchChip, emptyState, footerControls, footerTier, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
 import { COMMENTS, Composer, FILE_COMMENTS, withComments } from "./composer.js";
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
 import { DialogCard } from "./dialogs.js";
 import { Debug } from "./debug.js";
 import { Updater, quiet } from "./update.js";
-import { CodeView, owners } from "./codeview.js";
+import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
 import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, spansText, skillsOf, uiScale, spinner, tildePath, typedText, unwrapHc } from "./util.js";
@@ -210,6 +210,14 @@ export default class HerdrChat extends View {
       this.timeline.trace(this.debug);
       this.thumbsSeen = this.debug.trace();
     });
+    // Retained timeline rows (rowEl): row id → {entity, key, used}; rows drawn inline last render whose
+    // view is missing or stale (id → key), made or updated off render (syncRows).
+    this.rowViews = new Map();
+    this.rowStale = new Map();
+    this.serials = new WeakMap(); // store item → a number: items are replaced, never changed, on update
+    // A retained row's handlers get the row's cx, so its notify redraws only the row: wake() redraws the chat too,
+    // from this task (a task's cx belongs to the view that started it).
+    cx.spawn(async (cx) => { for (;;) { await new Promise((r) => (this.wakeUp = r)); cx.notify(); } });
     if (!this.peekMode) this.lookupPlace(cx);
     // Chat-scoped shortcuts (shortcuts.js): defaults, then the person's keys.json; then the
     // chat's bindings in the app's keymap, kept there when Herdr rebuilds it (keymap.js).
@@ -1764,8 +1772,13 @@ export default class HerdrChat extends View {
     }
   }
 
+  // While a scroll slides rows under the pointer, every row it crosses would re-render the chat: the hover
+  // changes are held (hoverWant) and the last one lands once the scroll stops (hoverLater).
   setHover(id, on, cx) {
-    const next = on ? id : this.hover === id ? null : this.hover;
+    const cur = this.hoverWant ? this.hoverWant.hover : this.hover;
+    const next = on ? id : cur === id ? null : cur;
+    if (this.timeline.scrolling()) return this.hoverLater({ hover: next, svgHover: this.hoverWant?.svgHover ?? this.svgHover ?? null }, cx);
+    this.hoverWant = null;
     if (next === this.hover) return;
     this.hover = next;
     this.debug.mark();
@@ -1774,11 +1787,33 @@ export default class HerdrChat extends View {
 
   // The diagram under the pointer (rich.js shows its ⤢ enlarge hint).
   setSvgHover(key, on, cx) {
-    const next = on ? key : this.svgHover === key ? null : this.svgHover ?? null;
+    const cur = this.hoverWant ? this.hoverWant.svgHover : this.svgHover ?? null;
+    const next = on ? key : cur === key ? null : cur;
+    if (this.timeline.scrolling()) return this.hoverLater({ hover: this.hoverWant?.hover ?? this.hover ?? null, svgHover: next }, cx);
+    this.hoverWant = null;
     if (next === (this.svgHover ?? null)) return;
     this.svgHover = next;
     this.debug.mark();
     cx.notify();
+  }
+
+  hoverLater(want, cx) {
+    this.hoverWant = want;
+    // (A timer stamp, not a flag: the timer can be a retained row's, cancelled if that row's view goes.)
+    if (Date.now() - (this.hoverTimer ?? 0) < 500) return;
+    this.hoverTimer = Date.now();
+    const check = (cx) => {
+      if (this.timeline.scrolling()) { this.hoverTimer = Date.now(); return void cx.timer.after(100, check); }
+      this.hoverTimer = 0;
+      const w = this.hoverWant;
+      this.hoverWant = null;
+      if (!w || (w.hover === this.hover && w.svgHover === (this.svgHover ?? null))) return;
+      this.hover = w.hover;
+      this.svgHover = w.svgHover;
+      this.debug.mark();
+      this.wake(); // the timer may be a retained row's: redraw the chat itself
+    };
+    cx.timer.after(160, check);
   }
 
   // The status chips' popover (chrome.js), opened and closed by its trigger.
@@ -2218,6 +2253,7 @@ export default class HerdrChat extends View {
   close() {
     if (this.viewer || this.termbar) return;
     owners.delete(this.uid);
+    for (const v of this.rowViews?.values() ?? []) v.entity.release();
     // A sub-agent's host is its parent's: closing its peek or its tab leaves it running.
     if (this.sub || this.conn.hostTerminal()?.parent) {
       this.conn?.close();
@@ -2363,7 +2399,7 @@ export default class HerdrChat extends View {
       ops: this.ops.slice(-20).map((o) => ({ op: o.op, ok: o.ok, error: o.error, data: o.op === "send" || o.op === "abort" || o.op === "handoff" ? o.data : undefined })),
       log: this.logLines.slice(-30),
       // v2 view state
-      width: this.width, colW: this.colW(), empty: this.isEmpty(),
+      width: this.width, colW: this.colW(), empty: this.isEmpty(), retainedRows: this.rowViews?.size ?? 0, rowStale: this.rowStale?.size ?? 0, rowSyncError: this.rowSyncError ?? null, rowSyncs: this.rowSyncs ?? 0, rowSyncIds: this.rowSyncIds ?? null,
       rows: space(rows).map((r) => ({ id: r.id, kind: r.kind, gap: r.gap, slot: r.slot, ...(r.kind === "group" ? group(r) : {}),
         ...(r.footer ? { footer: r.footer } : {}), ...(r.kind === "item" ? { item: r.item.kind } : {}) })),
       activity: this.activity(), lastCopy: this.lastCopy ?? null,
@@ -2463,6 +2499,10 @@ export default class HerdrChat extends View {
     return this.widthPt / uiScale();
   }
 
+  widthKey() {
+    return `${this.pad()}|${footerTier(this.colW() - 50)}`;
+  }
+
   pad() {
     return this.width && this.width < 600 ? 12 : 24;
   }
@@ -2480,6 +2520,7 @@ export default class HerdrChat extends View {
       copy: (id, text, cx) => this.copy(id, text, cx), copied: (id) => this.copiedAt.has(id),
       enlarge: (p, size, cx) => this.enlarge(p, size, cx), svgSize: (p) => this.svgSize(p), traceThumb: (p, w, h) => this.thumbsSeen?.add(p, w, h),
       openFile: (p, line, cx) => this.openFile(p, line, cx), editResend: (it, cx) => this.editResend(it, cx),
+      revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
       setHover: (id, on, cx) => this.setHover(id, on, cx), svgHover: this.svgHover ?? null,
       setSvgHover: (key, on, cx) => this.setSvgHover(key, on, cx), groupOpen: (id) => this.groups.get(id),
       groupAnim: (id) => this.groupAnims.get(id) ?? null, groupMeasured: (id, h, cx) => this.groupMeasured(id, h, cx),
@@ -2493,7 +2534,6 @@ export default class HerdrChat extends View {
     if (s && (`${s.provider}/${s.id}` === m || s.id === m)) return s.name || s.id;
     // An alias resolved by the agent ("haiku" → "claude-haiku-5-5"): the current model's name.
     if (s?.id && s.name && String(m).toLowerCase().includes(String(s.id).toLowerCase())) return s.name;
-      revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
     const known = this.modelNames?.get(m);
     return known ?? String(m).split("/").pop();
   }
@@ -2581,7 +2621,16 @@ export default class HerdrChat extends View {
         .child(div().flex_1().min_w(0).text_size(11).truncate().text_color(this.flashText ? t.blocked : t.dim).child(hintText ?? ""))
         .children([branchChip(this, t, { width: this.colW() })].filter(Boolean)));
     let root = v_flex().id("herdr-chat").key_context("HerdrChat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
-      .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.widthPt) > 0.5) { this.widthPt = sz.width; this.sized(this.width); cx.notify(); } })
+      .on_size_change((sz, cx) => {
+        if (Math.abs(sz.width - this.widthPt) <= 0.5) return;
+        // Mid-drag, the flex layout follows the width by itself: render now only when the padding or the
+        // footer's tier changes, else once the width holds still (timeline.settle).
+        const was = this.widthPt ? this.widthKey() : null;
+        this.widthPt = sz.width;
+        this.sized(this.width);
+        if (was !== this.widthKey()) cx.notify();
+        this.timeline.settle(cx);
+      })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
       .on_mouse_down("left", (_e, cx) => this.markSeen(this.myPane(), cx))
       .on_key_down((_e, cx) => this.markSeen(this.myPane(), cx))
@@ -2597,10 +2646,14 @@ export default class HerdrChat extends View {
         .child(this.column(v_flex().gap(18).child(emptyState(this, t)).child(bottom)
           .when(notes.length > 0, (e) => e.child(v_flex().gap(2).children(notes.map((r) => row(r, c)))))))));
     }
-    const timeline = this.timeline.view(rows, (r) => this.column(row(r, c)), {
+    this.rowById = new Map(rows.map((r) => [r.id, r]));
+    this.rowCtx = this.rowContext(c);
+    this.rowGenKey = this.rowGen(t);
+    const timeline = this.timeline.view(rows, (r) => this.rowEl(r, c), {
       onNearTop: () => this.wantOlder(),
       thumb: alpha(t.muted, 0.35),
     });
+    this.syncRows(cx);
     return this.hud(root
       .child(div().relative().flex_1().min_h(0).flex().flex_col()
         .child(timeline)
@@ -2614,6 +2667,107 @@ export default class HerdrChat extends View {
             .rounded(13).bg(t.popover).border_1().border_color(t.input).text_size(12).text_color(t.foreground).cursor_pointer().shadow_md()
             .hover((x) => x.bg(t.hover)).on_click((_e, cx) => this.control("latest", cx))
             .child(icon("arrow-down", 12)).child("Latest"))))));
+  }
+
+  // ---- retained rows ----------------------------------------------------------
+
+  wake() {
+    const r = this.wakeUp;
+    this.wakeUp = null;
+    r?.();
+  }
+
+  // The ctx a retained row is built with: a cx its handlers pass on notifies the chat as well as the row.
+  rowContext(c) {
+    const isCx = (x) => x && typeof x === "object" && typeof x.notify === "function" && typeof x.spawn === "function";
+    const via = (cx) => new Proxy(cx, { get: (o, k) => {
+      if (k === "notify") return (e) => { o.notify(e); if (!e) this.wake(); };
+      const v = o[k];
+      return typeof v === "function" ? v.bind(o) : v;
+    } });
+    const out = {};
+    for (const [k, v] of Object.entries(c)) out[k] = typeof v === "function" ? (...a) => v(...a.map((x) => (isCx(x) ? via(x) : x))) : v;
+    return out;
+  }
+
+  serial(it) {
+    let n = this.serials.get(it);
+    if (n === undefined) this.serials.set(it, (n = this.serialN = (this.serialN ?? 0) + 1));
+    return n;
+  }
+
+  busy(it, kids) {
+    return Boolean(it.streaming || it.status === "running" || it.status === "pending" || (kids.get(it.id) ?? []).some((k) => this.busy(k, kids)));
+  }
+
+  // A row's inputs, beyond what every row shares (rowGen): its items (and an agent card's), its spacing and
+  // footer, and the hover when it's on one of them. null: built every render (live: a timer or a stream).
+  rowKey(r, kids) {
+    if (r.kind === "activity") return null;
+    if (r.kind === "group" && this.groupAnims.has(r.id)) return null;
+    const items = r.kind === "group" ? r.items : r.kind === "item" ? [r.item] : [];
+    if (items.some((it) => this.busy(it, kids))) return null;
+    const ids = [r.id];
+    let k = `${this.rowGenKey}|${r.gap}|${r.slot}|${r.footer ? JSON.stringify(r.footer) : ""}`;
+    for (const it of items) {
+      k += `|${this.serial(it)}`;
+      ids.push(it.id);
+      for (const kid of kids.get(it.id) ?? []) { k += `.${this.serial(kid)}`; ids.push(kid.id); }
+    }
+    return ids.includes(this.hover) ? `${k}|h` : k;
+  }
+
+  // What every row reads from the chat (cards.js ctx): a change rebuilds them all, once.
+  rowGen(t) {
+    const m = this.store.state.model;
+    return JSON.stringify([t, monoFont(), this.colW(), this.cwd, this.caps()?.cost !== false, Math.floor(Date.now() / 30000),
+      [...this.expanded], [...this.full], [...this.copiedAt.keys()], [...this.groups], this.svgHover ?? null,
+      [...this.svgSizes.values()].filter(Boolean).length, this.codeViews.size, m?.id ?? null, m?.name ?? null, this.modelNames?.size ?? 0]);
+  }
+
+  rowEl(r, c) {
+    const key = this.rowKey(r, c.children);
+    if (key === null) return this.column(row(r, c));
+    const v = this.rowViews.get(r.id);
+    if (v && v.key === key) {
+      v.used = this.renders;
+      return v.entity;
+    }
+    this.rowStale.set(r.id, key);
+    return this.column(row(r, c));
+  }
+
+  // RowView.render: the row as of the chat's latest render.
+  rowBody(id) {
+    const r = this.rowById?.get(id);
+    return r ? this.column(row(r, this.rowCtx)) : div();
+  }
+
+  // From render: make or update the stale rows' views off render, then redraw with them.
+  syncRows(cx) {
+    if (!this.rowStale.size || this.rowSync) return;
+    this.rowSync = true;
+    cx.spawn(async (cx) => {
+      await cx.sleep(0); // off the render that spawned it: cx.new can't run during render
+      this.rowSync = false;
+      this.rowSyncs = (this.rowSyncs ?? 0) + 1;
+      this.rowSyncIds = [...this.rowStale.keys()];
+      const stale = this.rowStale;
+      this.rowStale = new Map();
+      try {
+        for (const [id, key] of stale) {
+          const props = { owner: this.uid, id, key };
+          const v = this.rowViews.get(id);
+          if (v) { v.entity.set_props(props); v.key = key; v.used = this.renders; }
+          else this.rowViews.set(id, { entity: cx.new(RowView, props), key, used: this.renders });
+        }
+      } catch (e) {
+        this.rowSyncError = message(e);
+      }
+      // Views unused for 300 renders go; a long chat scrolled end to end holds one per row until then.
+      for (const [id, v] of this.rowViews) if (this.renders - v.used > 300) { v.entity.release(); this.rowViews.delete(id); }
+      cx.notify();
+    });
   }
 
   // The FPS HUD (debug/fps): on top of the chat, last child of the root.

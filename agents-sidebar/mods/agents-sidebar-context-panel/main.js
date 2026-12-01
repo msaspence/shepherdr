@@ -144,7 +144,16 @@ export default class Panel extends View {
   // pane's width (HOST), then correct what's left to the saved width (else WIDTH) once. After that, a width that
   // holds still for a moment is saved for the agent.
   sized(size, cx) {
-    if (size.width !== this.width) { this.width = size.width; cx.notify(); }
+    if (size.width !== this.width) {
+      // Mid-drag the flex layout follows by itself: render now only when the width crosses the split or the
+      // tab picker's threshold, else once it holds still (one render, not one per frame).
+      const key = (w) => `${w >= SPLIT}|${Boolean(this.tabsW) && w < this.tabsW + 17}`;
+      const jump = !this.width || key(size.width) !== key(this.width);
+      this.width = size.width;
+      if (jump) cx.notify();
+      const at = (this.widthAt = Date.now());
+      cx.timer.after(150, (cx) => { if (this.widthAt === at) cx.notify(); });
+    }
     const term = this.agent()?.terminal;
     if (this.placed) {
       const at = (this.resizedAt = Date.now());

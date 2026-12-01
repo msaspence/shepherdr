@@ -67,6 +67,22 @@ export class Timeline {
     this.heightsSeen = debug.trace();
   }
 
+  // A resize rewraps every row each frame. The layout follows by itself (rows are anchored), so their new
+  // heights are bookkeeping until it holds still: one render then, not one per frame.
+  settle(cx) {
+    const at = (this.settleAt = Date.now());
+    cx.timer.after(150, (cx) => { if (this.settleAt === at) cx.notify(); });
+  }
+
+  // A wheel (or its momentum) moved lately: the content is sliding under the pointer.
+  scrolling() {
+    return Date.now() - (this.wheelAt ?? 0) < 150;
+  }
+
+  settling() {
+    return Date.now() - (this.settleAt ?? 0) < 150;
+  }
+
   toBottom() {
     this.sticky = true;
   }
@@ -156,7 +172,8 @@ export class Timeline {
         for (const [id, o] of this.offsets) if (o > off) this.offsets.set(id, o + h - was);
       }
       // Sticky, a known row growing needs no redraw: it's pinned to the bottom.
-      if (!this.sticky || old === undefined) cx.notify();
+      if (old !== undefined && this.settling()) this.settle(cx);
+      else if (!this.sticky || old === undefined) cx.notify();
     });
     return div().id(this.id).relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((s, cx) => {
@@ -165,6 +182,7 @@ export class Timeline {
         cx.notify();
       })
       .on_scroll_wheel((e, cx) => {
+        this.wheelAt = Date.now();
         const before = [this.top, this.sticky];
         this.scrollBy(e.delta.y / this.scale()); // window pt: the content follows the finger
         if (before[0] !== this.top || before[1] !== this.sticky) cx.notify();
