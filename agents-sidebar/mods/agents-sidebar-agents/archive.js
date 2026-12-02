@@ -138,6 +138,8 @@ async function cleanUp(info, prs, o) {
       done.push(`deleted origin/${info.branch}`);
     }
     if (o.worktree) {
+      const stopped = await stopProcessesIn(info);
+      if (stopped) done.push(`stopped ${stopped} process${stopped === 1 ? "" : "es"} running there`);
       // Refuses uncommitted changes, unless the branch is going and including them was unticked: then they're discarded.
       const discard = o.local && info.dirty && !o.commit;
       await git(info.main, "worktree", "remove", ...(discard ? ["--force"] : []), info.top);
@@ -154,6 +156,23 @@ async function cleanUp(info, prs, o) {
   }
 }
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+// Dev servers and watchers the agent started in the worktree (vite, tsc --watch, nodemon; often orphaned) outlive
+// it and write their build output back (.vite, dist), so the folder came straight back after the removal.
+// Every process whose working directory is inside the worktree is stopped first, the agent's own included.
+async function stopProcessesIn(info) {
+  const r = await exec("lsof", ["-w", "-d", "cwd", "-Fpn"], { on: info.on, timeout: 30_000 }).catch(() => null);
+  const pids = [];
+  let pid = null;
+  for (const line of r?.stdout.split("\n") ?? []) {
+    if (line[0] === "p") pid = line.slice(1);
+    else if (line[0] === "n" && pid && (line.slice(1) === info.top || line.startsWith(`n${info.top}/`))) pids.push(pid);
+  }
+  if (!pids.length) return 0;
+  await exec("kill", pids, { on: info.on }).catch(() => {});
+  await exec("sleep", ["1"], { on: info.on }).catch(() => {}); // let them exit before the removal
+  return pids.length;
+}
 
 // The dialog can't run the clean-up itself: closing it cancels its copy's pending execs, so nothing ran.
 // It queues the job here and the sidebar's own copy (main.js render) takes it.
