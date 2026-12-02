@@ -5,7 +5,7 @@
 // The provider contract, and the task shape every provider returns, are documented in providers/index.js.
 import { appHome, exec, home, readTextFile } from "herdr";
 
-const STATUSES = ["In progress", "Queued", "Done"]; // Released tasks leave the board
+const STATUSES = ["In progress", "Queued", "Done", "Released"]; // Done and Released stay only if already on the board
 const PRIORITY_RANK = { High: 0, Medium: 1, Low: 2 };
 export const ICON_COLORS = { red: "ansi1", green: "ansi2", yellow: "ansi3", blue: "ansi4", purple: "ansi5", pink: "ansi13", orange: "ansi11", brown: "ansi3" };
 const TOKEN = ".config/notion-board/token"; // under home
@@ -113,8 +113,8 @@ export default {
       if (!json.has_more) break;
       cursor = json.next_cursor;
     }
-    // Done tasks stay until Released, but only ones already on the board: most Done tasks are never Released.
-    return pages.filter((p) => p.properties.Status.status?.name !== "Done" || onBoard.has(keyOf(p))).map(toTask);
+    // Done and Released tasks stay until removed from the board by hand, but only ones already on it.
+    return pages.filter((p) => !["Done", "Released"].includes(p.properties.Status.status?.name) || onBoard.has(keyOf(p))).map(toTask);
   },
 
   // For the attach dialog: with no text, your Queued tasks; with text, every task whose title contains it,

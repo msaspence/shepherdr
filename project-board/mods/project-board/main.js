@@ -16,6 +16,7 @@ const SESSIONS_KEY = "project-board.sessions"; // task key -> { chat, sessionFil
 const GRID_FROZEN_KEY = "project-board.grid-frozen";
 const NEW_CARD_H = 150; // a new card's height before it has been measured
 const GAP = 24;
+const REMOVED_KEY = "project-board.removed"; // task key -> true: taken off the board by hand, kept off
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 2.5;
@@ -25,6 +26,14 @@ const CACHE = "mods/project-board/.cache"; // hidden, so downloads don't hot-rel
 
 // Where an icon url is cached: the url's last part (names could collide across hosts; hash the url if a provider ever mixes them).
 const iconFile = (url) => `icons/${url.split("/").pop()}`;
+
+// Takes cards off the board for good: an active task would otherwise be placed again on the next load.
+function removeFromBoard(keys) {
+  const pos = { ...(shared(POS_KEY) ?? {}) };
+  for (const k of keys) delete pos[k];
+  setShared(POS_KEY, pos);
+  setShared(REMOVED_KEY, { ...(shared(REMOVED_KEY) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
+}
 
 // One PR's checks: "failed" if any failed, else "pending" if any are still running, else "passed"; null if it has none.
 function prChecks(rollup) {
@@ -53,6 +62,7 @@ export default class ProjectBoard extends View {
     if (props()?.["context-panel"]) return (this.loader = true);
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
     if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
+    if (props()?.variant === "card") return (this.cardMenu = props().keys);
     if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);
     // Carry over card positions, view and sessions saved while this mod was called notion-board.
     for (const key of [POS_KEY, SESSIONS_KEY, GRID_FROZEN_KEY, VIEW_KEY]) {
@@ -65,6 +75,7 @@ export default class ProjectBoard extends View {
     this.drag = null; // { key, x, y, dx, dy, group: { key: offset from the dragged card } }, board units
     this.selected = new Set();
     this.marquee = null; // { x0, y0, x1, y1, add }, screen px within the board
+    this.focus = cx.focus_handle(); // for Delete on the selection
     // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
@@ -123,6 +134,7 @@ export default class ProjectBoard extends View {
         const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(shared(POS_KEY) ?? {})) }) : [];
         if (space?.id !== this.space) return; // switched space while loading
         this.tasks = tasks;
+        this.pruneRemoved();
         this.error = null;
         this.freezeOldGrid();
         this.tasks.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
@@ -378,6 +390,24 @@ export default class ProjectBoard extends View {
     return out;
   }
 
+  // Drops tasks removed from the board (here or from a card's menu, another copy) since they loaded.
+  pruneRemoved() {
+    const removed = shared(REMOVED_KEY) ?? {};
+    if (this.tasks.some((t) => removed[t.key])) this.tasks = this.tasks.filter((t) => !removed[t.key]);
+    for (const k of this.selected) if (removed[k]) this.selected.delete(k);
+  }
+
+  // A card's right-click menu.
+  renderCardMenu() {
+    const t = theme();
+    const n = this.cardMenu.length;
+    return v_flex().size_full().p(4).text_size(13).bg(t.popover)
+      .child(h_flex().id("menu-remove").h(30).px(10).rounded(6).items_center().cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click(() => { closeOverlay(props().overlay); removeFromBoard(this.cardMenu); })
+        .child(div().flex_1().min_w(0).truncate().child(n > 1 ? `Remove ${n} from board` : "Remove from board")));
+  }
+
   // The right-click list of a card's agents: each with a status dot; clicking one opens it. Last, "New agent".
   renderAgentMenu() {
     const t = theme();
@@ -405,6 +435,7 @@ export default class ProjectBoard extends View {
   render(cx) {
     if (this.loader) return div();
     if (this.agentMenu) return this.renderAgentMenu();
+    if (this.cardMenu) return this.renderCardMenu();
     if (this.setup) return this.setup.render(cx);
     const t = theme();
     // Before any tasks have loaded an error is all there is to show; after, a failed refresh keeps the last cards.
@@ -412,6 +443,7 @@ export default class ProjectBoard extends View {
     if (this.error && !this.tasks.length)
       return this.message(t, `${this.provider?.name ?? "Project board"}: ${this.error}`, this.provider?.setupHint ?? `Check ~/.config/herdr-app/${CONFIG}`)
         .child(this.setupButton(t, "Set up again"));
+    this.pruneRemoved();
     if (!this.tasks.length) return this.message(t, "No tasks yet", "Loading tasks…");
 
     const { x: ox, y: oy, z } = this.view;
@@ -449,8 +481,15 @@ export default class ProjectBoard extends View {
         cx.notify();
       })
       .when(Boolean(this.drag), (el) => el.cursor_grabbing())
+      .track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        if (!["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
+        removeFromBoard([...this.selected]);
+        cx.notify();
+      })
       // A press on the empty board starts a selection box.
       .on_mouse_down("left", (e, cx) => {
+        this.focus.focus();
         const at = e.local_position ?? { x: 0, y: 0 };
         this.marquee = { x0: at.x, y0: at.y, x1: at.x, y1: at.y, add: e.modifiers.shift };
         cx.notify();
@@ -639,8 +678,15 @@ export default class ProjectBoard extends View {
         this.heights[task.key] = size.height / z;
         cx.notify();
       })
+      // Right-clicking a selected card acts on the whole selection.
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        const keys = this.selected.has(task.key) ? [...this.selected] : [task.key];
+        openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 200, height: 38, props: { variant: "card", keys } });
+      })
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
+        this.focus.focus();
         if (e.modifiers.shift) {
           this.selected.has(task.key) ? this.selected.delete(task.key) : this.selected.add(task.key);
           cx.notify();
