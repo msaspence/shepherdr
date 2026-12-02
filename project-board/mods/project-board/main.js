@@ -506,6 +506,7 @@ export default class ProjectBoard extends View {
           return;
         }
         if (!this.drag) return;
+        this.drag.moved = true;
         this.drag.x = (e.local_position.x - ox) / z - this.drag.dx;
         this.drag.y = (e.local_position.y - oy) / z - this.drag.dy;
         cx.notify();
@@ -522,11 +523,13 @@ export default class ProjectBoard extends View {
       .on_mouse_up("left", (_e, cx) => {
         this.endMarquee(pos, h);
         this.drop(cx);
+        cx.notify();
       })
       .on_hover((hovered, cx) => {
         if (hovered) return;
         this.marquee = null;
         this.drop(cx);
+        cx.notify();
       })
       .when(Boolean(this.error), (el) =>
         el.child(
@@ -614,11 +617,17 @@ export default class ProjectBoard extends View {
     this.selected = new Set([...(m.add ? this.selected : []), ...(tiny ? [] : hit.map((task) => task.key))]);
   }
 
+  // A press that never moved is a click: it selects just that card. A drag leaves the selection alone.
   drop(cx) {
     if (!this.drag) return;
-    const moved = this.positions();
-    const keys = [this.drag.key, ...Object.keys(this.drag.group)];
+    const { key, group, moved: didMove } = this.drag;
+    const moved = this.positions(); // before clearing the drag: positions() reads it
     this.drag = null;
+    if (!didMove) {
+      this.selected = new Set([key]);
+      return cx.notify();
+    }
+    const keys = [key, ...Object.keys(group)];
     const saved = { ...(shared(POS_KEY) ?? {}) };
     for (const k of keys) saved[k] = { x: Math.round(moved[k].x), y: Math.round(moved[k].y) };
     setShared(POS_KEY, saved);
@@ -696,10 +705,10 @@ export default class ProjectBoard extends View {
           cx.notify();
           return;
         }
-        if (!this.selected.has(task.key)) this.selected = new Set([task.key]);
+        // Dragging an unselected card moves just it; a selected one carries the selection along.
         const world = this.positions();
         const group = {};
-        for (const k of this.selected) if (k !== task.key && world[k]) group[k] = { x: world[k].x - world[task.key].x, y: world[k].y - world[task.key].y };
+        if (this.selected.has(task.key)) for (const k of this.selected) if (k !== task.key && world[k]) group[k] = { x: world[k].x - world[task.key].x, y: world[k].y - world[task.key].y };
         this.drag = { key: task.key, x: world[task.key].x, y: world[task.key].y, dx: e.local_position.x / z, dy: e.local_position.y / z, group };
         cx.notify();
       })
