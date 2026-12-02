@@ -1,7 +1,8 @@
 // The agents-sidebar layout's agents panel: the agents list (agents-base.js) plus, above it, items other
 // mods register in their mod.json: `"sidebar": [{ "title", "icon", "tab": { "name", "props"? } }]` opens
 // that mod as a named tab in the active space (selecting it if there is one already), or
-// `{ "title", "icon", "command", "args"? }` runs an app command. After the agents, New agent: one
+// `{ "title", "icon", "command", "args"? }` runs an app command. `"needs": { "file", "rev"? }` hides the item
+// until that JSON file (under the app home) has a key for the active space; a change to shared(rev) rereads it. After the agents, New agent: one
 // installed harness starts it, several open a menu to pick one. At the base, Settings and Add machine.
 // It also runs the sidebar: the rail <-> expanded toggle, the hover drawer, and the edge and split drags.
 
@@ -15,6 +16,11 @@ import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, sidebar
 
 let shown = null; // the chat dialog this list opened last
 let items = []; // registered sidebar items, every copy's
+let itemsRev = null; // the needs revs items were last read at
+const shownItems = () => {
+  const space = spaces().find((s) => s.active)?.id;
+  return items.filter((it) => !it.needs || it.spaces?.has(space));
+};
 
 // The last agents each machine reported (new-menu's key, so both menus warm each other).
 const KNOWN = "new-menu.agents";
@@ -46,11 +52,17 @@ async function loadItems() {
   for (const mod of (await readdir(dir).catch(() => [])).sort()) {
     try {
       const m = JSON.parse(await readFile(`${dir}/${mod}/mod.json`, "utf8"));
-      for (const it of Array.isArray(m.sidebar) ? m.sidebar : []) if (it?.title) out.push({ ...it, mod, key: `${mod}:${it.title}` });
+      for (const it of Array.isArray(m.sidebar) ? m.sidebar : []) {
+        if (!it?.title) continue;
+        const setUp = it.needs?.file ? new Set(Object.keys(JSON.parse((await readFile(`${appHome()}/${it.needs.file}`, "utf8").catch(() => null)) || "{}"))) : null;
+        out.push({ ...it, spaces: setUp, mod, key: `${mod}:${it.title}` });
+      }
     } catch {}
   }
   items = out;
+  itemsRev = revs();
 }
+const revs = () => items.map((it) => it.needs?.rev && shared(it.needs.rev)).join();
 
 // The item's tab: named for it and showing its mod, so a same-named tab left from another mod isn't picked.
 const itemTab = (it, space) => it.tab && space?.tabs.find((tab) => tab.named && tab.name === it.tab.name
@@ -153,6 +165,7 @@ export default class SideAgents extends Agents {
       const refresh = (cx) => cx.spawn(async (cx) => { await loadItems(); cx.notify(); });
       refresh(cx);
       cx.timer.every(30000, refresh);
+      cx.timer.every(1000, (cx) => revs() !== itemsRev && refresh(cx)); // a needs file was saved
       const machine = spaces().find((s) => s.active)?.machine;
       cx.spawn(async (cx) => {
         try { setShared(KNOWN, { ...shared(KNOWN), [machine ?? ""]: await knownAgents({ on: machine }) }); } catch {}
@@ -186,7 +199,7 @@ export default class SideAgents extends Agents {
     const f = focused();
     // Tab items (the project board) come first, as they sit above the agents; keyed by item.
     const space = spaces().find((s) => s.active);
-    const tabItems = items.filter((it) => it.tab);
+    const tabItems = shownItems().filter((it) => it.tab);
     const onItem = tabItems.find((it) => itemTab(it, space)?.id === f?.tab)?.key;
     const byTab = onItem ?? this.order?.find((a) => a.tab === f?.tab)?.address;
     const here = !onItem && f?.terminal && this.order?.some((a) => a.address === f.agent) ? f.agent : byTab;
@@ -351,7 +364,7 @@ export default class SideAgents extends Agents {
       .on_click(click).child(icon).child(drawerFade(div().flex_1().min_w(0).truncate().child(label), true));
     const glyph = (path) => svg(path).size(15).flex_none().text_color(t.muted);
     return v_flex().flex_none().py(6).gap(2).px(8).text_size(13)
-      .children(items.map((it) => row(`item-${it.key}`, it.icon ? glyph(it.icon) : div().w(15), it.title,
+      .children(shownItems().map((it) => row(`item-${it.key}`, it.icon ? glyph(it.icon) : div().w(15), it.title,
         Boolean(activeTab) && itemTab(it, space)?.id === activeTab, () => openItem(it))));
   }
 

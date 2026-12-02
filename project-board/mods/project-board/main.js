@@ -3,7 +3,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
-import { BranchSettings, branchFor, checkBranch } from "./branch.js";
+import { branchFor, checkBranch } from "./branch.js";
 import { ATTACHED, AttachDialog, check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
@@ -62,8 +62,8 @@ export default class ProjectBoard extends View {
     // The context panel's loader window: importing panel.js was all it needed.
     if (props()?.["context-panel"]) return (this.loader = true);
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
-    // The palette's mod.open: an overlay with no variant.
-    if (props()?.overlay && !props()?.variant) return (this.setup = new BranchSettings()).init(cx);
+    // The palette's mod.open: an overlay with no variant; the active space's settings (or its setup).
+    if (props()?.overlay && !props()?.variant) return (this.setup = new Setup()).init(cx);
     if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
     if (props()?.variant === "card") return (this.cardMenu = props().keys);
     if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);

@@ -1,11 +1,13 @@
 // The setup dialog (the board opens this mod with props { variant: "setup", space, spaceName }):
 // pick a provider, connect it (OAuth in the browser), pick what to show, and save it as the space's project.
-// With variant "settings", the board's settings for a set-up space: tabs Databases (change what it shows)
-// and Connection (sign in again, e.g. to grant new permissions; or forget the connection and the space's settings).
+// With variant "settings" (or none: the palette's mod.open, for the active space), the board's settings: tabs
+// Databases (change what it shows; Set up, the setup above, for a space without a board), Connection (sign in again,
+// e.g. to grant new permissions; or forget the connection and the space's settings) and Branches (branch.js).
 // Also the spaces.json helpers the board reads with.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { appHome, closeOverlay, exec, props, readTextFile, setShared, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, props, readTextFile, setShared, spaces, theme, writeTextFile } from "herdr";
+import { BranchSettings } from "./branch.js";
 import { providers } from "./providers/index.js";
 
 // Each space's project, by space id: { "<space id>": { "provider": "notion", ...that provider's settings } }.
@@ -35,13 +37,18 @@ export class Setup {
     this.draft = null; // the config connect resolved to (settings: the space's config)
     this.items = [];
     this.picked = new Set(); // item ids
-    this.settings = props().variant === "settings";
-    this.tab = "databases"; // settings: databases | connection
+    this.settings = props().variant !== "setup";
+    const active = spaces().find((s) => s.active);
+    this.space = props().space ?? active?.id;
+    this.spaceName = props().spaceName ?? active?.name;
+    this.tab = "databases"; // settings: databases | connection | branches
     if (!this.settings) return;
+    (this.branch = new BranchSettings()).init(cx);
     this.step = "loading";
     this.attempt(cx, async () => {
-      const { provider: name, ...config } = (await readConfig()).all[props().space] ?? {};
-      if (!providers[name]) throw new Error("This space has no project board");
+      const { provider: name, ...config } = (await readConfig()).all[this.space] ?? {};
+      if (!providers[name]) return (this.step = "provider"); // no board yet: set one up here
+      this.configured = true;
       Object.assign(this, { provider: [name, providers[name]], draft: config });
       this.items = await providers[name].projects(config);
       this.picked = new Set(config.projects ?? []);
@@ -51,7 +58,7 @@ export class Setup {
 
   async disconnect() {
     await this.provider[1].disconnect?.(this.draft);
-    await saveSpace(props().space, null);
+    await saveSpace(this.space, null);
     closeOverlay(props().overlay);
   }
 
@@ -72,7 +79,7 @@ export class Setup {
   connect(entry, cx, keep = false) {
     Object.assign(this, { step: "connecting", provider: entry, error: null, tab: "databases" });
     this.attempt(cx, async () => {
-      this.draft = await entry[1].connect({ space: props().space });
+      this.draft = await entry[1].connect({ space: this.space });
       this.items = await entry[1].projects(this.draft);
       if (!keep) this.picked = new Set();
       this.step = "projects";
@@ -83,7 +90,7 @@ export class Setup {
   }
 
   async save(ids) {
-    await saveSpace(props().space, { provider: this.provider[0], ...this.draft, projects: ids });
+    await saveSpace(this.space, { provider: this.provider[0], ...this.draft, projects: ids });
     closeOverlay(props().overlay);
   }
 
@@ -140,7 +147,7 @@ export class Setup {
         .child(div().text_color(t.muted).child("Loading…"));
     else
       body = v_flex().gap(8).child(note(this.error, t.blocked))
-        .when(!this.settings, (el) => el.child(h_flex().px(10).child(button("retry", "Try again", (_e, cx) => { this.step = "provider"; cx.notify(); }))));
+        .when(!this.configured, (el) => el.child(h_flex().px(10).child(button("retry", "Try again", (_e, cx) => { this.step = "provider"; cx.notify(); }))));
 
     if (this.settings && this.tab === "connection")
       body = v_flex().gap(10)
@@ -153,8 +160,10 @@ export class Setup {
         .child(h_flex().px(10).child(div().id("disconnect").h(28).px(12).flex().items_center().rounded(7).cursor_pointer()
           .text_size(12.8).bg(t.ansi1).text_color("#ffffff").hover((s) => s.opacity(0.9))
           .on_click((_e, cx) => this.attempt(cx, () => this.disconnect())).child(`Disconnect ${name ?? ""}`.trim())));
+    if (this.settings && this.tab === "branches") body = this.branch.body(t);
 
-    const tabs = [["databases", "Databases"], ["connection", "Connection"]];
+    const tabs = this.configured ? [["databases", "Databases"], ["connection", "Connection"], ["branches", "Branches"]]
+      : [["databases", "Set up"], ["branches", "Branches"]];
     const tabBar = h_flex().px(14).pb(8).gap(2).flex_none().children(tabs.map(([id, title]) =>
       h_flex().id(`tab-${id}`).h(26).px(10).rounded(6).items_center().cursor_pointer()
         .text_color(id === this.tab ? t.foreground : t.muted)
@@ -167,12 +176,13 @@ export class Setup {
     return v_flex().id("setup").size_full().bg(t.popover).text_color(t.foreground).text_size(13)
       .child(v_flex().px(18).pt(16).pb(10).gap(3).flex_none()
         .child(div().text_size(15).child(this.settings ? "Project board settings" : "Set up a project board"))
-        .child(div().text_size(12).text_color(t.muted).child(`For the ${props().spaceName ?? "current"} space`)))
+        .child(div().text_size(12).text_color(t.muted).child(`For the ${this.spaceName ?? "current"} space`)))
       .when(this.settings, (el) => el.child(tabBar))
       .child(v_flex().id("setup-body").flex_1().min_h(0).px(8).overflow_y_scrollbar().child(body))
       .child(h_flex().px(18).py(12).gap(8).flex_none().justify_end().border_t_1().border_color(t.border)
         .child(button("cancel", "Cancel", () => closeOverlay(props().overlay)))
         .when(picking, (el) => el.child(button("save", this.settings ? "Save" : "Show on board",
-          this.picked.size ? (_e, cx) => this.attempt(cx, () => this.save(ids())) : null, true))));
+          this.picked.size ? (_e, cx) => this.attempt(cx, () => this.save(ids())) : null, true)))
+        .when(this.tab === "branches", (el) => el.child(button("save", "Save", (_e, cx) => cx.spawn(async () => this.branch.save()), true))));
   }
 }

@@ -1,8 +1,8 @@
-// Branch naming for a task's worktree (the palette's "Project board: settings", mod.open with no variant):
+// Branch naming for a task's worktree (the Branches tab of the board's settings, setup.js):
 // a format with {initials}, {taskID} and {description} (the task's title in kebab case), and the initials.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { appHome, closeOverlay, exec, props, readTextFile, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, props, readTextFile, writeTextFile } from "herdr";
 
 const FILE = "data/project-board/settings.json"; // under the app home
 export const DEFAULT_FORMAT = "{initials}/{taskID}-{description}";
@@ -61,27 +61,17 @@ export class BranchSettings {
     closeOverlay(props().overlay);
   }
 
-  render() {
-    const t = theme();
-    const field = (label, input, hint) => v_flex().px(18).gap(6)
+  // The fields; the settings dialog (setup.js) holds them, with its own Save.
+  body(t) {
+    const field = (label, input, hint) => v_flex().px(10).gap(6)
       .child(div().text_size(12.5).text_color(t.muted).child(label))
       .child(Input.new(input).w_full().h(28).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(13))
       .when(Boolean(hint), (el) => el.child(div().text_size(12).text_color(t.muted).child(hint)));
-    const button = (id, label, onClick, primary) => div().id(id).h(28).px(12).flex().items_center().rounded(7).cursor_pointer()
-      .text_size(12.8).on_click(onClick).child(label)
-      .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground))
-      .when(!primary, (el) => el.border_1().border_color(t.border).hover((s) => s.bg(t.hover)));
     const example = formatBranch(this.format.value().trim() || DEFAULT_FORMAT, this.initials.value().trim(), { key: "OI-87", title: "Fix the login redirect" });
-    return v_flex().id("branch-settings").size_full().bg(t.popover).text_color(t.foreground).text_size(13)
-      .child(v_flex().px(18).pt(16).pb(10).gap(3).flex_none()
-        .child(div().text_size(15).child("Project board settings"))
-        .child(div().text_size(12).text_color(t.muted).child("Worktrees for a task's agent, started from its card")))
-      .child(v_flex().flex_1().gap(14)
-        .child(field("Worktree and branch name", this.format, "{initials}, {taskID}, {description} (the task's title in kebab case)"))
-        .child(field("Initials", this.initials))
-        .child(div().px(18).text_size(12).text_color(t.muted).child(`e.g. ${example}`)))
-      .child(h_flex().px(18).py(12).gap(8).flex_none().justify_end().border_t_1().border_color(t.border)
-        .child(button("cancel", "Cancel", () => closeOverlay(props().overlay)))
-        .child(button("save", "Save", (_e, cx) => cx.spawn(async () => this.save()), true)));
+    return v_flex().gap(14).pt(4)
+      .child(div().px(10).text_size(12.5).text_color(t.muted).child("Worktrees for a task's agent, started from its card"))
+      .child(field("Worktree and branch name", this.format, "{initials}, {taskID}, {description} (the task's title in kebab case)"))
+      .child(field("Initials", this.initials))
+      .child(div().px(10).text_size(12).text_color(t.muted).child(`e.g. ${example}`));
   }
 }
