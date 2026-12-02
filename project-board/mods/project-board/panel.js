@@ -119,6 +119,7 @@ const attach = (terminal, key) => setShared(ATTACHED, { ...(shared(ATTACHED) ?? 
 
 // The task ID for ctx's agent, and its space.
 function found(ctx) {
+  if (ctx.task) return { key: ctx.task, space: ctx.space }; // the board's side panel names its task
   const tab = ctx.tab ?? ctx.agent?.tab;
   const space = spaces().find((s) => s.tabs.some((tb) => tb.id === tab));
   const attached = shared(ATTACHED)?.[ctx.agent?.terminal];
@@ -1035,6 +1036,7 @@ const register = {
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;
+export const taskPage = register.render; // the board's side panel: ctx with task (key) and space
 
 // Run under `herdr-app check`.
 export function check() {

@@ -1,10 +1,10 @@
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
-import { ATTACHED, AttachDialog, check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
+import { ATTACHED, AttachDialog, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -17,7 +17,13 @@ const SESSIONS_KEY = "project-board.sessions"; // task key -> { chat, sessionFil
 const GRID_FROZEN_KEY = "project-board.grid-frozen";
 const NEW_CARD_H = 150; // a new card's height before it has been measured
 const GAP = 24;
+const SIDE_W_KEY = "project-board.side-w"; // the task side panel's width, dragged by its left edge
 const REMOVED_KEY = "project-board.removed"; // task key -> true: taken off the board by hand, kept off
+const NOTES_KEY = "project-board.notes"; // note key -> { space, x, y, text }: text written on the board (the text tool)
+const NOTE_W = 440; // a note's widest, before its text wraps
+const NOTE_FONT = "Patrick Hand"; // Google Fonts (OFL), shipped in fonts/ and installed for the user on load
+const NOTE_SIZE = 36;
+const isNote = (k) => k.startsWith("note-");
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 2.5;
@@ -30,6 +36,11 @@ const iconFile = (url) => `icons/${url.split("/").pop()}`;
 
 // Takes cards off the board for good: an active task would otherwise be placed again on the next load.
 function removeFromBoard(keys) {
+  const notes = { ...(shared(NOTES_KEY) ?? {}) };
+  for (const k of keys.filter(isNote)) delete notes[k];
+  if (keys.some(isNote)) setShared(NOTES_KEY, notes);
+  keys = keys.filter((k) => !isNote(k));
+  if (!keys.length) return;
   const pos = { ...(shared(POS_KEY) ?? {}) };
   for (const k of keys) delete pos[k];
   setShared(POS_KEY, pos);
@@ -79,9 +90,14 @@ export default class ProjectBoard extends View {
     this.selected = new Set();
     this.marquee = null; // { x0, y0, x1, y1, add }, screen px within the board
     this.focus = cx.focus_handle(); // for Delete on the selection
+    this.side = null; // { key, state }: the task open in the side panel
+    this.sideScroll = ScrollHandle.new();
     // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
+    this.widths = kept.widths ??= {}; // notes' measured widths, board units
+    this.tool = null; // "text": the next press on the board writes a note there
+    this.editing = null; // { key, state }: the note being written
     this.view = shared(VIEW_KEY) ?? { x: 0, y: 0, z: 1 };
     this.cached = kept.cached;
     this.checks = kept.checks;
@@ -108,6 +124,8 @@ export default class ProjectBoard extends View {
       if (!a || !b || (Math.abs(a.x - b.x) < CARD_W && Math.abs(a.y - b.y) < NEW_CARD_H)) throw new Error("new cards overlap");
       return;
     }
+    // Notes' font: installed once into the user's fonts, where Herdr finds it.
+    exec("sh", ["-c", 'test -f "$2" || cp "$1" "$2"', "_", `${appHome()}/mods/project-board/fonts/PatrickHand-Regular.ttf`, `${home()}/Library/Fonts/PatrickHand-Regular.ttf`]).catch(() => null);
     // The last board loaded for this space, so it's there at once while the refresh runs.
     const space = spaces().find((s) => s.active);
     if (kept.spaces[space?.id]) Object.assign(this, { space: space.id, spaceName: space.name, ...kept.spaces[space.id] });
@@ -298,11 +316,53 @@ export default class ProjectBoard extends View {
     this.tasks.forEach((t, i) => {
       pos[t.key] = saved[t.key] ?? { x: 40 + (i % 4) * (CARD_W + 50), y: 40 + Math.floor(i / 4) * (CARD_H + 70) };
     });
+    for (const [k, n] of Object.entries(this.notes())) pos[k] = { x: n.x, y: n.y };
     if (this.drag) {
       pos[this.drag.key] = { x: this.drag.x, y: this.drag.y };
       for (const [k, off] of Object.entries(this.drag.group)) pos[k] = { x: this.drag.x + off.x, y: this.drag.y + off.y };
     }
     return pos;
+  }
+
+  // This space's notes.
+  notes() {
+    return Object.fromEntries(Object.entries(shared(NOTES_KEY) ?? {}).filter(([, n]) => n.space === this.space));
+  }
+
+  width(key) {
+    return isNote(key) ? this.widths[key] ?? NOTE_W : CARD_W;
+  }
+
+  // A new note at a board point, being written; it goes again if left empty.
+  addNote(x, y, cx) {
+    const key = `note-${Date.now().toString(36)}`;
+    setShared(NOTES_KEY, { ...(shared(NOTES_KEY) ?? {}), [key]: { space: this.space, x: Math.round(x), y: Math.round(y), text: "" } });
+    this.editNote(key, cx);
+  }
+
+  // Writes the note in place; saved when it loses focus (a click elsewhere, or Escape).
+  editNote(key, cx) {
+    if (this.editing) this.editing.state.blur();
+    const state = TextareaState.new({ value: this.notes()[key]?.text ?? "" });
+    state.set_auto_grow(1, 30);
+    state.on("blur", (_e, cx) => {
+      if (this.editing?.state !== state) return;
+      this.editing = null;
+      const text = state.value();
+      Promise.resolve().then(() => state.release());
+      const all = { ...(shared(NOTES_KEY) ?? {}) };
+      if (all[key]) {
+        if (text.trim()) all[key] = { ...all[key], text };
+        else delete all[key];
+        setShared(NOTES_KEY, all);
+      }
+      cx.notify();
+    });
+    this.editing = { key, state };
+    this.selected = new Set();
+    // Once the textarea has rendered.
+    cx.timer.after(0, () => this.editing?.state === state && state.focus());
+    cx.notify();
   }
 
   // Once: cards never dragged sat in a grid by the provider's order; save that so they don't move.
@@ -477,6 +537,45 @@ export default class ProjectBoard extends View {
       if (pos[a] && pos[b] && spanOn(a, b)) layers.push(this.curve(center(a), center(b), 1 - (now - at) / LINK_TTL_MS));
     }
 
+    // The side panel is the board's sibling, so its keys and mouse don't reach the board's handlers.
+    return div().relative().size_full().child(this.renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers }))
+      .when(Boolean(this.side), (el) => el.child(this.renderSide(t, cx)))
+      .when(Boolean(this.sideDrag), (el) => el.cursor_col_resize()
+        .on_mouse_move((e, cx) => {
+          const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
+          this.sideW = Math.round(Math.min(W - 120, Math.max(320, W - e.local_position.x)));
+          cx.notify();
+        })
+        .on_mouse_up("left", (_e, cx) => { this.sideDrag = false; setShared(SIDE_W_KEY, this.sideW); cx.notify(); }));
+  }
+
+  // The task open in the side panel: the context panel's Task tab view, over the board's right side.
+  renderSide(t, cx) {
+    const { key, state } = this.side;
+    const w = (this.sideW ??= shared(SIDE_W_KEY) ?? 480);
+    const ctx = { t, cx, task: key, space: this.space, state, width: w, split: false, show: () => {},
+      scrollToEnd: () => this.sideScroll.scroll_to_item(2) }; // the spacer after the page
+    return v_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
+      .child(v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
+        // Lined up with the page's text, which is inset 4px; the right side clears the close button.
+        .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(key))
+        .child(taskPage(ctx)).child(div().h(8).flex_none()))
+      // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
+      .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = true; cx.notify(); }))
+      // Ghost: no fill or border until hovered. Last, so it stays above the scrolling content.
+      .child(div().id("side-close").absolute().top(8).right(10).size(26).rounded(6).flex().items_center().justify_center()
+        .cursor_pointer().hover((st) => st.bg(t.hover))
+        .on_click((_e, cx) => { this.side = null; cx.notify(); })
+        .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)));
+  }
+
+  // Whether a board event's pointer is over the side panel (which sits over the board, so the board sees it too).
+  overSide(e) {
+    return Boolean(this.side && this.size && (e.local_position?.x ?? 0) > this.size.width / (settings()?.zoom || 1) - this.sideW);
+  }
+
+  renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers }) {
     return div()
       .id("board")
       .relative()
@@ -488,16 +587,32 @@ export default class ProjectBoard extends View {
         cx.notify();
       })
       .when(Boolean(this.drag), (el) => el.cursor_grabbing())
+      .when(this.tool === "text", (el) => el.cursor_text())
       .track_focus(this.focus)
       .on_key_down((e, cx) => {
-        if (!["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
+        if (e.keystroke === "escape") {
+          if (this.editing) { this.editing.state.blur(); this.focus.focus(); }
+          this.tool = null;
+          return cx.notify();
+        }
+        // Tools: T writes text, V is the pointer.
+        if (!this.editing && ["t", "v"].includes(e.keystroke)) {
+          this.tool = e.keystroke === "t" ? "text" : null;
+          return cx.notify();
+        }
+        if (this.editing || !["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
         removeFromBoard([...this.selected]);
         cx.notify();
       })
       // A press on the empty board starts a selection box.
       .on_mouse_down("left", (e, cx) => {
-        this.focus.focus();
         const at = e.local_position ?? { x: 0, y: 0 };
+        // The text tool: a note where the board was pressed; then back to selecting.
+        if (this.tool === "text") {
+          this.tool = null;
+          return this.addNote((at.x - ox) / z, (at.y - oy) / z, cx);
+        }
+        this.focus.focus();
         this.marquee = { x0: at.x, y0: at.y, x1: at.x, y1: at.y, add: e.modifiers.shift };
         cx.notify();
       })
@@ -514,7 +629,7 @@ export default class ProjectBoard extends View {
         this.drag.y = (e.local_position.y - oy) / z - this.drag.dy;
         // Snap to nearby cards; holding Alt drags freely.
         if (!e.modifiers.alt) {
-          const at = this.positions(), rect = (k) => ({ ...at[k], w: CARD_W, h: this.height(k) });
+          const at = this.positions(), rect = (k) => ({ ...at[k], w: this.width(k), h: this.height(k) });
           const mine = [this.drag.key, ...Object.keys(this.drag.group)];
           const d = snap(mine.map(rect), Object.keys(at).filter((k) => !mine.includes(k)).map(rect), 8 / z);
           this.drag.x += d.x;
@@ -522,11 +637,13 @@ export default class ProjectBoard extends View {
         }
         cx.notify();
       })
-      // Two-finger scroll pans; pinch zooms around the pointer.
+      // Two-finger scroll pans; pinch zooms around the pointer. Not over the side panel: that scroll is the panel's.
       .on_scroll_wheel((e, cx) => {
+        if (this.overSide(e)) return;
         this.setView({ ...this.view, x: ox + e.delta.x, y: oy + e.delta.y }, e.touch_phase, cx);
       })
       .on_pinch((e, cx) => {
+        if (this.overSide(e)) return;
         const nz = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z * (1 + e.delta)));
         const at = e.local_position ?? { x: 0, y: 0 };
         this.setView({ x: at.x - ((at.x - ox) / z) * nz, y: at.y - ((at.y - oy) / z) * nz, z: nz }, e.touch_phase, cx);
@@ -558,6 +675,7 @@ export default class ProjectBoard extends View {
         )
       )
       .children(layers)
+      .children(Object.entries(this.notes()).map(([k, n]) => this.note(t, k, n, pos[k])))
       .children(
         this.tasks.filter((task) => cardOn(task.key)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
@@ -585,6 +703,16 @@ export default class ProjectBoard extends View {
           .top(12)
           .right(12)
           .gap(8)
+          .child(
+            this.cardButton(t, (n) => n * 1.2, "pointer-tool",
+              svg("mods/project-board/icons/pointer.svg").size(15).text_color(this.tool ? t.foreground : t.accent),
+              (cx) => { this.tool = null; this.focus.focus(); cx.notify(); })
+          )
+          .child(
+            this.cardButton(t, (n) => n * 1.2, "text-tool",
+              div().text_size(17).font_family(NOTE_FONT).text_color(this.tool === "text" ? t.accent : t.foreground).child("T"),
+              (cx) => { this.tool = "text"; this.focus.focus(); cx.notify(); })
+          )
           .child(
             this.cardButton(t, (n) => n * 1.2, "settings", svg("mods/workspace-chrome/settings.svg").size(16).text_color(t.foreground), () =>
               openOverlay({ mod: "project-board", kind: "dialog", width: 440, height: 400,
@@ -619,13 +747,12 @@ export default class ProjectBoard extends View {
     if (!m) return;
     this.marquee = null;
     const [l, r, t, b] = [Math.min(m.x0, m.x1), Math.max(m.x0, m.x1), Math.min(m.y0, m.y1), Math.max(m.y0, m.y1)];
-    const w = CARD_W * this.view.z;
-    const hit = this.tasks.filter((task) => {
-      const p = pos[task.key];
-      return p.x < r && l < p.x + w && p.y < b && t < p.y + h(task.key);
+    const hit = [...this.tasks.map((task) => task.key), ...Object.keys(this.notes())].filter((k) => {
+      const p = pos[k];
+      return p && p.x < r && l < p.x + this.width(k) * this.view.z && p.y < b && t < p.y + h(k);
     });
     const tiny = r - l < 4 && b - t < 4;
-    this.selected = new Set([...(m.add ? this.selected : []), ...(tiny ? [] : hit.map((task) => task.key))]);
+    this.selected = new Set([...(m.add ? this.selected : []), ...(tiny ? [] : hit)]);
   }
 
   // A press that never moved is a click: it selects just that card. A drag leaves the selection alone.
@@ -640,8 +767,14 @@ export default class ProjectBoard extends View {
     }
     const keys = [key, ...Object.keys(group)];
     const saved = { ...(shared(POS_KEY) ?? {}) };
-    for (const k of keys) saved[k] = { x: Math.round(moved[k].x), y: Math.round(moved[k].y) };
-    setShared(POS_KEY, saved);
+    const notes = { ...(shared(NOTES_KEY) ?? {}) };
+    for (const k of keys) {
+      const at = { x: Math.round(moved[k].x), y: Math.round(moved[k].y) };
+      if (isNote(k)) notes[k] &&= { ...notes[k], ...at };
+      else saved[k] = at;
+    }
+    if (keys.some((k) => !isNote(k))) setShared(POS_KEY, saved);
+    if (keys.some(isNote)) setShared(NOTES_KEY, notes);
     cx.notify();
   }
 
@@ -708,21 +841,7 @@ export default class ProjectBoard extends View {
         const keys = this.selected.has(task.key) ? [...this.selected] : [task.key];
         openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 200, height: 38, props: { variant: "card", keys } });
       })
-      .on_mouse_down("left", (e, cx) => {
-        cx.stop_propagation();
-        this.focus.focus();
-        if (e.modifiers.shift) {
-          this.selected.has(task.key) ? this.selected.delete(task.key) : this.selected.add(task.key);
-          cx.notify();
-          return;
-        }
-        // Dragging an unselected card moves just it; a selected one carries the selection along.
-        const world = this.positions();
-        const group = {};
-        if (this.selected.has(task.key)) for (const k of this.selected) if (k !== task.key && world[k]) group[k] = { x: world[k].x - world[task.key].x, y: world[k].y - world[task.key].y };
-        this.drag = { key: task.key, x: world[task.key].x, y: world[task.key].y, dx: e.local_position.x / z, dy: e.local_position.y / z, group };
-        cx.notify();
-      })
+      .on_mouse_down("left", (e, cx) => this.press(task.key, e, cx))
       .on_click((e, cx) => e.click_count >= 2 && this.provider?.open(task))
       .child(
         h_flex()
@@ -766,9 +885,54 @@ export default class ProjectBoard extends View {
             .top(u(8))
             .right(u(8))
             .gap(u(4))
-            .child(this.cardButton(t, u, `open-${task.key}`, svg(this.provider?.icon ?? "mods/project-board/page.svg").size(u(14)).text_color(t.foreground), () => this.provider?.open(task)))
+            .child(this.cardButton(t, u, `open-${task.key}`, svg("mods/workspace-chrome/panel-right.svg").size(u(14)).text_color(t.foreground), (cx) => { this.side = { key: task.key, state: {} }; cx.notify(); }))
         )
       );
+  }
+
+  // A press on a card or note: shift toggles it in the selection, else it starts a drag.
+  press(key, e, cx) {
+    cx.stop_propagation();
+    // The text tool on a note writes in it, as on the board it places one; on a card it does nothing.
+    if (this.tool === "text") {
+      if (!isNote(key)) return;
+      this.tool = null;
+      return this.editNote(key, cx);
+    }
+    this.focus.focus();
+    if (e.modifiers.shift) {
+      this.selected.has(key) ? this.selected.delete(key) : this.selected.add(key);
+      return cx.notify();
+    }
+    // Dragging an unselected card moves just it; a selected one carries the selection along.
+    const z = this.view.z;
+    const world = this.positions();
+    const group = {};
+    if (this.selected.has(key)) for (const k of this.selected) if (k !== key && world[k]) group[k] = { x: world[k].x - world[key].x, y: world[k].y - world[key].y };
+    this.drag = { key, x: world[key].x, y: world[key].y, dx: e.local_position.x / z, dy: e.local_position.y / z, group };
+    cx.notify();
+  }
+
+  // Text on the board: drags, selects and deletes like a card; double-click to write in it.
+  note(t, key, n, p) {
+    const z = this.view.z;
+    const u = (v) => v * z;
+    const box = div().absolute().left(p.x).top(p.y).font_family(NOTE_FONT).text_size(u(NOTE_SIZE)).line_height(`${Math.round(u(NOTE_SIZE * 1.4))}px`).text_color(t.foreground);
+    if (this.editing?.key === key)
+      return box.id(key).w(u(NOTE_W)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Textarea.new(this.editing.state).w_full().p(u(4)).rounded(u(4)).border_1().border_color(t.accent).bg(t.background).font_family(NOTE_FONT).text_size(u(NOTE_SIZE)));
+    const marked = this.selected.has(key) || this.drag?.key === key || key in (this.drag?.group ?? {});
+    return box.id(key).max_w(u(NOTE_W)).p(u(4)).rounded(u(4)).border_1().border_color(marked ? t.accent : t.canvas)
+      .cursor_grab()
+      .on_size_change((size, cx) => {
+        if (this.heights[key] === size.height / z && this.widths[key] === size.width / z) return;
+        this.heights[key] = size.height / z;
+        this.widths[key] = size.width / z;
+        cx.notify();
+      })
+      .on_mouse_down("left", (e, cx) => this.press(key, e, cx))
+      .on_click((e, cx) => e.click_count >= 2 && this.editNote(key, cx))
+      .child(n.text);
   }
 
   // Theme fills like raised/hover can be translucent: the card-colored base keeps the title from showing through.
