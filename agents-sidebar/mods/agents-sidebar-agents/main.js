@@ -389,8 +389,11 @@ export default class SideAgents extends Agents {
   // After the agent rows (agents-base.js): New agent.
   extraRows(t, collapsed) {
     const plus = svg("mods/workspace-chrome/plus.svg").size(14).flex_none();
+    // Selected while the space's unsent chat (New agent's stop in cmd-] / cmd-[) is the shown tab.
+    const tab = focused()?.tab, on = Boolean(tab) && unsentChat()?.tab === tab;
     return [h_flex().id("new-agent").h(30).mt(4).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
-      .text_color(t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
+      .when(on, (el) => el.bg(t.selected).text_color(t.foreground))
+      .when(!on, (el) => el.text_color(t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s)))
       .when(collapsed, (el) => el.tooltip("New agent"))
       .on_click(() => newAgent()).child(h_flex().w(14).flex_none().justify_center().child(plus))
       .overflow_hidden()
