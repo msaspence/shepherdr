@@ -130,7 +130,18 @@ export function load(ctx) {
   if (!cwd) return null;
   const key = `${terminal}\n${cwd}\n${branch}`;
   let e = entries.get(key);
-  if (!e) entries.set(key, (e = { at: 0, busy: 0, prs: null, error: null }));
+  if (!e) {
+    entries.set(key, (e = { at: 0, busy: 0, prs: null, error: null }));
+    // Last run's answer from disk, shown (as stale) until the fetch below lands, so a restart or reload doesn't
+    // start every panel on a spinner.
+    if (!checking()) readTextFile(diskFile(key)).then((text) => {
+      if (e.at || !text) return;
+      e.prs = JSON.parse(text);
+      e.at = 1;
+      for (const pr of e.prs) for (const x of [...pr.reviews, ...pr.threads.flatMap((th) => th.comments), ...pr.checks]) cacheAvatar(x.avatar);
+      cx.notify();
+    }).catch(() => {});
+  }
   // busy: when the fetch started. It runs on the panel's cx, so a panel closed or reloaded mid-fetch drops it
   // and it never finishes: past STUCK it's taken for dead and fetched again.
   if (!(e.busy && Date.now() - e.busy < STUCK) && !checking() && Date.now() - e.at > POLL) {
@@ -141,6 +152,7 @@ export function load(ctx) {
       try {
         e.prs = await fetchPrs(cwd, branch, terminal);
         e.error = null;
+        saveToDisk(key, e.prs);
       } catch (err) {
         e.error = String(err?.message ?? err);
       }
@@ -154,6 +166,20 @@ export function load(ctx) {
     });
   }
   return e.at ? e : null;
+}
+
+// Each agent's last answer on disk, one JSON file per entry key in the (git-ignored) .cache folder.
+// Over readTextFile's 1 MiB limit the read fails and the panel just waits for the fetch, as before.
+const diskFile = (key) => `${appHome()}/${CACHE}/prs/${key.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
+async function saveToDisk(key, prs) {
+  const file = diskFile(key), text = JSON.stringify(prs);
+  const old = await readTextFile(file).catch(() => null);
+  if (old === text) return;
+  // writeTextFile doesn't make folders; on the first write, make prs/ and try once more.
+  await writeTextFile(file, text, old).catch(async () => {
+    await exec("mkdir", ["-p", `${appHome()}/${CACHE}/prs`]);
+    await writeTextFile(file, text, old);
+  }).catch(() => {}); // another copy of the mod wrote it meanwhile: theirs is as fresh
 }
 
 // Every cached answer is fetched again on its panel's next render (after a merge, say).
