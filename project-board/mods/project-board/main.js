@@ -3,6 +3,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
+import { BranchSettings, branchFor, checkBranch } from "./branch.js";
 import { ATTACHED, AttachDialog, check as checkPanel, statusPill } from "./panel.js"; // also registers the context panel's Task tab
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
@@ -61,6 +62,8 @@ export default class ProjectBoard extends View {
     // The context panel's loader window: importing panel.js was all it needed.
     if (props()?.["context-panel"]) return (this.loader = true);
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
+    // The palette's mod.open: an overlay with no variant.
+    if (props()?.overlay && !props()?.variant) return (this.setup = new BranchSettings()).init(cx);
     if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
     if (props()?.variant === "card") return (this.cardMenu = props().keys);
     if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);
@@ -92,6 +95,7 @@ export default class ProjectBoard extends View {
       this.hovered = "OI-1";
       for (const p of Object.values(providers)) p.check?.();
       checkPanel();
+      checkBranch();
       this.provider = providers.notion;
       const ok = (c) => ({ __typename: "CheckRun", status: "COMPLETED", conclusion: c });
       if (prChecks([ok("SUCCESS"), ok("FAILURE")]) !== "failed" || prChecks([ok("SUCCESS"), { __typename: "CheckRun", status: "IN_PROGRESS" }]) !== "pending" || prChecks([ok("SUCCESS"), ok("SKIPPED")]) !== "passed" || prChecks([]) !== null) throw new Error("prChecks is wrong");
@@ -786,13 +790,14 @@ export default class ProjectBoard extends View {
     const space = spaces().find((s) => s.active);
     const name = `${task.key} ${task.title}`;
     const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
-    run("tab.new", {
+    // branch: the worktree's branch and folder name, if the chat's Worktree box is on (branch.js's format).
+    cx.spawn(async () => run("tab.new", {
       name: name.length > 32 ? name.slice(0, 31) + "…" : name,
       space: space?.id,
       mod: "shepherdr-chat",
       // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-      props: { chat, provider: "claude", task: task.key, text: name, ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
-    });
+      props: { chat, provider: "claude", task: task.key, text: name, branch: await branchFor(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+    }));
   }
 
 
