@@ -515,6 +515,11 @@ export default class Spaces extends View {
         "New space", false, () => run("space.new")));
   }
 
+  // Only the picker copy: when it closed, so the dropdown row's click that closed it doesn't reopen it.
+  async close() {
+    if (props()?.picker) setShared("agents-sidebar.picker-closed", Date.now());
+  }
+
   trackHeight(el) {
     return el.id("spaces-root").on_size_change((size, cx) => {
       const h = size.height / (settings().zoom ?? 1);
@@ -541,8 +546,9 @@ export default class Spaces extends View {
         .child(h_flex().id("space-dropdown").flex_1().min_w(0).h(30).px(8).gap(9).rounded(8).items_center().cursor_pointer()
           .text_color(t.foreground).hover((s) => (sidebarIdle() ? s.bg(t.hover) : s))
           .when(Boolean(active), (el) => el.on_mouse_down("right", (e) => this.menu(active, e)))
-          .on_mouse_down("left", (e) => { if (e.bounds) this.dropdownBounds = e.bounds; })
-          .on_click(openPicker)
+          .on_mouse_down("left", (e) => { this.pressedAt = Date.now(); if (e.bounds) this.dropdownBounds = e.bounds; })
+          // A press on the row while the picker is open closes it (outside press); don't reopen it on that click.
+          .on_click(() => { if ((shared("agents-sidebar.picker-closed") ?? 0) < this.pressedAt - 100) openPicker(); })
           .overflow_hidden()
           .when(Boolean(active), (el) => el.child(avatar(active, t)))
           .child(drawerFade(h_flex().flex_1().min_w(0).gap(9).items_center()
