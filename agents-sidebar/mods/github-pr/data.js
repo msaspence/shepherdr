@@ -7,7 +7,6 @@
 // far, so they stay once the branch is gone (its worktree removed after the merge, say).
 // Module scope is shared by every copy of the mod (each panel, the merge dialog), so one cache serves them all.
 import { appHome, checking, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
-import { mkdir, readdir, unlink, writeFile } from "fs/promises";
 
 const POLL = 30000; // how often an agent's PRs are fetched again while a panel shows them
 const LINKS = () => `${appHome()}/mods/github-pr/.links.json`;
@@ -172,18 +171,26 @@ export function load(ctx) {
 
 // Each agent's last answer on disk, one JSON file per entry key in the (git-ignored) .cache folder, so no
 // agent's file is ever another's. Written on every fetch, so its age is how long since the agent was last shown.
-// Over readTextFile's 1 MiB limit the read fails and the panel just waits for the fetch, as before.
+// Herdr's file calls and exec, not fs/promises: that needs a capabilities.fs grant in mod.json and, without
+// one, fails silently in the app. Over readTextFile's 1 MiB limit the read fails and the panel just waits for
+// the fetch, as before.
 const DISK = () => `${appHome()}/${CACHE}/prs`;
 const diskFile = (key) => `${DISK()}/${key.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
 async function saveToDisk(key, prs) {
-  await mkdir(DISK(), { recursive: true }).then(() => writeFile(diskFile(key), JSON.stringify(prs))).catch(() => {});
+  const file = diskFile(key), text = JSON.stringify(prs);
+  const old = await readTextFile(file).catch(() => null);
+  // writeTextFile doesn't make folders; on the first write, make prs/ and try once more.
+  await writeTextFile(file, text, old).catch(async () => {
+    await exec("mkdir", ["-p", DISK()]);
+    await writeTextFile(file, text, old);
+  }).catch(() => {}); // another copy of the mod wrote it meanwhile: theirs is as fresh
 }
 // An agent's files go when it's archived (agents-sidebar-agents/archive.js); undoing that just fetches again.
 export function forgetAgent(terminal) {
   if (!terminal) return;
   for (const key of [...entries.keys()]) if (key.startsWith(`${terminal}\n`)) entries.delete(key);
   const prefix = diskFile(`${terminal}\n`).split("/").pop().replace(/\.json$/, "");
-  readdir(DISK()).then((names) => Promise.all(names.filter((n) => n.startsWith(prefix)).map((n) => unlink(`${DISK()}/${n}`)))).catch(() => {});
+  exec("find", [DISK(), "-name", `${prefix}*`, "-delete"]).catch(() => {});
 }
 // Files not written for 14 days (agents gone without an archive, or not shown since), checked once a day.
 const DAY = 86400000;

@@ -26,7 +26,7 @@ const opening = new Set();
 // Cmd-Z (agents-sidebar-agents.undo): the last archived agent comes back. Only the tab: clean-up already done stays done.
 const UNDO = "agents-sidebar.archived";
 const archived = (arch) => {
-  prMod()?.forgetAgent?.(panes().find((p) => p.pane === arch.pane)?.terminal); // its cached PRs
+  prMod()?.forgetAgent?.(arch.terminal); // its cached PRs
   setShared(UNDO, [...(shared(UNDO) ?? []).slice(-19), { tab: arch.tab, shown: arch.shown }]);
 };
 export function undoArchive() {
@@ -42,7 +42,9 @@ export async function openArchive(a) {
   opening.add(a.tab);
   const shown = focused()?.tab === a.tab; // for undo: shown again when it comes back
   try {
-    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null, shown };
+    // terminal: looked up now, as a settled tab's panes leave panes() (archived() needs it after the settle).
+    const terminal = panes().find((p) => p.pane === a.pane)?.terminal ?? null;
+    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null, shown, terminal };
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);
     const prs = git ? undefined : await findPrs(info).catch(() => []);
