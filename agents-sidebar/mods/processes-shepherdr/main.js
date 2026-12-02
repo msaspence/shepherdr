@@ -425,14 +425,16 @@ function output(t, p, ctx, detail) {
 
 // A tab row: the title, the command under it, a globe when it listens on a port.
 function row(t, p, selected, onClick) {
-  return h_flex().id(`proc-${p.pid}`).py(5).px(4).gap(8).items_center().flex_none().rounded(6).cursor_pointer()
+  // The icon and globe sit in the title's line, so they line up with it rather than the row's middle; the command
+  // goes under, indented past the icon (14 + gap 8).
+  return v_flex().id(`proc-${p.pid}`).py(5).px(4).flex_none().rounded(6).cursor_pointer()
     .when(selected, (el) => el.bg(t.selected)).when(!selected, (el) => el.hover((s) => s.bg(t.hover)))
     .on_click(onClick).on_mouse_down("right", () => menu(p))
-    .child(icon(t, p))
-    .child(v_flex().flex_1().min_w(0)
-      .child(div().truncate().child(p.title))
-      .child(div().truncate().text_size(11.5).text_color(t.dim).child(p.port ? `:${p.port} · ${p.cmd}` : p.cmd)))
-    .when(Boolean(p.port), (el) => el.child(globe(t, `proc-globe-${p.pid}`, p)));
+    .child(h_flex().gap(8).items_center()
+      .child(icon(t, p))
+      .child(div().flex_1().min_w(0).truncate().child(p.title))
+      .when(Boolean(p.port), (el) => el.child(globe(t, `proc-globe-${p.pid}`, p).my(-4))))
+    .child(div().pl(22).truncate().text_size(11.5).text_color(t.dim).child(p.port ? `:${p.port} · ${p.cmd}` : p.cmd));
 }
 
 const register = {
