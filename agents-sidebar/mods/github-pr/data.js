@@ -2,8 +2,9 @@
 // locally with `git merge-tree`, since GitHub only says whether there are any.
 // An agent's PRs are its branch's open PRs, plus ones attached to it, minus ones removed from it. Attachments and
 // removals are made in the PR tab and kept per agent terminal in .links.json:
-//   { "<terminal>": { "add": [url], "drop": [url] } }
-// A removed branch PR stays removed, even as the branch's PRs are fetched again.
+//   { "<terminal>": { "add": [url], "drop": [url], "seen": [url] } }
+// A removed branch PR stays removed, even as the branch's PRs are fetched again. seen: the branch PRs found so
+// far, so they stay once the branch is gone (its worktree removed after the merge, say).
 // Module scope is shared by every copy of the mod (each panel, the merge dialog), so one cache serves them all.
 import { appHome, checking, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
 
@@ -62,7 +63,7 @@ async function readLinks() {
   invalidate();
   return true;
 }
-const linksFor = (terminal) => ({ add: links[terminal]?.add ?? [], drop: links[terminal]?.drop ?? [] });
+const linksFor = (terminal) => ({ add: links[terminal]?.add ?? [], drop: links[terminal]?.drop ?? [], seen: links[terminal]?.seen ?? [] });
 
 // Attaches a PR to an agent (on), or removes it (off, which also keeps its branch's PR from coming back).
 // A removed PR goes from the cached answers at once; an attached one shows as loading (attaching) until it's
@@ -72,6 +73,7 @@ export async function setLink(terminal, url, on) {
   const l = linksFor(terminal);
   const next = on ? { add: [...new Set([...l.add, url])], drop: l.drop.filter((u) => u !== url) }
     : { add: l.add.filter((u) => u !== url), drop: [...new Set([...l.drop, url])] };
+  next.seen = l.seen;
   await writeTextFile(LINKS(), JSON.stringify({ ...links, [terminal]: next }, null, 2) + "\n", linksText);
   if (!attaching.has(terminal)) attaching.set(terminal, new Set());
   if (on) attaching.get(terminal).add(url);
@@ -169,8 +171,15 @@ async function fetchPrs(cwd, branch, terminal) {
     if (branch) mine = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url,state"], cwd))
       .filter((p) => p.state !== "CLOSED").map((p) => p.url);
   } catch (e) {
-    if (!l.add.length) throw e; // not a GitHub repo, say; attached PRs can still show
+    if (!l.add.length && !l.seen.length) throw e; // not a GitHub repo, say; attached PRs can still show
   }
+  if (terminal && mine.some((u) => !l.seen.includes(u))) {
+    l.seen = [...new Set([...l.seen, ...mine])];
+    const next = { ...links, [terminal]: l }, text = JSON.stringify(next, null, 2) + "\n";
+    // Not readLinks() after: its invalidate would fetch everything again for nothing.
+    if (await writeTextFile(LINKS(), text, linksText).then(() => true, () => false)) { links = next; linksText = text; }
+  }
+  mine = [...new Set([...mine, ...l.seen])];
   const urls = [...new Set([...mine.filter((u) => !l.drop.includes(u)), ...l.add])];
   const prs = [];
   for (const url of urls) {
