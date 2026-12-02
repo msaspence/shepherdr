@@ -26,14 +26,18 @@ Marked `Local edit:` in the code.
 
 - **Chat:** a Worktree box (start the chat in a new git worktree); no host until the first message;
   the last model and thinking level carried into new chats; plan usage limits in the footer; the
-  chat's folder in shared `chat.dirs`.
+  chat's folder in shared `chat.dirs`; `/fork` makes a new agent in its own worktree (a new branch from
+  HEAD, the uncommitted changes carried over, the history copied, all of it or up to a message), its host
+  labelled `shepherdr.forked-from`; upstream's in-place fork is `/rewind`. A sub-agent's chat tab publishes
+  its terminal in shared `chat.subs`.
 - **Agents list:** the sidebar drawer (hover the rail), a 44px rail lined up with the full list,
   shared folds, pane names first, no per-row kind icons.
 - **Menu:** a space's Folder….
 - **New chat:** agents start in the space's folder; no upstream release check (its Update
   installs herdr-chat, not the fork).
 - **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
-  limits passed to the footer, no cost estimate.
+  limits passed to the footer, no cost estimate; `serve --fork-from <session> [--fork-at <message>]` (Claude
+  Code) and the `/rewind` command.
 
 ## Installing
 

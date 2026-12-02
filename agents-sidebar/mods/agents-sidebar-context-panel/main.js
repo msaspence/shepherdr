@@ -6,7 +6,7 @@
 // settings dialog (no props: the palette's mod.open).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, resizable_panel, Popover, ScrollHandle } from "gpui-base";
-import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme } from "herdr";
+import { checking, exec, focused, home, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme } from "herdr";
 import { HERDR_TABS, MOD, config, enabledMods, herdrView, loadTabMods, registry, scanTabMods } from "./tabs.js";
 import { initSettings, settingsView } from "./settings.js";
 
@@ -61,7 +61,18 @@ const tabs = () => {
 
 // The panel pane in a tab, and the agent pane beside it (the tab's first terminal).
 const panelIn = (tab) => panes().find((p) => p.tab === tab && p.mod === MOD);
-const agentIn = (tab) => panes().find((p) => p.tab === tab && p.terminal);
+// A sub-agent's tab (a fork opened as a tab) has only its chat, the host paneless: the agent is the terminal the chat
+// names in shared "chat.subs" (pane -> terminal), its folder the terminal's, its branch read by refresh() (subBranch).
+const subBranch = new Map(); // cwd -> branch
+function subIn(tab) {
+  const subs = shared("chat.subs") ?? {};
+  const chat = panes().find((p) => p.tab === tab && subs[p.pane]);
+  const term = chat && terminals().find((t) => t.address === subs[chat.pane]);
+  if (!term) return null;
+  const cwd = term.cwd ?? shared("chat.dirs")?.[chat.pane] ?? null; // the chat's own folder when the terminal has none
+  return { ...chat, terminal: term.address, cwd, branch: subBranch.get(cwd) ?? null, sub: true };
+}
+const agentIn = (tab) => panes().find((p) => p.tab === tab && p.terminal) ?? subIn(tab);
 
 export function togglePanel() {
   const tab = focused()?.tab;
@@ -142,11 +153,15 @@ export default class Panel extends View {
 
   refresh(cx) {
     loadTabMods(cx, enabledMods()); // picks up a tab mod that was edited since
-    const cwd = this.agent()?.cwd;
+    const agent = this.agent(), cwd = agent?.cwd;
     if (!cwd || this.busy) return;
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
+        if (agent.sub) {
+          const b = await exec("git", ["branch", "--show-current"], { cwd });
+          subBranch.set(cwd, b.code === 0 ? b.stdout.trim() || null : null);
+        }
         const r = await exec("sh", ["-c", GIT_STAT], { cwd });
         const [add, del] = r.code === 0 ? r.stdout.trim().split(" ").map(Number) : [];
         this.stat = r.code === 0 ? { cwd, add, del } : null;
@@ -379,18 +394,35 @@ export default class Panel extends View {
     // The first enabled of these, for the folder and branch rows to open.
     const open = (...ids) => ids.find((id) => tabs().some((x) => x.id === id));
     const extra = enabledMods().map((id) => [id, registry()[id]]).filter(([, r]) => r?.summary);
+    const forkOf = agent?.terminal && terminals().find((x) => x.address === agent.terminal)?.labels?.["shepherdr.forked-from"];
     return v_flex()
       .child(line("summary-folder", "folder", cwd ? cwd.replace(home(), "~") : "No folder", cwd ? this.openIn(t, cwd) : null, cwd && open("shepherdr-files", "files")))
       .child(line("summary-branch", "git-branch", agent?.branch ?? "Not a git repository",
         stat ? h_flex().gap(6).flex_none().text_size(12)
           .child(div().text_color(stat.add ? t.ansi2 : t.dim).child(`+${stat.add}`))
           .child(div().text_color(stat.del ? t.ansi1 : t.dim).child(`-${stat.del}`)) : null, agent?.branch && open("changes-shepherdr", "changes")))
+      .when(Boolean(forkOf), (el) => el.child(this.forkLine(t, forkOf)))
       .children(extra.map(([id, r]) => this.guard(id, () => {
         const ctx = this.ctx(t, id, cx);
         const lines = r.summary(ctx);
         const header = typeof r.header === "function" ? r.header(ctx) : r.header;
         return lines && header ? v_flex().child(this.header(t, id, header)).child(lines) : lines;
       })));
+  }
+
+  // A /fork's agent (shepherdr-chat labels its host): the agent it came from, a link to it (its chat, if it has one,
+  // as the agents list opens it). Gone (archived, ended): just its address.
+  forkLine(t, addr) {
+    const host = panes().find((p) => p.terminal === addr);
+    const target = host && (panes().find((p) => p.tab === host.tab && p.mod === "shepherdr-chat") ?? host);
+    const name = host ? spaces().flatMap((s) => s.tabs).find((x) => x.id === host.tab)?.name ?? addr : addr;
+    return h_flex().id("summary-forked").h(30).px(4).gap(8).items_center().flex_none()
+      .when(Boolean(target), (el) => el.rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => {
+        run("pane.focus", { pane: target.pane });
+        if (target.mod) run("shepherdr-chat.focus");
+      }))
+      .child(svg("mods/agents-sidebar-agents/git-fork.svg").size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(`Forked from ${name}`));
   }
 
   // A registered mod's optional label over its Summary lines.

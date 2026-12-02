@@ -88,6 +88,21 @@ async function newWorktree(cwd) {
   return path;
 }
 
+// Local edit: /fork's carry-over. Everything uncommitted in `src` (staged, unstaged, deletions and untracked files
+// git doesn't ignore) applied to the worktree `dst` as uncommitted changes. A throwaway index keeps src's own as it was.
+async function copyChanges(src, dst) {
+  const diff = await exec("sh", ["-c", 'set -e; i="$(git rev-parse --absolute-git-dir)/fork-index"; cp "$(git rev-parse --git-path index)" "$i"; GIT_INDEX_FILE="$i" git add -A; GIT_INDEX_FILE="$i" git diff --cached --binary HEAD; rm -f "$i"'], { cwd: src, timeout: 120_000 });
+  if (diff.code !== 0) throw new Error((diff.stderr || diff.stdout).trim());
+  if (!diff.stdout.trim()) return false;
+  const gitDir = (await exec("git", ["rev-parse", "--absolute-git-dir"], { cwd: dst })).stdout.trim();
+  const file = `${gitDir}/fork.patch`;
+  await fs.writeFile(file, diff.stdout);
+  const r = await exec("git", ["apply", "--binary", "--whitespace=nowarn", file], { cwd: dst, timeout: 120_000 });
+  await fs.rm(file, { force: true });
+  if (r.code !== 0) throw new Error(`couldn't carry the changes over: ${(r.stderr || r.stdout).trim()}`);
+  return true;
+}
+
 // Local edit: what earlier hosts said, per agent, so a held chat (Connection.hold) can show and pick a model, thinking
 // level and mode, and list commands, before its host exists: {caps, models, defaults: {model, thinking,
 // permissionMode} (a new session's, as a new chat's host first reported them), last: {model, thinking, permissionMode,
@@ -262,11 +277,13 @@ export default class HerdrChat extends View {
     // read (Connection.once), so saving what it opened with would bring back a draft that was sent.
     this.savedDraft = p.text ?? "";
     // A new chat: until its first message it shows as having no agent, even once its host is up (unsent()).
-    this.fresh = !p.session && !p.afterPid && !this.sub;
+    this.fresh = !p.session && !p.afterPid && !this.sub && !p.forkFrom;
     this.conn = new Connection({
       chat: this.chat,
       cwd: this.cwd ?? home(),
       session: p.session ?? null,
+      // Local edit: a /fork's new agent starts as a fork of its parent's session (forkAgent).
+      fork: p.forkFrom ? { from: p.forkFrom, at: p.forkAt ?? null, of: p.forkOf ?? null } : null,
       provider: this.provider,
       hostEnv: p.hostEnv ?? null,
       // Continue as chat on a top-level Pi TUI (shepherdr-new-chat's continueInPlace): its pid, model and thinking.
@@ -459,6 +476,15 @@ export default class HerdrChat extends View {
     setShared("chat.dirs", { ...Object.fromEntries(Object.entries(dirs).filter(([pane]) => live.has(pane))), [me.pane]: this.cwd });
   }
 
+  // Local edit: a sub-agent's chat tab in shared "chat.subs", pane id -> the sub-agent's terminal: its host has no
+  // pane, so the context panel finds the agent (folder, branch) through this. Entries for closed panes drop on the next write.
+  publishSub() {
+    const me = this.myPane(), subs = shared("chat.subs") ?? {};
+    if (!me || subs[me.pane] === this.sub) return;
+    const live = new Set(panes().map((p) => p.pane));
+    setShared("chat.subs", { ...Object.fromEntries(Object.entries(subs).filter(([pane]) => live.has(pane))), [me.pane]: this.sub });
+  }
+
   // Local edit: chats past their first message (or never held) in shared "chat.started", pane id → provider. The
   // agents sidebar lists only these until their agent shows, with the provider's icon: a chat that hasn't reported
   // yet gets no row to lose.
@@ -584,6 +610,7 @@ export default class HerdrChat extends View {
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
     if (!this.peekMode) { this.publishDir(); this.publishStarted(); }
+    if (this.sub && !this.peekMode) this.publishSub();
     if ((this.store.loaded || this.pendingSends.length) && !this.sub) this.renameTab();
     const me = this.myPane();
     let changed = false;
@@ -1192,7 +1219,8 @@ export default class HerdrChat extends View {
       return this.openThinkingPicker(cx);
     }
     if (name === "resume") return this.openSessionsPicker(cx);
-    if (name === "fork") return this.openForkPicker(cx);
+    if (name === "rewind") return this.openForkPicker(cx);
+    if (name === "fork") return this.openForkAgentPicker(cx);
     if (name === "transcript") return this.showTranscript(cx);
     if (name === "copy") {
       const text = this.store.lastAssistantText();
@@ -1710,19 +1738,65 @@ export default class HerdrChat extends View {
   // that message (the agent's own fork; this one stays as it was) and puts the
   // message back in the composer, to edit and send.
   openForkPicker(cx) {
-    if (this.sub) return this.flash("/fork isn't available in a sub-agent's chat: its parent drives this session", cx);
+    if (this.sub) return this.flash("/rewind isn't available in a sub-agent's chat: its parent drives this session", cx);
     cx.spawn(async (cx) => {
       try {
         const d = await this.req("fork_points", {}, cx);
         const items = (d?.points ?? []).map((p, i) => ({ value: p.id, label: oneLine(p.text) || "(an image)", detail: i === 0 ? "the last message" : null }));
-        if (!items.length) return this.flash("Nothing to fork from yet", cx);
-        this.openPicker(new Picker("fork", "Fork from a message", items, (it, cx) => {
+        if (!items.length) return this.flash("Nothing to rewind to yet", cx);
+        this.openPicker(new Picker("fork", "Rewind to a message", items, (it, cx) => {
           this.closePicker(cx);
           this.fire("fork", { point: it.value }, cx, (r, cx) => {
             this.composer.set(r?.text ?? "");
             this.composer.focus();
           });
         }), cx);
+      } catch (e) {
+        this.flash(`fork: ${message(e)}`, cx);
+      }
+    });
+  }
+
+  // Local edit: /fork: a new agent in a new tab, in its own worktree (a new branch from this one's HEAD) with this
+  // one's uncommitted changes, and a copy of its history: all of it, or up to a message picked, which then goes in
+  // the fork's composer. Its host carries the label shepherdr.forked-from (this one's host), for the sidebar and
+  // Summary. /rewind is the old in-place fork. Claude Code only so far (the host's forkFrom).
+  openForkAgentPicker(cx) {
+    if (this.sub) return this.flash("/fork isn't available in a sub-agent's chat: its parent drives this session", cx);
+    const provider = this.store.state.provider ?? this.conn.provider ?? this.provider ?? DEFAULT_PROVIDER;
+    if (provider !== "claude") return this.flash("/fork into a new agent works with Claude Code only so far (/rewind forks in place)", cx);
+    const from = this.store.state.sessionFile;
+    if (!from || !this.cwd || this.conn.hold) return this.flash("Nothing to fork yet: send a message first", cx);
+    cx.spawn(async (cx) => {
+      try {
+        const d = await this.req("fork_points", {}, cx);
+        const points = d?.points ?? [];
+        const texts = new Map(points.map((p) => [p.id, p.text]));
+        const items = [{ value: "", label: "Everything so far", detail: "carry on from here" },
+          ...points.map((p) => ({ value: p.id, label: oneLine(p.text) || "(an image)", detail: "before this message" }))];
+        this.openPicker(new Picker("fork", "Fork into a new agent", items, (it, cx) => {
+          this.closePicker(cx);
+          this.forkAgent(from, it.value || null, it.value ? texts.get(it.value) ?? "" : "", cx);
+        }), cx);
+      } catch (e) {
+        this.flash(`fork: ${message(e)}`, cx);
+      }
+    });
+  }
+
+  forkAgent(from, at, text, cx) {
+    const space = this.findPlace()?.space ?? null;
+    const of = this.conn.hostTerminal()?.address ?? null;
+    const name = `${this.displayName()} (fork)`;
+    this.flash("Forking: making a worktree…", cx);
+    cx.spawn(async (cx) => {
+      try {
+        const path = await newWorktree(this.cwd);
+        const carried = await copyChanges(this.cwd, path);
+        this.log(`fork: worktree ${path}${carried ? " with this one's changes" : ""}, session ${from} at ${at ?? "its end"}`);
+        run("tab.new", { name: name.length > 32 ? name.slice(0, 31) + "…" : name, ...(space ? { space } : {}), mod: MOD,
+          props: { chat: `c-${randomBytes(4).toString("hex")}`, provider: "claude", cwd: path, forkFrom: from,
+            ...(at ? { forkAt: at } : {}), ...(of ? { forkOf: of } : {}), ...(text ? { text } : {}) } });
       } catch (e) {
         this.flash(`fork: ${message(e)}`, cx);
       }
@@ -2777,17 +2851,18 @@ export default class HerdrChat extends View {
         // scroll started, a hand over a control, else the arrow, while rows slide under it. No handlers: wheels
         // and clicks still reach the timeline.
         .when(Boolean(this.hoverOff), (e) => e.child(div().id("scroll-cursor").absolute().inset_0()
-          .map((c) => (this.frozenHover ? c.cursor_pointer() : c.cursor_default()))))
-        // Scrolled up: a band of background at the bottom edge, so ↓ Latest sits on it, never on text.
-        .when(!this.timeline.sticky, (e) => e.child(div().absolute().bottom(0).left(0).right(0).h(16).bg(alpha(t.background, 0.92)))))
+          .map((c) => (this.frozenHover ? c.cursor_pointer() : c.cursor_default())))))
       // ↓ Latest sits on the timeline's bottom edge, over the gap above the composer, not the text.
+      // Always drawn so its opacity can fade; hidden, it takes no hover or click.
       // pt: room between the last output and the composer (feedback row 5)
       .child(div().relative().flex_none().pt(20).pb(6).child(this.column(bottom))
-        .when(!this.timeline.sticky, (e) => e.child(div().absolute().top(-14).left(0).right(0).flex().justify_center()
+        .child(div().absolute().top(-14).left(0).right(0).flex().justify_center()
           .child(h_flex().id("latest").h(26).px(11).gap(6).items_center()
-            .rounded(13).bg(t.popover).border_1().border_color(t.input).text_size(12).text_color(t.foreground).cursor_pointer().shadow_md()
-            .hover((x) => x.bg(t.hover)).on_click((_e, cx) => this.control("latest", cx))
-            .child(icon("arrow-down", 12)).child("Latest"))))));
+            .rounded(13).bg(t.popover).border_1().border_color(t.input).text_size(12).text_color(t.foreground).shadow_md()
+            .opacity(this.timeline.sticky ? 0 : 1).transition("opacity", { duration: 160, easing: "ease-out" })
+            .when(!this.timeline.sticky, (b) => b.cursor_pointer().hover((x) => x.bg(t.hover))
+              .on_click((_e, cx) => this.control("latest", cx)))
+            .child(icon("arrow-down", 12)).child("Latest")))));
   }
 
   // ---- retained rows ----------------------------------------------------------

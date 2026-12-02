@@ -308,9 +308,12 @@ export class Connection {
       // keepHostHidden). --keep: the core keeps it, as adoption would.
       "run", "--bg", "--json", "--keep", "--no-parent", "--cwd", this.o.cwd,
       "--label", `herdr-chat.chat=${this.o.chat}`, "--label", "herdr-chat.role=host",
+      ...(this.o.fork?.of ? ["--label", `shepherdr.forked-from=${this.o.fork.of}`] : []), // local edit: /fork
       "--", "/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`),
       host, "serve", "--chat", this.o.chat, "--cwd", this.o.cwd, "--state-dir", stateDir(), "--app-home", appHome(), "--provider", provider,
       ...(session ? ["--session", session] : []),
+      // Local edit: a /fork's agent (the host ignores it once its own session is on disk).
+      ...(this.o.fork ? ["--fork-from", this.o.fork.from, ...(this.o.fork.at ? ["--fork-at", this.o.fork.at] : [])] : []),
       // A Pi TUI this chat takes over: the host waits for its pid, then uses its model and
       // thinking (only while that pid lives: a later restart of the chat ignores them).
       ...(session && this.o.handOver?.pid ? ["--after-pid", String(this.o.handOver.pid),

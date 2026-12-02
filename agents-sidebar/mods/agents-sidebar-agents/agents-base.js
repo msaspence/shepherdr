@@ -356,6 +356,8 @@ export default class Agents extends View {
       return [a.address, a.pane_name || (tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || ""))];
     }));
     const label = (a) => labels.get(a.address);
+    // A /fork's agent (shepherdr-chat): its host's label names the agent it came from.
+    const forkedFrom = new Map(all.filter((x) => x.labels?.["shepherdr.forked-from"]).map((x) => [x.address, x.labels["shepherdr.forked-from"]]));
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
     const seen = {};
     for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
@@ -460,6 +462,9 @@ export default class Agents extends View {
             .on_mouse_down_out((_e, cx) => this.endRename(true, cx))
             .child(Input.new(this.renameInput).w_full().h(22).px(4).rounded(4).border_1().border_color(t.accent).bg(t.background).text_size(13).text_color(t.foreground))
           : div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+        .when(forkedFrom.has(a.address) && this.renaming !== a.address, (el) => el.child(div().id(`forked-${a.address}`).flex_none()
+          .tooltip(`Forked from ${labels.get(forkedFrom.get(a.address)) ?? "another agent"}`)
+          .child(svg("mods/agents-sidebar-agents/git-fork.svg").size(12).text_color(t.dim))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address && !a.pending, el => el.child(pin))

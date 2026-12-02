@@ -1,6 +1,25 @@
 --- a/host/main.js
 +++ b/host/main.js
-@@ -160400,7 +160400,7 @@
+@@ -149264,7 +149264,8 @@
+   utility("login", "Sign in (in a terminal)");
+   utility("settings", `Open ${n}'s settings (in a terminal)`);
+   utility("scoped-models", "Choose the models for cycling (in a terminal)");
+-  if (caps.fork) out.push(B("fork", "Fork from an earlier message: a new session up to it", "client"));
++  if (caps.fork) out.push(B("rewind", "Rewind to an earlier message: a new session up to it, here", "client"));
++  if (caps.fork) out.push(B("fork", "Fork into a new agent in its own worktree, with this one's changes and history", "client")); // local edit
+   if (caps.tui) {
+     for (const c of ctx.tuiCommands) {
+       if (out.some((o) => o.name === c.name)) continue;
+@@ -149274,7 +149275,7 @@
+   }
+   return out;
+ }
+-var ALL_BUILTIN_NAMES = /* @__PURE__ */ new Set(["model", "thinking", "compact", "new", "clear", "name", "resume", "reload", "copy", "transcript", "tui", "login", "settings", "scoped-models", "fork"]);
++var ALL_BUILTIN_NAMES = /* @__PURE__ */ new Set(["model", "thinking", "compact", "new", "clear", "name", "resume", "reload", "copy", "transcript", "tui", "login", "settings", "scoped-models", "fork", "rewind"]);
+ function mergeCommands(builtin, agentCommands) {
+   const out = [...builtin];
+   if (!Array.isArray(agentCommands)) return out;
+@@ -160400,7 +160401,7 @@
  var MAX_SNAPSHOT_BYTES = 6 * 1024 * 1024;
  var SEND_REPLY_WAIT_MS = 1500;
  var STARTUP_DIALOG_HINT_MS = 1e4;
@@ -9,7 +28,7 @@
  var COMMAND_HINT_MS = 1e4;
  var diffLinesOf = (diff, path) => {
    const r2 = diffLines(diff, path);
-@@ -160749,7 +160749,7 @@
+@@ -160749,7 +160750,7 @@
        setTimeout(() => {
          if (gen !== this.generation || this.state.phase !== "starting") return;
          if (this.dialogs.length) return;
@@ -18,7 +37,7 @@
          this.set({ error: msg });
          this.notice("error", msg);
        }, STARTUP_TIMEOUT_MS)
-@@ -161241,7 +161241,8 @@
+@@ -161241,7 +161242,8 @@
            contextTokens: u.contextTokens,
            contextWindow: u.contextWindow ?? this.state.model?.contextWindow ?? null,
            percent: u.percent,
@@ -28,7 +47,7 @@
          }
        });
      }).catch(() => {
-@@ -163111,7 +163112,7 @@
+@@ -163111,7 +163113,7 @@
      rename: true,
      fork: true,
      images: true,
@@ -37,7 +56,7 @@
      tui: true
    };
    opts;
-@@ -164026,6 +164027,8 @@
+@@ -164026,6 +164028,8 @@
    sawStates = false;
    running = false;
    totalCost = 0;
@@ -46,7 +65,7 @@
    contextWindow = null;
    msg = null;
    compacting = false;
-@@ -164125,6 +164128,7 @@
+@@ -164125,6 +164129,7 @@
        }
        case "rate_limit_event": {
          const info = rec.rate_limit_info ?? {};
@@ -54,7 +73,7 @@
          if (!info.status || info.status === "allowed" || info.status === "allowed_warning") return [];
          const when = typeof info.resetsAt === "number" ? ` until ${new Date(info.resetsAt * 1e3).toLocaleTimeString()}` : "";
          return [{ type: "notice", level: "warning", source: "host", text: `Claude Code is rate limited (${info.rateLimitType ?? "limit"})${when}.`, once: "run" }];
-@@ -164820,7 +164824,7 @@
+@@ -164820,7 +164825,7 @@
      rename: true,
      fork: true,
      images: true,
@@ -63,7 +82,16 @@
      tui: true
    };
    opts;
-@@ -164940,7 +164944,7 @@
+@@ -164915,7 +164920,7 @@
+       "summarized",
+       ...this.modelValue ? ["--model", this.modelValue] : [],
+       ...this.effort ? ["--effort", this.effort] : [],
+-      ...fork ? ["--resume", fork.from, "--fork-session", "--session-id", id, "--resume-session-at", fork.at] : resume ? ["--resume", id] : ["--session-id", id],
++      ...fork ? ["--resume", fork.from, "--fork-session", "--session-id", id, ...fork.at ? ["--resume-session-at", fork.at] : []] : resume ? ["--resume", id] : ["--session-id", id],
+       ...this.opts.args
+     ];
+     host.log(`spawn ${this.opts.command} ${args2.join(" ")}`);
+@@ -164940,7 +164945,7 @@
      };
      this.emit({ type: "session", id, file: this.file, ...resume || fork ? {} : { name: null } });
      this.startWatchdog();
@@ -72,7 +100,7 @@
      this.models = Array.isArray(init.models) ? init.models : [];
      this.commandList = Array.isArray(init.commands) ? init.commands : [];
      const version = typeof init.claude_code_version === "string" ? init.claude_code_version : null;
-@@ -165332,7 +165336,7 @@
+@@ -165332,7 +165337,7 @@
      const r2 = await this.require().control({ subtype: "get_context_usage", detail: "summary" }, 1e4);
      const n = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
      const cost = this.costBase + this.mapper.totalCost;
@@ -81,7 +109,37 @@
    }
    /** Claude Code's own guard: its live-process registry (~/.claude/sessions/<pid>.json). */
    sessionHolder(session) {
-@@ -167998,7 +168002,7 @@
+@@ -165405,7 +165410,29 @@
+    * Claude Code's fork: a restart with `--resume <this> --fork-session
+    * --resume-session-at <the answer before that prompt>` (a new session id; the
+    * original stays). Before the first prompt there is nothing to keep: a new session.
++   */
++  /**
++   * Local edit: start as a fork of another chat's session (serve --fork-from, a fork into its own worktree):
++   * `at` the answer to keep up to, else all of it. claude --resume finds a session only in its own folder's
++   * project dir, so the source is copied there first. The fork's own transcript, for start().
+    */
++  forkFrom(fromFile, at) {
++    const fs = process.getBuiltinModule("node:fs");
++    const from = sessionIdOf(fromFile);
++    const here = sessionPath(this.opts.cwd, from);
++    if (here !== fromFile && !existsSync7(here)) {
++      fs.mkdirSync(dirname6(here), { recursive: true });
++      fs.copyFileSync(fromFile, here);
++    }
++    // `at` names the person's message to fork before (fork_points' id): keep up to the answer before it.
++    if (at) {
++      const p = forkPoints(fromFile).find((x) => x.id === at);
++      if (p && !p.at) return null; // before the first answer: nothing to keep
++      at = p?.at ?? null;
++    }
++    this.forked = { from, fromFile, at, file: sessionPath(this.opts.cwd, randomUUID2()) };
++    return this.forked.file;
++  }
+   async fork(point) {
+     const from = this.file && existsSync7(this.file) ? this.file : null;
+     const p = from ? forkPoints(from).find((x) => x.id === point) : void 0;
+@@ -167998,7 +168025,7 @@
      return {};
    }
  }
@@ -90,3 +148,26 @@
  var settingsPath = (appHome) => join17(appHome, "data", "herdr-chat", "settings.json");
  var list = (v) => Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : null;
  var strings = (v) => v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)])) : {};
+@@ -168240,7 +168267,9 @@
+   const cwd = resolve5(a.flags.get("cwd")?.[0] ?? process.cwd());
+   const stateDir = resolve5(a.flags.get("state-dir")?.[0] ?? defaultStateDir());
+   const sessionArg = a.flags.get("session")?.[0];
+-  const session = sessionArg ? resolve5(sessionArg) : null;
++  let session = sessionArg ? resolve5(sessionArg) : null;
++  // Local edit: --fork-from <session file> [--fork-at <message>]: start as a fork of it (adapter.forkFrom).
++  const forkFromArg = a.flags.get("fork-from")?.[0];
+   const terminalId = process.env.HC_TERMINAL_ID ?? null;
+   const logDir = join19(stateDir, "logs");
+   mkdirSync8(logDir, { recursive: true, mode: 448 });
+@@ -168272,6 +168301,11 @@
+   const handThinking = handOver ? a.flags.get("thinking")?.[0] ?? null : null;
+   const token = randomBytes4(32).toString("hex");
+   const adapter = createAdapter(provider, { cwd, args: a.after, log, ...agentCommand ? { command: agentCommand } : {} });
++  if (forkFromArg && !(previous?.sessionFile && process.getBuiltinModule("node:fs").existsSync(previous.sessionFile))) {
++    if (!adapter.forkFrom) die(`${provider} can't start as a fork`);
++    session = adapter.forkFrom(resolve5(forkFromArg), a.flags.get("fork-at")?.[0] ?? null);
++    log(`fork of ${forkFromArg} at ${a.flags.get("fork-at")?.[0] ?? "its end"}: ${session}`);
++  }
+   log(`serve chat=${chatId} cwd=${cwd} session=${session ?? "-"} provider=${provider} cmd=${agentCommand ?? "(default)"} pid=${process.pid}`);
+   rmSync3(join19(stateDir, "images", chatId), { recursive: true, force: true });
+   const startedAt = Date.now();
