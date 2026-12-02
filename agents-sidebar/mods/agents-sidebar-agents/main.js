@@ -75,6 +75,13 @@ function openItem(it) {
   else run("tab.new", { name: it.tab.name, space: space?.id, mod: it.mod, ...(it.tab.props ? { props: it.tab.props } : {}) });
 }
 
+// The space's new chat with nothing sent yet (shared "chat.unsent"), if any: New agent's stop in cmd-] / cmd-[.
+const NEW = "new-agent";
+function unsentChat() {
+  const space = spaces().find((s) => s.active), unsent = shared("chat.unsent") ?? {};
+  return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && space?.tabs.some((t) => t.id === p.tab));
+}
+
 function newAgent() {
   const list = installed();
   const space = spaces().find((s) => s.active);
@@ -197,16 +204,17 @@ export default class SideAgents extends Agents {
     // focused().agent stays on the last terminal agent while a chat (mod) pane has focus, and a
     // nested sub-agent isn't a row: then use the focused tab's row, as the row highlight does.
     const f = focused();
-    // Tab items (the project board) come first, as they sit above the agents; keyed by item.
+    // Tab items (the project board) come first, as they sit above the agents; keyed by item. New agent last.
     const space = spaces().find((s) => s.active);
     const tabItems = shownItems().filter((it) => it.tab);
     const onItem = tabItems.find((it) => itemTab(it, space)?.id === f?.tab)?.key;
     const byTab = onItem ?? this.order?.find((a) => a.tab === f?.tab)?.address;
-    const here = !onItem && f?.terminal && this.order?.some((a) => a.address === f.agent) ? f.agent : byTab;
+    const onNew = !onItem && f?.tab && unsentChat()?.tab === f.tab;
+    const here = onNew ? NEW : !onItem && f?.terminal && this.order?.some((a) => a.address === f.agent) ? f.agent : byTab;
     // A press still landing (focus on the agent it left or the one it went to) keeps the held order;
     // focus anywhere else (a click since) starts over from there.
     const held = this.nav && now - this.nav.at < 2000 && (here === this.nav.addr || here === this.nav.from) ? this.nav : null;
-    const order = held?.order ?? [...tabItems.map((it) => it.key), ...(this.order ?? []).map((a) => a.address)];
+    const order = held?.order ?? [...tabItems.map((it) => it.key), ...(this.order ?? []).map((a) => a.address), NEW];
     const n = order.length;
     if (!n) return;
     const cur = held?.addr ?? here;
@@ -216,6 +224,11 @@ export default class SideAgents extends Agents {
     // As a row click does: a chat agent's terminal is a hidden host pane, so focus its chat.
     const item = tabItems.find((it) => it.key === addr);
     if (item) return openItem(item);
+    // New agent: back to the unsent chat a lap left, so stepping past it doesn't start one each time.
+    if (addr === NEW) {
+      const chat = unsentChat();
+      return chat ? (run("pane.focus", { pane: chat.pane }), run("shepherdr-chat.focus")) : newAgent();
+    }
     const row = this.order?.find((a) => a.address === addr);
     if (row) focusAgent(row);
   }
