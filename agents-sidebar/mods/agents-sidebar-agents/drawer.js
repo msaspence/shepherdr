@@ -114,7 +114,9 @@ export function drawerHover(el, { split = null } = {}) {
     // A window overlay drags on any press its mod doesn't stop.
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .child(div().id("drawer-panel").absolute().top(0).left(0).h_full().overflow_hidden()
-      .w(open ? (shared("agents-sidebar.width") ?? 268) : RAIL)
+      // Closed, one wider than the rail: its edge line lands on the layout divider just right of the rail (x = RAIL),
+      // not beside it, which read as a 2px border until the drawer closed.
+      .w(open ? (shared("agents-sidebar.width") ?? 268) : RAIL + 1)
       .transition("width", motion())
       .on_size_change((_size, cx) => { if (!grown.has(key)) cx.timer.after(0, (cx) => { grown.add(key); cx.notify(); }); })
       .bg(t.chrome)
