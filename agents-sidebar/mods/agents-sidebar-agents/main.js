@@ -5,7 +5,7 @@
 // installed harness starts it, several open a menu to pick one. At the base, Settings and Add machine.
 // It also runs the sidebar: the rail <-> expanded toggle, the hover drawer, and the edge and split drags.
 
-import Agents, { RAIL, toggleSidebar } from "./agents-base.js";
+import Agents, { RAIL, focusAgent, toggleSidebar } from "./agents-base.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
@@ -181,18 +181,24 @@ export default class SideAgents extends Agents {
   // keep the order they started with; otherwise next could bounce back to one already seen.
   step(d) {
     const now = Date.now();
-    const held = this.nav && now - this.nav.at < 2000 ? this.nav : null;
+    // focused().agent stays on the last terminal agent while a chat (mod) pane has focus, and a
+    // nested sub-agent isn't a row: then use the focused tab's row, as the row highlight does.
+    const f = focused();
+    const byTab = this.order?.find((a) => a.tab === f?.tab)?.address;
+    const here = f?.terminal && this.order?.some((a) => a.address === f.agent) ? f.agent : byTab;
+    // A press still landing (focus on the agent it left or the one it went to) keeps the held order;
+    // focus anywhere else (a click since) starts over from there.
+    const held = this.nav && now - this.nav.at < 2000 && (here === this.nav.addr || here === this.nav.from) ? this.nav : null;
     const order = held?.order ?? (this.order ?? []).map((a) => a.address);
     const n = order.length;
     if (!n) return;
-    // With a chat (mod) pane focused there's no focused agent: use its tab's, as the row highlight does.
-    const f = focused();
-    const cur = held?.addr ?? f?.agent ?? this.order.find((a) => a.tab === f?.tab)?.address;
+    const cur = held?.addr ?? here;
     const i = order.indexOf(cur);
     const addr = order[i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n];
-    this.nav = { order, addr, at: now };
-    // A pending chat (agents-base.js) has no terminal yet: its address is its pane.
-    run("pane.focus", this.order.find((a) => a.address === addr)?.pending ? { pane: addr } : { terminal: addr });
+    this.nav = { order, addr, from: cur, at: now };
+    // As a row click does: a chat agent's terminal is a hidden host pane, so focus its chat.
+    const row = this.order.find((a) => a.address === addr);
+    if (row) focusAgent(row);
   }
 
   peek(addr, asTab = false) {
