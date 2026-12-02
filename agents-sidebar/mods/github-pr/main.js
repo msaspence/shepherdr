@@ -619,9 +619,12 @@ function statusMenu(v, pr, s) {
 
   const method = mergeMethod(pr);
   const busy = state.autoBusy === pr.url;
-  // Runs a GitHub action for this PR, showing it busy until it's done and any error under the button.
-  const act = (run) => (_e, cx) => {
+  const closing = busy && state.busyWhat === "close"; // the merge button stays still, just disabled, while Close runs
+  const merging = busy && !closing;
+  // Runs a GitHub action for this PR, showing it busy until it's done and any error under the buttons.
+  const act = (run, what = "merge") => (_e, cx) => {
     state.autoBusy = pr.url;
+    state.busyWhat = what;
     state.autoError = null;
     cx.spawn(async (cx) => {
       try { await run(); } catch (e) { state.autoError = String(e?.message ?? e); }
@@ -674,9 +677,9 @@ function statusMenu(v, pr, s) {
     .when(Boolean(onClick), (el) => el.on_click(onClick)).child(label);
   const auto = (on) => act(() => setAutoMerge(pr, on));
   const working = (text) => h_flex().gap(6).items_center().child(spinner(t)).child(text);
-  const action = pr.autoMerge ? plain(`auto-off-${pr.number}`, busy ? working("Disabling…") : "Disable auto-merge", busy ? null : auto(false))
-    : s.ready ? split(`merge-${pr.number}`, busy ? working("Merging…") : METHODS[method], true, !busy, act(() => merge(pr, method)))
-    : pr.canAuto ? split(`auto-on-${pr.number}`, busy ? working("Enabling…") : `Enable auto-merge (${method})`, false, !busy, auto(true))
+  const action = pr.autoMerge ? plain(`auto-off-${pr.number}`, merging ? working("Disabling…") : "Disable auto-merge", busy ? null : auto(false))
+    : s.ready ? split(`merge-${pr.number}`, merging ? working("Merging…") : METHODS[method], true, !busy, act(() => merge(pr, method)))
+    : pr.canAuto ? split(`auto-on-${pr.number}`, merging ? working("Enabling…") : `Enable auto-merge (${method})`, false, !busy, auto(true))
     : split(`merge-${pr.number}`, METHODS[method], true, false, null);
   return v_flex().gap(4)
     .child(header(mark, s.ready ? "Ready to merge" : "Merging is blocked", sub))
@@ -685,6 +688,16 @@ function statusMenu(v, pr, s) {
         .child(icon("clock-hands", c.green, 12))
         .child(div().flex_1().min_w(0).child(`Auto-merge enabled: ${METHODS[pr.autoMerge] ?? "merges"} once all requirements are met`))))
       .child(h_flex().child(action))
+      // Closing is the quiet, destructive option: a grey button with red text and icon, set apart from the merge button by a rule.
+      .child(div().my(10).h(1).bg(t.border)) // 14px each side with the column's 4px gap
+      .child(h_flex().child(h_flex().id(`close-${pr.number}`).h(28).px(10).gap(6).items_center().rounded(6).font_semibold()
+        .bg(t.raised).border_1().border_color(t.border).text_color(c.red)
+        .when(busy, (e) => e.opacity(0.5))
+        .when(!busy, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).border_color(c.red))
+          .on_click(act(() => closePr(pr), "close")))
+        .child(closing ? working("Closing…") : h_flex().gap(6).items_center()
+          .child(icon("circle-x", c.red))
+          .child("Close pull request"))))
       .when(Boolean(state.autoError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(state.autoError))));
 }
 

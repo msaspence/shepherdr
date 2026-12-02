@@ -151,9 +151,14 @@ export function load(ctx) {
       const started = gen;
       const waiting = attachingFor(terminal);
       try {
-        e.prs = await fetchPrs(cwd, branch, terminal);
-        e.error = null;
-        saveToDisk(key, e.prs);
+        const prs = await fetchPrs(cwd, branch, terminal);
+        // One that started before a change (a close or merge, say) is stale: keep what's shown, which already
+        // has the change, until the refetch below lands. Only take it when there's nothing to show yet.
+        if (started === gen || !e.prs) {
+          e.prs = prs;
+          e.error = null;
+          saveToDisk(key, e.prs);
+        }
       } catch (err) {
         e.error = String(err?.message ?? err);
       }
@@ -469,5 +474,6 @@ export function threadsOn(cwd, branch, terminal, path, prUrl = null) {
 
 export async function closePr(pr) {
   await gh(["pr", "close", pr.url]);
+  pr.state = "CLOSED"; // as for merge: show it closed now, not open until the refetch lands
   invalidate();
 }
