@@ -539,8 +539,8 @@ export default class Agents extends View {
       .size_full()
       .min_h(0)
       .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
+      // A subclass's listBorder() can drop the rule above the list (nothing above it to separate).
+      .when(this.listBorder?.() !== false, (el) => el.border_t(1).border_color(t.border))
       .text_size(13)
       // the rail keeps the title row's height, so the rows line up.
       .when(collapsed, (el) => el.child(div().h(41).flex_none()))

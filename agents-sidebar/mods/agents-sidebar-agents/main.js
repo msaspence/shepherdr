@@ -381,6 +381,11 @@ export default class SideAgents extends Agents {
         Boolean(activeTab) && itemTab(it, space)?.id === activeTab, () => openItem(it))));
   }
 
+  // The rule between the item slot and the list: only when the slot has items.
+  listBorder() {
+    return shownItems().length > 0;
+  }
+
   // After the agent rows (agents-base.js): New agent.
   extraRows(t, collapsed) {
     const plus = svg("mods/workspace-chrome/plus.svg").size(14).flex_none();
@@ -420,7 +425,7 @@ export default class SideAgents extends Agents {
     return drawerHover(v_flex().id("agents-sidebar-agents-root").size_full().min_h(0).bg(t.chrome)
       .when(!props()?.peek, (el) => el.on_window_mouse_move((e, cx) => this.pointer(e, cx))
         .on_window_mouse_up("left", (e, cx) => this.endDrag(e, cx)))
-      .child(this.top(t, collapsed))
+      .when(shownItems().length > 0, (el) => el.child(this.top(t, collapsed)))
       .child(v_flex().flex_1().min_h(0).child(el))
       .child(this.footer(t, collapsed)), { split: "agents" });
   }
