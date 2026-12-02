@@ -57,15 +57,25 @@ function ring(t, segs, size = 14) {
     const n = Math.max(2, Math.ceil(Math.abs(b - a) / 0.05));
     return Array.from({ length: n + 1 }, (_, i) => at(a + (b - a) * i / n, rr));
   };
-  let a = 0;
-  return box.children(shown.map(([v, color]) => {
-    const span = min + (v / total) * spare, from = a + gap / 2, to = a + span - gap / 2;
-    a += span;
-    // A filled ring sector (outer arc, in along the radius, inner arc back), so each end points at the centre.
-    const p = PathBuilder.fill().add_polygon([...arc(from, to, ro), ...arc(to, from, ri)], true);
-    return div().absolute().inset_0().child(window.paint_path(p.build(), color));
-  }));
+  // The points only depend on size and counts, so they're worked out once: rebuilding them every render was
+  // enough to push a busy PR tab past the host's render time limit ("interrupted").
+  const key = `${size}|${shown.map(([v]) => v)}`;
+  let polys = ringCache.get(key);
+  if (!polys) {
+    let a = 0;
+    polys = shown.map(([v]) => {
+      const span = min + (v / total) * spare, from = a + gap / 2, to = a + span - gap / 2;
+      a += span;
+      // A filled ring sector (outer arc, in along the radius, inner arc back), so each end points at the centre.
+      return [...arc(from, to, ro), ...arc(to, from, ri)];
+    });
+    if (ringCache.size > 200) ringCache.clear();
+    ringCache.set(key, polys);
+  }
+  return box.children(shown.map(([, color], i) =>
+    div().absolute().inset_0().child(window.paint_path(PathBuilder.fill().add_polygon(polys[i], true).build(), color))));
 }
+const ringCache = new Map();
 
 // The status row's indicator, first that applies: conflicts, changes requested, failing checks, ready.
 function indicator(t, pr, s) {
