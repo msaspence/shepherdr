@@ -495,8 +495,12 @@ const threadLines = (th) => th.comments.reduce((n, c) => n + textLines(c.body), 
 function commentList(v, threads, scope, back = "Comments", pr = null) {
   const { t } = v;
   if (!threads.length) return note(t, "No comments");
+  const seen = (v.state.seenResolved ??= {});
   return v_flex().gap(2).children(threads.flatMap((th, i) => {
     const id = `${scope}-${th.id}`;
+    // A thread that's just been resolved (here or on GitHub) collapses; opening it again afterwards sticks.
+    if (th.resolved && seen[id] === false && v.state.exp) delete v.state.exp[id];
+    seen[id] = Boolean(th.resolved);
     const [first, ...rest] = th.comments;
     const file = th.path && `${th.path.split("/").pop()}${lineRange(th.start, th.line)}`;
     const head = (el) => el.py(4).items_start()
