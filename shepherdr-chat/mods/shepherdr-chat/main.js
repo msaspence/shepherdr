@@ -74,13 +74,15 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const modelTab = (p) => p.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 // Local edit: the footer's Worktree box (toggleWorktree).
-// A new worktree of the repo `cwd` is in, on a new branch `chat-<hex>` from its HEAD, in Herdr's worktree folder
-// (settings.json's worktrees.directory, as Herdr's worktree mod reads it): its path.
-async function newWorktree(cwd) {
+// A new worktree of the repo `cwd` is in, on a new branch from its HEAD, in Herdr's worktree folder
+// (settings.json's worktrees.directory, as Herdr's worktree mod reads it): its path. The branch is `name` (a task's,
+// project-board's props.branch), with -2, -3… if it's taken, else `chat-<hex>`.
+async function newWorktree(cwd, name) {
   const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
   if (common.code !== 0) throw new Error((common.stderr || common.stdout).trim());
   const repo = common.stdout.trim().split("/").slice(-2, -1)[0]; // the folder its .git (or a hidden .bare) sits in
-  const branch = `chat-${randomBytes(4).toString("hex")}`;
+  let branch = name || `chat-${randomBytes(4).toString("hex")}`;
+  for (let n = 2; name && (await exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd })).code === 0; n++) branch = `${name}-${n}`;
   const dir = String(settings()?.worktrees?.directory ?? "~/.herdr/worktrees").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
   const path = `${dir}/${repo}/${branch}`;
   const r = await exec("git", ["worktree", "add", "-b", branch, path, "HEAD"], { cwd, timeout: 600_000 });
@@ -111,6 +113,8 @@ async function copyChanges(src, dst) {
 // A file, not localStorage: that's per chat (a mod's views share it only with the same props).
 const PREFILL_FOLDERS = 8;
 const PICK_OPS = ["set_model", "set_thinking", "set_permission_mode"];
+// tab → marks that tab's chat's turn seen; shared by every mod (one JS runtime), so the context panel can call it.
+const SESSION_TOUCHED = (globalThis[Symbol.for("shepherdr.sessionTouched")] ??= new Map());
 const prefillPath = () => `${stateDir()}/prefill.json`;
 
 async function loadPrefill() {
@@ -271,6 +275,7 @@ export default class HerdrChat extends View {
     // Typed in but not sent (project-board's startAgent). Its draft is the task's (draftKey), not the folder's.
     this.seeded = Boolean(p.text);
     this.task = p.task ?? null;
+    this.branch = p.branch ?? null; // the task's worktree branch, if the Worktree box is on
     this.seedText = p.text ?? "";
     if (p.text) this.composer.set(p.text);
     // What's on file already: renderChat saves only an edit. A sent chat reopened is held until its registry entry is
@@ -925,6 +930,8 @@ export default class HerdrChat extends View {
   // window active, its tab shown), the host's turn is labeled seen (herdr.seen,
   // shared by every client), so "done" becomes "idle". Local edit: on input,
   // not on render, so a chat left open stays "done" until it's touched.
+  // Also on any click in the window, and on keys and scrolls in the tab's other mods (SESSION_TOUCHED), while
+  // its tab is shown: using any part of the session, not only the chat.
   markSeen(me, cx) {
     if (!me) return;
     const term = this.conn.hostTerminal();
@@ -1536,7 +1543,7 @@ export default class HerdrChat extends View {
     try {
       if (this.worktreeWanted) {
         step("Making a new worktree…");
-        const path = await newWorktree(this.cwd);
+        const path = await newWorktree(this.cwd, this.branch);
         this.worktreeOf = this.cwd;
         this.cwd = this.conn.o.cwd = path;
       }
@@ -2726,6 +2733,11 @@ export default class HerdrChat extends View {
     // focus change re-renders, so give it back now, not on the next tick.
     const fp = focused()?.pane;
     this.checkFront(cx);
+    // Keys and scrolls in the tab's other mods (the context panel) count as using the session: they call this.
+    const mine = this.myPane();
+    if (mine) SESSION_TOUCHED.set(mine.tab, (cx) => this.markSeen(this.myPane(), cx));
+    const shown = focused()?.tab === mine?.tab;
+    if (shown !== this.tabShown) { this.tabShown = shown; this.tabShownAt = Date.now(); }
     // A comment queued with `submit` (the comment form's Fix) sends the prompt now, next tick: send() changes state.
     if (!this.autoSubmit && this.comments().some((c) => c.submit)) {
       this.autoSubmit = true;
@@ -2822,7 +2834,10 @@ export default class HerdrChat extends View {
         this.timeline.settle(cx);
       })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
-      .on_mouse_down("left", (_e, cx) => this.markSeen(this.myPane(), cx))
+      // A click anywhere while this chat's tab is shown (the panel, a terminal; markSeen checks the tab).
+      // Not the release of the click that brought the tab up (a sidebar row): that's visiting it, not using it.
+      .on_window_mouse_up("left", (_e, cx) => { if (Date.now() - this.tabShownAt > 400) this.markSeen(this.myPane(), cx); })
+      .on_window_mouse_up("right", (_e, cx) => { if (Date.now() - this.tabShownAt > 400) this.markSeen(this.myPane(), cx); })
       .on_key_down((_e, cx) => this.markSeen(this.myPane(), cx))
       .on_scroll_wheel((_e, cx) => this.markSeen(this.myPane(), cx))
       .children(this.sub ? [this.subBar(t)] : [])

@@ -100,6 +100,8 @@ mb=$(git merge-base HEAD "$base") || exit 1
 git diff --shortstat "$mb" | awk '{a=0;d=0;for(i=1;i<=NF;i++){if($(i+1)~/^insertion/)a=$i;if($(i+1)~/^deletion/)d=$i}} END{print a+0, d+0}'
 `;
 
+// shepherdr-chat's per-tab hook (its SESSION_TOUCHED).
+const touched = (tab, cx) => globalThis[Symbol.for("shepherdr.sessionTouched")]?.get(tab)?.(cx);
 const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
 export default class Panel extends View {
@@ -217,6 +219,9 @@ export default class Panel extends View {
     // The sidebar's look: its chrome background, and a 1px border line on the edge facing the agent.
     const el = h_flex().id("panel").size_full().bg(t.chrome).text_size(13).text_color(t.foreground)
       .on_size_change((size, cx) => this.sized(size, cx))
+      // Using the panel is using the agent's session: its chat marks a finished turn seen (clicks it sees itself).
+      .on_key_down((_e, cx) => touched(props()?.tab, cx))
+      .on_scroll_wheel((_e, cx) => touched(props()?.tab, cx))
       .child(div().w(1).h_full().flex_none().bg(t.border))
       // A new pane paints at half the tab before its resize lands: blank until it's at its width, so the
       // content doesn't draw twice.
