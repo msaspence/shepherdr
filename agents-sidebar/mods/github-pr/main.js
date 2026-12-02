@@ -973,7 +973,9 @@ const prLabel = (ctx, n = prCount(ctx)) => (n === 1 || (!n && !load(ctx)) ? "Pul
 function spaceFolders(ctx) {
   const space = spaces().find((sp) => sp.tabs?.some((tb) => tb.id === ctx.agent?.tab));
   const tabs = space?.tabs?.map((tb) => tb.id) ?? [];
-  const first = tabs.map((id) => panes().find((pn) => pn.tab === id && pn.terminal && pn.cwd)).find(Boolean);
+  // panes() converts the whole list on every call: read it once, not once per tab (that was ~40ms a render).
+  const all = panes();
+  const first = tabs.map((id) => all.find((pn) => pn.tab === id && pn.terminal && pn.cwd)).find(Boolean);
   return [...new Set([first?.cwd, ctx.cwd, space?.folder].filter(Boolean))];
 }
 
