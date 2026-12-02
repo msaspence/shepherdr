@@ -246,9 +246,11 @@ export default class Agents extends View {
     // The rail draws the full list under drawer.js's veil, so switching fades instead of swapping rows.
     const collapsed = false;
     // Only the active space's agents.
-    const activeSpace = spaces().find((x) => x.active)?.id;
+    // Read each host list once: every read copies the whole list into JS, and the host stops a slow render.
+    const allSpaces = spaces();
+    const activeSpace = allSpaces.find((x) => x.active)?.id;
     // Archived agents are their settled tab's; one needing you unsettles it and comes back.
-    const settled = new Set(spaces().flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
+    const settled = new Set(allSpaces.flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const allPanes = panes();
     // A new chat with nothing sent yet (shared "chat.unsent") has no row, though its host may be up already.
@@ -261,7 +263,7 @@ export default class Agents extends View {
     // it, list the chat pane itself as a working row until the agent's arrives. `pending` rows have a pane id for an address.
     const hosted = new Set(allAgents.map((a) => a.tab));
     const started = shared("chat.started") ?? {};
-    const activeSpaceInfo = spaces().find((x) => x.id === activeSpace);
+    const activeSpaceInfo = allSpaces.find((x) => x.id === activeSpace);
     const activeTabs = new Map((activeSpaceInfo?.tabs ?? []).map((tab) => [tab.id, tab]));
     const known = shared("new-menu.agents")?.[""] ?? [];
     for (const p of allPanes) {
@@ -284,13 +286,15 @@ export default class Agents extends View {
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     // the rail keeps the full list's rows (sub-agents too), so the two line up.
-    const nested = new Set(list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+    const trees = new Map();
+    const subsOf = (addr) => trees.get(addr) ?? trees.set(addr, this.tree(all, addr)).get(addr);
+    const nested = new Set(list.flatMap((a) => subsOf(a.address).map((s) => s.t.address)));
     list = list.filter((a) => a.pinned || !nested.has(a.address));
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     // The list is one space's, so grouping by space says nothing: always by priority.
     const byPriority = true;
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
+    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...subsOf(a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     const pinned = list.filter((a) => a.pinned);
@@ -304,11 +308,11 @@ export default class Agents extends View {
     const selected = (a) => a.focused || (a.tab === ft && !tabFocused);
     // every agent the same kind: no kind icon on each row.
     // Sub-agents count too: they follow the same rule.
-    const kinds = list.flatMap((a) => [a, ...this.tree(all, a.address).map((s) => s.t)]);
+    const kinds = list.flatMap((a) => [a, ...subsOf(a.address).map((s) => s.t)]);
     const oneKind = (this.oneKind = new Set(kinds.map((a) => a.program?.key ?? a.program?.name)).size <= 1);
 
     const withKids = (a, i) => {
-      const subs = this.tree(all, a.address);
+      const subs = subsOf(a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs.map((s) => collapsed
@@ -348,7 +352,7 @@ export default class Agents extends View {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     const leads = leadPanes(allPanes);
-    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const tabs = new Map(allSpaces.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
@@ -370,7 +374,7 @@ export default class Agents extends View {
     if (shared("agents-sidebar.active-title") !== activeTitle) setShared("agents-sidebar.active-title", activeTitle);
     // Its live folder, for opens-in; with no agent selected, the space's (its first terminal's live folder, else
     // where it was made, as the spaces list shows it). Null on another machine, where this computer's apps can't open it.
-    const space = spaces().find((x) => x.id === (current?.space ?? activeSpace));
+    const space = allSpaces.find((x) => x.id === (current?.space ?? activeSpace));
     const spaceTabs = new Set((space?.tabs ?? []).map((tab) => tab.id));
     const activeCwd = !space || space.machine ? null
       : (current && !current.pending ? allPanes.find((p) => p.pane === current.pane)?.cwd
