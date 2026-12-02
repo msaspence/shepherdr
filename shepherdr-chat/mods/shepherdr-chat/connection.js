@@ -1,4 +1,5 @@
-import { appHome, hc, readTextFile, terminals } from "herdr";
+import { appHome, hc, readTextFile } from "herdr";
+import { terminals } from "./reads.js";
 import { openLink } from "./transport.js";
 import { DEFAULT_PROVIDER, MOD, message } from "./util.js";
 
@@ -60,9 +61,9 @@ export function runsHost(t) {
 // (host/claim.ts), and only that host writes the registry, so a terminal that
 // only carries the chat's label (a second host from before that, one that is
 // starting or refusing) is not it. shepherdr-new-chat/update.js pairs them the same way.
-export function registeredHost(entry) {
+export function registeredHost(entry, list = terminals()) {
   const a = entry?.terminal;
-  return (a && terminals().find((t) => t.address === a && t.state === "live" && runsHost(t) && t.labels?.["herdr-chat.chat"] === entry.chat)) || null;
+  return (a && list.find((t) => t.address === a && t.state === "live" && runsHost(t) && t.labels?.["herdr-chat.chat"] === entry.chat)) || null;
 }
 
 // hc run's error, for the person. The host starts as /usr/bin/env, which is

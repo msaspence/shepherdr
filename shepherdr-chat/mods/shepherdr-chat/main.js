@@ -28,7 +28,8 @@
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused as hostFocused, hc, home, nextCommand, notify, openOverlay, panes as hostPanes, props, run as hostRun, settings, setShared, shared, spaces as hostSpaces, terminals as hostTerminals, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, closeOverlay, exec, hc, home, nextCommand, notify, openOverlay, props, settings, setShared, shared, theme, updates, window as appWindow } from "herdr";
+import { focused, panes, run, spaces, terminals, withHeld, withTickHeld } from "./reads.js";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 import { modPanes, readDoc } from "./place.js";
@@ -53,14 +54,6 @@ import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
 import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, tildePath, typedText, unwrapHc } from "./util.js";
-
-// Each host read converts the whole list (every pane, terminal, space) into JS, and a tick makes ~25 of
-// them; every live chat ticks, hidden ones too. So inside a tick each list is read once and shared;
-// run() drops the shared copy so a read after a change sees it.
-let held = null;
-const hold = (k, read) => () => (held ? (held[k] ??= read()) : read());
-const panes = hold("panes", hostPanes), terminals = hold("terminals", hostTerminals), spaces = hold("spaces", hostSpaces), focused = hold("focused", hostFocused);
-const run = (...a) => { if (held) held = {}; return hostRun(...a); };
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -606,8 +599,7 @@ export default class HerdrChat extends View {
   }
 
   tick(cx) {
-    held = {};
-    try { this.tickHeld(cx); } finally { held = null; }
+    withTickHeld(() => this.tickHeld(cx));
   }
 
   tickHeld(cx) {
@@ -966,7 +958,8 @@ export default class HerdrChat extends View {
       const theirs = new Set(modPanes(doc, "chat").map((x) => x.props?.chat).filter(Boolean));
       const registries = new Map(); // chat → its registry entry, read once per sweep
       const toEnd = new Map(); // terminal → why it goes
-      for (const t of terminals()) {
+      const all = terminals();
+      for (const t of all) {
         const chat = t.labels?.["herdr-chat.chat"];
         if (t.state !== "live" || !chat) continue;
         // A sub-agent (a parent, or the launcher's role=subagent) has no pane by design and is its parent's.
@@ -977,7 +970,7 @@ export default class HerdrChat extends View {
         else if (!chats.has(chat)) why = `orphan host ${t.address} (chat ${chat} has no pane)`;
         else {
           if (!registries.has(chat)) registries.set(chat, await readRegistry(chat));
-          const host = registeredHost(registries.get(chat));
+          const host = registeredHost(registries.get(chat), all);
           if (host && host.address !== t.address) why = `${t.address} is a second host of chat ${chat} (its registry names ${host.address})`;
         }
         if (!why) continue;
@@ -2720,6 +2713,10 @@ export default class HerdrChat extends View {
   }
 
   render(cx) {
+    return withHeld(() => this.renderHeld(cx));
+  }
+
+  renderHeld(cx) {
     if (this.viewer) return this.viewer.render(cx);
     if (this.termbar) return this.termbar.render(cx);
     if (this.linkMenu) {
