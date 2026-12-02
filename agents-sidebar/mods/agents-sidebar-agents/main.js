@@ -81,6 +81,8 @@ function unsentChat() {
   const space = spaces().find((s) => s.active), unsent = shared("chat.unsent") ?? {};
   return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && space?.tabs.some((t) => t.id === p.tab));
 }
+// Whether a tab holds an unsent chat: New agent's selected state, however it was opened (a space can have several).
+const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "shepherdr-chat" && shared("chat.unsent")?.[p.pane]);
 
 function newAgent() {
   const list = installed();
@@ -209,7 +211,7 @@ export default class SideAgents extends Agents {
     const tabItems = shownItems().filter((it) => it.tab);
     const onItem = tabItems.find((it) => itemTab(it, space)?.id === f?.tab)?.key;
     const byTab = onItem ?? this.order?.find((a) => a.tab === f?.tab)?.address;
-    const onNew = !onItem && f?.tab && unsentChat()?.tab === f.tab;
+    const onNew = !onItem && unsentTab(f?.tab);
     const here = onNew ? NEW : !onItem && f?.terminal && this.order?.some((a) => a.address === f.agent) ? f.agent : byTab;
     // A press still landing (focus on the agent it left or the one it went to) keeps the held order;
     // focus anywhere else (a click since) starts over from there.
@@ -389,8 +391,8 @@ export default class SideAgents extends Agents {
   // After the agent rows (agents-base.js): New agent.
   extraRows(t, collapsed) {
     const plus = svg("mods/workspace-chrome/plus.svg").size(14).flex_none();
-    // Selected while the space's unsent chat (New agent's stop in cmd-] / cmd-[) is the shown tab.
-    const tab = focused()?.tab, on = Boolean(tab) && unsentChat()?.tab === tab;
+    // Selected while the shown tab is an unsent chat, clicked open or stepped to.
+    const on = unsentTab(focused()?.tab);
     return [h_flex().id("new-agent").h(30).mt(4).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
       .when(on, (el) => el.bg(t.selected).text_color(t.foreground))
       .when(!on, (el) => el.text_color(t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s)))
