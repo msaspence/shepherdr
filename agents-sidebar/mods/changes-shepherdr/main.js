@@ -313,6 +313,9 @@ export function expandButtons({ s, e, up, down }) {
   ];
 }
 
+// A text selection's ends, first to last: [{ i, c }, { i, c }].
+const ordered = ({ a, b }) => (a.i < b.i || (a.i === b.i && a.c <= b.c) ? [a, b] : [b, a]);
+
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 
 // One per panel (kept in its ctx.state), drawn straight into the panel's render: a View nested from a tab mod is
@@ -459,7 +462,7 @@ class Changes {
 
   // text: the file after the change, as lines, for expanding the context (null: none, as for a PR's patch).
   setDiff(key, lines, path, text = null) {
-    if (key !== this.diffKey) this.sx = 0; // a new diff starts at its left
+    if (key !== this.diffKey) { this.sx = 0; this.tsel = null; } // a new diff starts at its left, unselected
     this.diffKey = key;
     this.diffPath = path ?? null; // the diff pane shows this file, not this.sel, until the picked one's diff is in
     this.diffLines = lines; this.diffText = text;
@@ -471,6 +474,7 @@ class Changes {
   // Reveals new lines from..to of the diff's file (an expand button).
   reveal(from, to, cx) {
     this.revealed.ranges.push([from, to]);
+    this.tsel = null; // its rows' indices move
     this.buildRows();
     cx.notify();
   }
@@ -712,9 +716,22 @@ class Changes {
     // A line's text, in its syntax colors when it has them. Unified scrolls sideways by moving only the text (this.sx,
     // from the wheel: see diffBody), so the change bar, the numbers and the comments stay put; side by side truncates.
     const sx = this.mode === "split" ? 0 : this.sx ?? 0;
-    const code = (r) => !r.tokens ? div().flex_1().min_w(0).overflow_hidden().child(div().ml(-sx).whitespace_nowrap().child(r.text))
-      : h_flex().flex_1().min_w(0).overflow_hidden().child(h_flex().flex_none().ml(-sx).children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
-        .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s))));
+    // Selected text (textAt): the columns of a row's text under the selection, washed behind it. Monospace, so a
+    // column is cw wide (measured: see diffBody).
+    const cw = this.cw ?? charWidth(size);
+    const ts = this.tsel?.mode === this.mode ? this.tsel : null, [s0, e0] = ts ? ordered(ts) : [];
+    const mark = (r, i, side) => {
+      if (!ts || ts.side !== side || i < s0.i || i > e0.i) return null;
+      const c0 = i === s0.i ? s0.c : 0, c1 = Math.min(r.text.length, i === e0.i ? e0.c : Infinity);
+      return c1 > c0 ? div().absolute().top(0).bottom(0).left(c0 * cw - sx).w((c1 - c0) * cw).bg(t.accent + "40") : null;
+    };
+    const code = (r, i, side = null) => {
+      const m = mark(r, i, side); // first, so the text draws over it
+      return (!r.tokens ? div() : h_flex()).flex_1().min_w(0).relative().overflow_hidden().cursor_text().children(m ? [m] : [])
+        .child(!r.tokens ? div().ml(-sx).whitespace_nowrap().child(r.text)
+          : h_flex().flex_none().ml(-sx).children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
+            .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s))));
+    };
     // A hunk's header; over hidden lines, their expand buttons first (EXPAND_W each: expandAt finds them by x).
     const hunk = (r) => !r.gap ? div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(r.text)
       : h_flex().w_full().h(height).flex_none().items_center().bg(t.raised).text_color(t.dim)
@@ -722,13 +739,13 @@ class Changes {
           .cursor_pointer().text_color(t.accent).child(svg(icon).size(14))))
         .child(div().flex_1().min_w(0).px(8).truncate().child(r.text || `${r.gap.e - r.gap.s + 1} hidden lines`));
     const unified = (r, i) => r.kind === "@" || r.kind === "" ? hunk(r)
-      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old, r.number != null ? "new" : "old", i)).child(code(r))
+      : tint(h_flex().w_full().h(height).flex_none().gap(7).pl(2), r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind).child(num(r.number ?? r.old, r.number != null ? "new" : "old", i)).child(code(r, i))
         .when(Boolean(inPick(r.number != null ? "new" : "old", r.number ?? r.old)), (e) => e.bg(t.accent + "26"));
     // The left half is exactly half, so the divider (and the right half's bars) sit still whatever either side holds.
     const sized = (el, side) => side === "left" ? el.w_1_2().flex_none() : el.flex_1();
     const half = (r, side, i) => !r ? sized(div().min_w(0).h_full().bg(t.raised), side)
       : tint(sized(h_flex().min_w(0).h_full().overflow_hidden().gap(6).pl(2), side), r.kind, rows[i - 1]?.[side]?.kind, rows[i + 1]?.[side]?.kind)
-        .child(num(side === "left" ? r.old : r.number, side === "left" ? "old" : "new", i)).child(code(r))
+        .child(num(side === "left" ? r.old : r.number, side === "left" ? "old" : "new", i)).child(code(r, i, side))
         .when(Boolean(inPick(side === "left" ? "old" : "new", side === "left" ? r.old : r.number)), (e) => e.bg(t.accent + "26"));
     const split = (r, i) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left", i)).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right", i));
@@ -796,7 +813,7 @@ class Changes {
     // A reply's field (github-pr's "w" row) is measured once: drawn twice, its text box would have two places to type.
     this.unmeasured = items.filter((it) => it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
     const sizes = items.map((it) => (it.i != null ? height : it.h ?? measured[it.key] ?? height));
-    this.layout = { items, sizes, rows, path: file.path, gutter, threads: found.length > 0 };
+    this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0 };
     if (this.scroll && this.scrolledKey !== this.diffKey) { this.scrolledKey = this.diffKey; this.scroll.scroll_to_item(0); } // a new file starts at its top
     if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) { // a jump: its line, in the middle
       const at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
@@ -862,6 +879,37 @@ class Changes {
     return n != null && side ? { i, side, n } : null;
   }
 
+  // The text column under the pointer: { i (row), c (column), side ("left"/"right" side by side, else null) }, or null
+  // off a line. Dragging (side given) keeps to that side and to the nearest line above, past the ends too.
+  textAt(e, side) {
+    const L = this.layout, p = e.local_position;
+    if (!L || !p) return null;
+    const zoom = Number(settings().zoom) || 1, x = p.x / zoom, w = (e.bounds?.width ?? 0) / zoom, split = this.mode === "split";
+    let y = p.y / zoom + (this.scroll?.offset().y ?? 0), k = 0;
+    while (k < L.items.length - 1 && y >= L.sizes[k]) y -= L.sizes[k++];
+    if (side !== undefined) while (k > 0 && L.items[k].i == null) k--;
+    const i = L.items[k]?.i;
+    if (i == null) return null;
+    const sd = side !== undefined ? side : split ? (x < w / 2 ? "left" : "right") : null;
+    const r = split ? (L.rows[i].kind === "pair" ? L.rows[i][sd] : null) : L.rows[i];
+    if (side === undefined && (!r || r.kind === "@" || r.kind === "")) return null;
+    // Where the text starts: the row's padding, change bar, number and the gaps between (see unified and half).
+    const x0 = (split && sd === "right" ? w / 2 + 1 : 0) + L.gutter + (split ? 17 : 19);
+    return { i, c: Math.max(0, Math.round((x - x0 + (split ? 0 : this.sx ?? 0)) / L.cw)), side: sd };
+  }
+
+  // The selected text, its lines joined (hunk headers and empty halves left out).
+  selText() {
+    const L = this.layout, ts = this.tsel;
+    if (!L || !ts || ts.mode !== this.mode) return "";
+    const [a, b] = ordered(ts), out = [];
+    for (let i = a.i; i <= b.i; i++) {
+      const row = L.rows[i], r = ts.side ? (row?.kind === "pair" ? row[ts.side] : null) : row?.kind === "@" || row?.kind === "" ? null : row;
+      if (r) out.push(r.text.slice(i === a.i ? a.c : 0, i === b.i ? b.c : undefined));
+    }
+    return out.join("\n");
+  }
+
   // The body's pointer: hovering a line number marks it; pressing one starts a pick, dragging stretches it (same side,
   // whatever the column), and letting go opens the comment form. Shift+press stretches the current pick.
   mouseMove(e, cx) {
@@ -869,6 +917,11 @@ class Changes {
     // or their hover shows late.
     if (this.layout?.threads && !this.dragging) { this.pointer = this.pointerAt(e); cx.notify(); }
     if (!this.scroll) { this.scroll = VirtualListScrollHandle.new(); this.xscroll = ScrollHandle.new(); cx.notify(); } // made in a handler, so they last
+    if (this.selecting && this.tsel) {
+      const p = this.textAt(e, this.tsel.side), b = this.tsel.b;
+      if (p && (p.i !== b.i || p.c !== b.c)) { this.tsel = { ...this.tsel, b: p }; cx.notify(); }
+      return;
+    }
     if (this.dragging && this.picked) {
       const L = this.layout, h = this.hitAt({ ...e, local_position: { x: 0, y: e.local_position.y }, bounds: e.bounds });
       const row = h && L.rows[h.i];
@@ -883,7 +936,16 @@ class Changes {
   mouseDown(e, cx) {
     this.press = { x: e.local_position?.x, y: e.local_position?.y, w: e.bounds?.width ?? 0, shift: e.modifiers.shift }; // for itemClick
     const h = this.hitAt(e), path = this.layout?.path;
-    if (!h) return;
+    if (!h) { // on a line's text: a selection starts (Shift+press stretches the current one)
+      const p = this.textAt(e), ts = this.tsel;
+      const keep = p && e.modifiers.shift && ts?.mode === this.mode && ts.side === p.side;
+      this.tsel = keep ? { ...ts, b: p } : p && { mode: this.mode, side: p.side, a: p, b: p };
+      this.selecting = Boolean(p);
+      if (p) (this.focus ??= cx.focus_handle()).focus(); // for Cmd+C; only here, so a press in a comment's field keeps it
+      cx.notify();
+      return;
+    }
+    this.tsel = null;
     const p = this.picked;
     if (e.modifiers.shift && p?.path === path && p.side === h.side) { this.picked = { ...p, b: h.n }; this.openForm(cx); return; }
     this.picked = { path, side: h.side, a: h.n, b: h.n };
@@ -892,6 +954,7 @@ class Changes {
   }
 
   mouseUp(cx) {
+    this.selecting = false;
     if (!this.dragging) return;
     this.dragging = false;
     this.openForm(cx);
@@ -960,7 +1023,15 @@ class Changes {
         .on_scroll_wheel((e, cx) => sideways(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.mouseUp(cx))
         .on_hover((over, cx) => { if (!over && (this.hover || this.pointer)) { this.hover = null; this.pointer = null; cx.notify(); } })
-        .on_key_down((e, cx) => { if (e.key === "escape" && this.picked) { this.endPick(cx); cx.stop_propagation(); } })
+        .when(Boolean(this.focus), (e) => e.track_focus(this.focus))
+        .on_key_down((e, cx) => {
+          if (e.key === "c" && e.modifiers.platform && this.tsel) { const s = this.selText(); if (s) cx.write_to_clipboard(s); cx.stop_propagation(); }
+          else if (e.key === "escape" && this.picked) { this.endPick(cx); cx.stop_propagation(); }
+          else if (e.key === "escape" && this.tsel) { this.tsel = null; cx.notify(); cx.stop_propagation(); }
+        })
+        // A column's width, from 100 of them in the diff's font (cw: textAt and the selection's wash).
+        .child(div().id("changes-cw").absolute().top(0).left(0).flex_none().whitespace_nowrap().opacity(0).child("0".repeat(100))
+          .on_size_change((sz, cx) => { const cw = sz.width / (Number(settings().zoom) || 1) / 100; if (cw && cw !== this.cw) { this.cw = cw; cx.notify(); } }))
         .children(this.unmeasured?.length ? [this.measurer()] : []) // under the list, which covers it
         .child(body).child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
   }
@@ -1069,4 +1140,8 @@ export function check() {
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
   if (lineOf(pairs[2], "old", "split") !== 11 || lineOf(pairs[3], "old", "split") !== null || lineOf(pairs[3], "new", "split") !== 12)
     throw new Error("lineOf: split");
+  // rows: @@, a, b(-), B(+), C(+), d. From "a" col 0 back to "B" col 1 skips nothing; split's right side skips "b".
+  const sel = (mode, side, a, b, rs) => Changes.prototype.selText.call({ mode, layout: { rows: rs }, tsel: { mode, side, a, b } });
+  if (sel("unified", null, { i: 3, c: 1 }, { i: 0, c: 0 }, rows) !== "a\nb\nB") throw new Error("selText: unified");
+  if (sel("split", "right", { i: 1, c: 0 }, { i: 3, c: 9 }, pairs) !== "a\nB\nC") throw new Error(`selText: split ${sel("split", "right", { i: 1, c: 0 }, { i: 3, c: 9 }, pairs)}`);
 }
