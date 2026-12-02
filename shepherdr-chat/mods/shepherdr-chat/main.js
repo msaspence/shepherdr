@@ -494,14 +494,28 @@ export default class HerdrChat extends View {
     const keep = (map) => Object.fromEntries(Object.entries(map).filter(([pane]) => live.has(pane) && pane !== me.pane));
     // Shared "chat.unsent": new chats with nothing sent yet. The agents list, tab strip and project board treat a tab
     // with one as having no agent, though a request launch can't answer offline may have started its host already.
+    // Each entry is { provider, task }: New agent reuses the space's plain (task-less) one for the same provider.
     const unsent = this.unsent(), was = shared("chat.unsent") ?? {};
-    if (unsent !== Boolean(was[me.pane])) setShared("chat.unsent", { ...keep(was), ...(unsent ? { [me.pane]: true } : {}) });
+    const entry = unsent ? { provider, task: this.task } : undefined;
+    if (JSON.stringify(entry) !== JSON.stringify(was[me.pane])) setShared("chat.unsent", { ...keep(was), ...(entry ? { [me.pane]: entry } : {}) });
     // Shared "chat.launching": chats whose first message hasn't reached the agent yet (its worktree and host starting).
     // The project board shows their agent as starting meanwhile, though its host may already report idle.
     const launching = Boolean(this.launching || this.pendingSends.length), wasL = shared("chat.launching") ?? {};
     if (launching !== Boolean(wasL[me.pane])) setShared("chat.launching", { ...keep(wasL), ...(launching ? { [me.pane]: true } : {}) });
     if (unsent || started[me.pane] === provider || (this.conn.hold && !this.launching)) return;
     setShared("chat.started", { ...keep(started), [me.pane]: provider });
+  }
+
+  // An unsent chat you've left closes, so New agent's chats don't pile up as hidden tabs (New agent reuses one
+  // still open). Typed text survives as the draft while held (renderChat); with a host up, or attachments, it stays.
+  closeIfLeft(me, shown) {
+    if (shown) return void (this.wasShown = true);
+    if (!this.wasShown || !me || !this.unsent() || this.launching || this.pendingSends.length) return;
+    if (this.composer.chips.length || (!this.conn.hold && this.composer.value.trim())) return;
+    const tabs = spaces().find((sp) => sp.tabs.some((t) => t.id === me.tab))?.tabs ?? [];
+    if (tabs.filter((t) => !t.settled).length < 2) return; // the space's last tab: closing it closes the space
+    this.wasShown = false;
+    run("tab.close", { id: me.tab, confirmed: true });
   }
 
   unsent() {
@@ -616,6 +630,7 @@ export default class HerdrChat extends View {
     // Layout moves only while this tab is the shown one: a chat in a
     // background tab must never pull the person over to it.
     const shown = Boolean(me) && focused()?.tab === me.tab;
+    if (!this.sub && !this.peekMode) this.closeIfLeft(me, shown);
     if (!this.sub) {
       if (this.healHost(cx)) changed = true;
       if (this.updateTick(cx)) changed = true;

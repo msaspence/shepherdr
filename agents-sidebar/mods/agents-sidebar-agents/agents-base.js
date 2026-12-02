@@ -484,7 +484,7 @@ export default class Agents extends View {
           .tooltip("Archive")
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            openArchive(a); // asks what to clean up, then settles the tab
+            openArchive(a); // asks what to clean up, then closes the tab
           })
           .child(svg("mods/workspace-chrome/archive.svg").size(13))), true));
     };

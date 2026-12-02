@@ -9,10 +9,9 @@
 import Agents, { RAIL, focusAgent, toggleSidebar } from "./agents-base.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
-import { readdir, readFile } from "fs/promises";
+import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { archiveDialog, initArchive, takeCleanUps, undoArchive } from "./archive.js";
-import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, sidebarIdle } from "./drawer.js";
+import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, modNames, sidebarIdle } from "./drawer.js";
 
 let shown = null; // the chat dialog this list opened last
 let items = []; // registered sidebar items, every copy's
@@ -27,8 +26,10 @@ const KNOWN = "new-menu.agents";
 // With shepherdr-chat installed, these start as its GUI chat (shepherdr-new-chat's commands); otherwise, and for the rest
 // and other machines' spaces, they run as terminals.
 const CHAT = new Set(["claude", "codex", "pi"]);
+// A chat harness goes back to the space's unsent plain chat of that harness if there is one (shared "chat.unsent"),
+// rather than opening another beside it.
 const startAgent = (a, space) => CHAT.has(a.key) && !space?.machine && hasMod("shepherdr-new-chat")
-  ? (setShared(NEW_CHAT, { at: Date.now(), from: chatPanes() }), run(`shepherdr-new-chat.${a.key}`))
+  ? (reuseChat(a.key, space) || (setShared(NEW_CHAT, { at: Date.now(), from: chatPanes() }), run(`shepherdr-new-chat.${a.key}`)))
   : run("tab.new", { name: a.name, space: space?.id, argv: a.run, ...(space ? { folder: shared("space.dirs")?.[space.id] ?? space.folder } : {}) });
 // A new chat focuses its composer before Herdr hands its pane the keyboard, then retries 400 ms later.
 // The chat panes that existed before it started, so the main copy's render can hand it the keyboard on arrival.
@@ -49,12 +50,12 @@ async function loadItems() {
   await loadMods();
   const dir = `${appHome()}/mods`;
   const out = [];
-  for (const mod of (await readdir(dir).catch(() => [])).sort()) {
+  for (const mod of modNames()) {
     try {
-      const m = JSON.parse(await readFile(`${dir}/${mod}/mod.json`, "utf8"));
+      const m = JSON.parse(await readTextFile(`${dir}/${mod}/mod.json`));
       for (const it of Array.isArray(m.sidebar) ? m.sidebar : []) {
         if (!it?.title) continue;
-        const setUp = it.needs?.file ? new Set(Object.keys(JSON.parse((await readFile(`${appHome()}/${it.needs.file}`, "utf8").catch(() => null)) || "{}"))) : null;
+        const setUp = it.needs?.file ? new Set(Object.keys(JSON.parse((await readTextFile(`${appHome()}/${it.needs.file}`).catch(() => null)) || "{}"))) : null;
         out.push({ ...it, spaces: setUp, mod, key: `${mod}:${it.title}` });
       }
     } catch {}
@@ -77,6 +78,13 @@ function openItem(it) {
 
 // The space's new chat with nothing sent yet (shared "chat.unsent"), if any: New agent's stop in cmd-] / cmd-[.
 const NEW = "new-agent";
+function reuseChat(provider, space) {
+  const unsent = shared("chat.unsent") ?? {};
+  const chat = panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane]?.provider === provider && !unsent[p.pane].task
+    && space?.tabs.some((t) => t.id === p.tab));
+  if (chat) { run("pane.focus", { pane: chat.pane }); run("shepherdr-chat.focus"); }
+  return Boolean(chat);
+}
 function unsentChat() {
   const space = spaces().find((s) => s.active), unsent = shared("chat.unsent") ?? {};
   return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && space?.tabs.some((t) => t.id === p.tab));

@@ -1,4 +1,4 @@
-// Archiving an agent (its row's archive button): a dialog asks what to clean up, then the tab settles and the
+// Archiving an agent (its row's archive button): a dialog asks what to clean up, then the tab closes and the
 // clean-up runs in this order, stopping at the first failure and saying so, so nothing unpushed goes:
 //   commit what's left as "Clean up commit" (or, unticked, let the worktree's removal discard it), push the branch, close the agent's PRs, delete the branch on
 //   origin, remove the worktree, delete the local branch.
@@ -6,7 +6,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, exec, focused, notify, openOverlay, panes, props, run, setShared, shared, spaces } from "herdr";
+import { appHome, checking, closeOverlay, exec, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 
 const MOD = "agents-sidebar-agents";
 const prMod = () => globalThis.contextPanel?.["github-pr"];
@@ -23,35 +23,55 @@ async function findPrs(info) {
 // PRs are only looked for here when git has nothing to offer (usually the PR panel's cached answer).
 // The row and the agent's chat stay until Archive is submitted: Cancel or Esc leaves everything as it was.
 const opening = new Set();
-// Cmd-Z (agents-sidebar-agents.undo): the last archived agent comes back. Only the tab: clean-up already done stays done.
+// Archiving closes the agent's tab, which ends its terminals: a settled tab kept its host and agent running for good.
+// Cmd-Z (agents-sidebar-agents.undo) brings the last archived chat back from its saved session, as the project board
+// reopens a task's closed chat. Only the chat: clean-up already done stays done. A terminal agent has no session to keep.
 const UNDO = "agents-sidebar.archived";
 const archived = (arch) => {
   prMod()?.forgetAgent?.(arch.terminal); // its cached PRs
-  setShared(UNDO, [...(shared(UNDO) ?? []).slice(-19), { tab: arch.tab, shown: arch.shown }]);
+  if (arch.session) setShared(UNDO, [...(shared(UNDO) ?? []).filter((r) => r.session).slice(-19), arch.session]);
+  const tabs = spaces().find((x) => x.id === arch.space)?.tabs ?? [];
+  // Closing a space's last tab closes the space: that one is only put away.
+  if (tabs.some((t) => t.id !== arch.tab && !t.settled)) run("tab.close", { id: arch.tab, confirmed: true });
+  else run("tab.settle", { id: arch.tab });
 };
-export function undoArchive() {
+// What reopens the chat: the registry the chat's host keeps (data/herdr-chat/chats/<chat>.json). Null for a terminal
+// agent, or a chat whose session was never written (nothing sent).
+async function sessionOf(arch) {
+  const chat = terminals().find((t) => t.address === arch.terminal)?.labels?.["herdr-chat.chat"];
+  if (!chat) return null;
+  const entry = JSON.parse((await readTextFile(`${appHome()}/data/herdr-chat/chats/${chat}.json`).catch(() => null)) || "{}");
+  if (!entry.sessionFile) return null;
+  return { session: entry.sessionFile, provider: entry.provider || "claude", cwd: entry.cwd ?? null, name: arch.name, space: arch.space };
+}
+export async function undoArchive() {
   const stack = [...(shared(UNDO) ?? [])];
-  const settled = new Set(spaces().flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));
-  let last;
-  while ((last = stack.pop()) && !settled.has(last.tab)); // closed or back already: try the one before
+  const rec = stack.pop();
   setShared(UNDO, stack);
-  if (last) run(last.shown ? "tab.select" : "tab.unsettle", { id: last.tab });
+  if (!rec?.session) return;
+  const there = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
+  if (!(await there("-f", rec.session)) || (rec.cwd && !(await there("-d", rec.cwd)))) {
+    return notify({ title: "Can't bring it back", body: `${rec.name ?? "The agent"}'s ${rec.cwd ? "folder or " : ""}session is gone.`, level: "error" });
+  }
+  run("tab.new", {
+    name: rec.name ?? undefined,
+    space: spaces().some((x) => x.id === rec.space) ? rec.space : undefined,
+    mod: "shepherdr-chat",
+    props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: rec.provider, ...(rec.cwd ? { cwd: rec.cwd } : {}), session: rec.session },
+  });
 }
 export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
-  const shown = focused()?.tab === a.tab; // for undo: shown again when it comes back
   try {
     // terminal: looked up now, as a settled tab's panes leave panes() (archived() needs it after the settle).
     const terminal = panes().find((p) => p.pane === a.pane)?.terminal ?? null;
-    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? null, shown, terminal };
+    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal };
+    arch.session = await sessionOf(arch).catch(() => null);
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);
     const prs = git ? undefined : await findPrs(info).catch(() => []);
-    if (!git && !prs.length) {
-      run("tab.settle", { id: a.tab });
-      return archived(arch);
-    }
+    if (!git && !prs.length) return archived(arch);
     openOverlay({ mod: MOD, kind: "dialog", width: 400, height: 410, props: { archive: { ...arch, info, prs } } });
   } finally {
     opening.delete(a.tab);
@@ -235,7 +255,6 @@ export function archiveDialog(view, t) {
         // Snapshot what counts now: the dialog's view goes with it.
         const chosen = Object.fromEntries(Object.keys(can).map((k) => [k, can[k] && o[k]]));
         closeOverlay(props().overlay);
-        run("tab.settle", { id: arch.tab });
         archived(arch);
         if (info && Object.values(chosen).some(Boolean)) setShared(QUEUE, [...(shared(QUEUE) ?? []), { info, prs: prs ?? [], chosen }]);
       })));
