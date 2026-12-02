@@ -7,6 +7,7 @@
 // far, so they stay once the branch is gone (its worktree removed after the merge, say).
 // Module scope is shared by every copy of the mod (each panel, the merge dialog), so one cache serves them all.
 import { appHome, checking, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
+import { mkdir, readdir, unlink, writeFile } from "fs/promises";
 
 const POLL = 30000; // how often an agent's PRs are fetched again while a panel shows them
 const LINKS = () => `${appHome()}/mods/github-pr/.links.json`;
@@ -79,7 +80,7 @@ export async function setLink(terminal, url, on) {
   if (on) attaching.get(terminal).add(url);
   else {
     attaching.get(terminal).delete(url);
-    for (const [key, e] of entries) if (key.startsWith(`${terminal}\n`) && e.prs) e.prs = e.prs.filter((pr) => pr.url !== url);
+    for (const [key, e] of entries) if (key.startsWith(`${terminal}\n`) && e.prs) saveToDisk(key, (e.prs = e.prs.filter((pr) => pr.url !== url)));
   }
   await readLinks();
   setShared(REV, Date.now());
@@ -128,6 +129,7 @@ export function load(ctx) {
   const { cwd, branch, cx } = ctx;
   const terminal = ctx.agent?.terminal ?? null;
   if (!cwd) return null;
+  prune();
   const key = `${terminal}\n${cwd}\n${branch}`;
   let e = entries.get(key);
   if (!e) {
@@ -168,18 +170,28 @@ export function load(ctx) {
   return e.at ? e : null;
 }
 
-// Each agent's last answer on disk, one JSON file per entry key in the (git-ignored) .cache folder.
+// Each agent's last answer on disk, one JSON file per entry key in the (git-ignored) .cache folder, so no
+// agent's file is ever another's. Written on every fetch, so its age is how long since the agent was last shown.
 // Over readTextFile's 1 MiB limit the read fails and the panel just waits for the fetch, as before.
-const diskFile = (key) => `${appHome()}/${CACHE}/prs/${key.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
+const DISK = () => `${appHome()}/${CACHE}/prs`;
+const diskFile = (key) => `${DISK()}/${key.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
 async function saveToDisk(key, prs) {
-  const file = diskFile(key), text = JSON.stringify(prs);
-  const old = await readTextFile(file).catch(() => null);
-  if (old === text) return;
-  // writeTextFile doesn't make folders; on the first write, make prs/ and try once more.
-  await writeTextFile(file, text, old).catch(async () => {
-    await exec("mkdir", ["-p", `${appHome()}/${CACHE}/prs`]);
-    await writeTextFile(file, text, old);
-  }).catch(() => {}); // another copy of the mod wrote it meanwhile: theirs is as fresh
+  await mkdir(DISK(), { recursive: true }).then(() => writeFile(diskFile(key), JSON.stringify(prs))).catch(() => {});
+}
+// An agent's files go when it's archived (agents-sidebar-agents/archive.js); undoing that just fetches again.
+export function forgetAgent(terminal) {
+  if (!terminal) return;
+  for (const key of [...entries.keys()]) if (key.startsWith(`${terminal}\n`)) entries.delete(key);
+  const prefix = diskFile(`${terminal}\n`).split("/").pop().replace(/\.json$/, "");
+  readdir(DISK()).then((names) => Promise.all(names.filter((n) => n.startsWith(prefix)).map((n) => unlink(`${DISK()}/${n}`)))).catch(() => {});
+}
+// Files not written for 14 days (agents gone without an archive, or not shown since), checked once a day.
+const DAY = 86400000;
+let pruned = 0;
+function prune() {
+  if (Date.now() - pruned < DAY || checking()) return;
+  pruned = Date.now();
+  exec("find", [DISK(), "-name", "*.json", "-mmin", `+${14 * 24 * 60}`, "-delete"]).catch(() => {});
 }
 
 // Every cached answer is fetched again on its panel's next render (after a merge, say).

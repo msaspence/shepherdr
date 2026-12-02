@@ -25,7 +25,10 @@ async function findPrs(info) {
 const opening = new Set();
 // Cmd-Z (agents-sidebar-agents.undo): the last archived agent comes back. Only the tab: clean-up already done stays done.
 const UNDO = "agents-sidebar.archived";
-const archived = (arch) => setShared(UNDO, [...(shared(UNDO) ?? []).slice(-19), { tab: arch.tab, shown: arch.shown }]);
+const archived = (arch) => {
+  prMod()?.forgetAgent?.(panes().find((p) => p.pane === arch.pane)?.terminal); // its cached PRs
+  setShared(UNDO, [...(shared(UNDO) ?? []).slice(-19), { tab: arch.tab, shown: arch.shown }]);
+};
 export function undoArchive() {
   const stack = [...(shared(UNDO) ?? [])];
   const settled = new Set(spaces().flatMap((x) => x.tabs).filter((tab) => tab.settled).map((tab) => tab.id));

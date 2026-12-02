@@ -7,7 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
 import { checking, closeOverlay, hc, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
+import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -990,7 +990,7 @@ const msgLine = (text, color) => div().px(4).py(6).text_size(12.5).text_color(co
 const none = (t, ctx) => msgLine(ctx.branch ? `No open pull request for ${ctx.branch}` : "No pull request", t.muted);
 
 const register = {
-  agentPrs, closePr, // the archive dialog's (agents-sidebar-agents/archive.js)
+  agentPrs, closePr, forgetAgent, // the archive dialog's (agents-sidebar-agents/archive.js)
   cachedPrs, // changes-shepherdr's scope menu
   threadsOn, threadListItems, // inline comments in changes-shepherdr's diffs and the Files tab
   title: (ctx) => prLabel(ctx),
