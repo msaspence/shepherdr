@@ -302,7 +302,10 @@ export default class SideAgents extends Agents {
 
   closeDrawer(id, cx) {
     setShared("agents-sidebar.drawer.closing", id);
-    cx.timer.after(180, () => {
+    // The 160 ms shrink (drawer.js CLOSE) starts only once every mod has re-rendered with `closing`, which can
+    // take a while: closing at 180 ms cut it short and the drawer jumped shut. Shrunk, it sits exactly over the
+    // rail, so waiting longer doesn't show.
+    cx.timer.after(400, () => {
       if (shared("agents-sidebar.drawer.closing") !== id) return;
       closeOverlay(id);
       setShared("agents-sidebar.drawer.closing", null);
