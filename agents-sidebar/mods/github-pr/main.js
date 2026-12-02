@@ -171,22 +171,25 @@ const commentPrompt = (pr, th, c) => {
   ].join("\n");
 };
 const threadRoot = (th) => th.comments.find((c) => c.url && !c.pending);
-const chatItem = (pr, th, c = threadRoot(th)) =>
-  ({ id: `comment:${c.url}`, kind: "pr-comment", label: `${c.login}${th.path ? ` on ${where(th)}` : ""}`, url: c.url, prompt: commentPrompt(pr, th, c) });
-// The thread's Fix button state for `agent`: null (no chat, or nothing sendable), "send" or "queued".
+// submit: Fix, the chat sends it now (shepherdr-chat sends a prompt holding a `submit` item); else Send to chat.
+const chatItem = (pr, th, submit, c = threadRoot(th)) =>
+  ({ id: `comment:${c.url}`, kind: "pr-comment", label: `${c.login}${th.path ? ` on ${where(th)}` : ""}`, url: c.url, prompt: commentPrompt(pr, th, c),
+    ...(submit ? { submit: true } : {}) });
+// The thread's chat buttons' state for `agent`: null (no chat, or nothing sendable), "send" or "queued".
 const chatState = (agent, pr, th) => {
   const tab = chatTab(agent), c = pr?.url && threadRoot(th);
   return tab && c ? (isQueued(tab, `comment:${c.url}`) ? "queued" : "send") : null;
 };
-const sendToChat = (agent, pr, th, cx) => { queue(chatTab(agent), chatItem(pr, th)); cx.notify(); };
-const CHAT_LABEL = { send: "Fix", queued: "Queued" };
+const sendToChat = (agent, pr, th, cx, submit) => { queue(chatTab(agent), chatItem(pr, th, submit)); cx.notify(); };
 // A thread's action (Reply, Resolve, Fix), outlined as the reply form's Cancel; `width` so a list row's click can be
 // placed. iconColor: the icon's, when not muted. off: shown but not pressable (dimmed).
 const act = (t, name, label, width, { iconColor = t.muted, off = false } = {}) => h_flex().w(width).h(26).px(8).gap(6).flex_none()
   .items_center().justify_center().rounded(6).border_1().border_color(t.border).when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
   .child(icon(name, off ? t.dim : iconColor, 12)).child(div().text_size(12).text_color(off ? t.dim : t.foreground).child(label));
-// Fix: its spanner the color of its text.
-const chatAct = (t, state) => act(t, "wrench", CHAT_LABEL[state], actW(CHAT_LABEL[state]), { iconColor: t.foreground, off: state === "queued" });
+// The chat buttons, left to right, each [submit, label, icon]: Fix (attach and send) and Send to chat (attach only);
+// once queued, one dimmed Queued.
+const chatActs = (state) => (state === "queued" ? [[false, "Queued", "wrench"]] : [[true, "Fix", "wrench"], [false, "Send to chat", "message"]]);
+const chatAct = (t, state, [, label, name]) => act(t, name, label, actW(label), { iconColor: t.foreground, off: state === "queued" });
 
 // A menu/list row.
 const entry = (t, id, onClick) => h_flex().id(id).min_h(28).px(6).gap(8).items_center().rounded(6)
@@ -262,7 +265,7 @@ function threadBody(t, th, id, reply = null, tag = true, link = reply) {
     .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal, reply.agent)))
     // No reply row (no store to reply from): Fix on its own.
     .when(!reply && Boolean(chatState(link?.agent, link?.pr, th)), (el) => el.child(h_flex().pt(6)
-      .child(chatButton(t, `chat-${id}`, link.agent, link.pr, th))));
+      .children(chatButtons(t, `chat-${id}`, link.agent, link.pr, th))));
 }
 
 // A PR's id and address, as a popup needs them to reply.
@@ -347,10 +350,11 @@ function toggleResolved(th, cx) {
 // reveal (the context panel's ctx.reveal): Reply scrolls the form into view from where the Reply row was pressed.
 const FORM_H = 100; // the open form, about: its text box at 2 lines, its buttons, the thread's bottom padding
 let pressedAt = null; // the window y of the last Reply row pressed
-// Fix (outlined): queues the thread for the agent's chat, when it has one.
-const chatButton = (t, id, agent, pr, th) => {
+// Fix and Send to chat (outlined): queue the thread for the agent's chat, when it has one.
+const chatButtons = (t, id, agent, pr, th) => {
   const state = chatState(agent, pr, th);
-  return stop(chatAct(t, state).id(id).when(state === "send", (el) => el.on_click((_e, cx) => { cx.stop_propagation(); sendToChat(agent, pr, th, cx); })));
+  return state ? chatActs(state).map((b, i) => stop(chatAct(t, state, b).id(`${id}-${i}`)
+    .when(state === "send", (el) => el.on_click((_e, cx) => { cx.stop_propagation(); sendToChat(agent, pr, th, cx, b[0]); })))) : [];
 };
 function replyArea(t, store, pr, th, id, reveal, agent = null) {
   const r = store[th.id];
@@ -362,7 +366,7 @@ function replyArea(t, store, pr, th, id, reveal, agent = null) {
         .on_click((_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx); }))
       .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th))).id(`resolve-${id}`)
         .on_click((_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })))
-      .when(Boolean(chatState(agent, pr, th)), (el) => el.child(chatButton(t, `chat-${id}`, agent, pr, th))))
+      .children(chatButtons(t, `chat-${id}`, agent, pr, th)))
     .when(Boolean(err), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(err)));
   return stop(v_flex().id(`reply-box-${id}`).pt(6).gap(6)
     .child(replyField(t, r))
@@ -412,14 +416,20 @@ export function threadListItems(store, pr, th, { w = 640, ml = 0, agent = null }
     el: (t) => slice(t, "bottom", v_flex().pt(REPLY_GAP).gap(4)
       .child(h_flex().gap(6).items_center().child(act(t, "message", "Reply", actW("Reply")))
         .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th)))))
-        .when(Boolean(chatState(agent, pr, th)), (el) => el.child(chatAct(t, chatState(agent, pr, th)))))
+        .children(chatState(agent, pr, th) ? chatActs(chatState(agent, pr, th)).map((b) => chatAct(t, chatState(agent, pr, th), b)) : []))
       .when(resolveErrors.has(th.id), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(resolveErrors.get(th.id))))),
     click: (cx, x) => {
       const at = x - left;
       const rw = actW("Reply"), sw = th.threadId ? actW(resolveLabel(th)) + 6 : 0, cx0 = rw + 6 + sw;
       if (at >= 0 && at <= rw) startReply(store, pr, th, cx);
       else if (sw && at > rw + 6 && at <= rw + sw) toggleResolved(th, cx);
-      else if (chatState(agent, pr, th) === "send" && at > cx0 && at <= cx0 + actW(CHAT_LABEL.send)) sendToChat(agent, pr, th, cx);
+      else if (chatState(agent, pr, th) === "send") {
+        let x0 = cx0;
+        for (const [submit, label] of chatActs("send")) {
+          if (at > x0 && at <= x0 + actW(label)) { sendToChat(agent, pr, th, cx, submit); break; }
+          x0 += actW(label) + 6;
+        }
+      }
     } });
   else items.push({ key: `w${th.id}`, h: REPLY_GAP + replyHeight(r, w), el: (t) => slice(t, "mid", div().pt(REPLY_GAP).child(replyField(t, r).h(replyHeight(r, w)))) },
     { key: `s${th.id}`,
