@@ -2799,10 +2799,11 @@ export default class HerdrChat extends View {
       .anchor("bottom_left").w_full()
       .when(Boolean(menu), (e) => e.content(div().w(this.colW()).pb(8).child(menu)));
     // Its height is in the dump: an open menu must not change it (an overlay, not the flow).
+    const trays = [widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean);
     const bottom = v_flex().id("chat-bottom").w_full().gap(8)
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
-      .children([widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean))
+      .children(trays)
       .child(composer)
       .children([widgetTray(this, below, t)].filter(Boolean))
       // The hint line, and the branch at its right end.
@@ -2838,7 +2839,12 @@ export default class HerdrChat extends View {
     this.rowById = new Map(rows.map((r) => [r.id, r]));
     this.rowCtx = this.rowContext(c);
     this.rowGenKey = this.rowGen(t);
-    const timeline = this.timeline.view(rows, (r) => this.rowEl(r, c), {
+    // A bottom pad row: the gap above the composer scrolls with the text, so rows aren't cut off above it.
+    // With the composer on top, the timeline also runs `under` px beneath it, so text shows past its rounded
+    // corners instead of being cut square at its top edge (a tray above it has no backing to hide text).
+    const under = s.dialog || trays.length ? 0 : 14;
+    const timeline = this.timeline.view([...rows, { id: `bottom-pad-${under}`, kind: "pad" }],
+      (r) => (r.kind === "pad" ? div().h(20 + under) : this.rowEl(r, c)), {
       onNearTop: () => this.wantOlder(),
       thumb: alpha(t.muted, 0.35),
       onWheel: (cx) => this.wheeled(cx),
@@ -2854,9 +2860,9 @@ export default class HerdrChat extends View {
           .map((c) => (this.frozenHover ? c.cursor_pointer() : c.cursor_default())))))
       // ↓ Latest sits on the timeline's bottom edge, over the gap above the composer, not the text.
       // Always drawn so its opacity can fade; hidden, it takes no hover or click.
-      // pt: room between the last output and the composer (feedback row 5)
-      .child(div().relative().flex_none().pt(20).pb(6).child(this.column(bottom))
-        .child(div().absolute().top(-14).left(0).right(0).flex().justify_center()
+      // The room between the last output and the composer (feedback row 5) is the timeline's pad row.
+      .child(div().relative().flex_none().mt(-under).pb(6).child(this.column(bottom))
+        .child(div().absolute().top(-34).left(0).right(0).flex().justify_center()
           .child(h_flex().id("latest").h(26).px(11).gap(6).items_center()
             .rounded(13).bg(t.popover).border_1().border_color(t.input).text_size(12).text_color(t.foreground).shadow_md()
             .opacity(this.timeline.sticky ? 0 : 1).transition("opacity", { duration: 160, easing: "ease-out" })
