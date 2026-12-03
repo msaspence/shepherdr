@@ -229,7 +229,7 @@ export default class ProjectBoard extends View {
     });
   }
 
-  // Open PRs' checks (changes requested counting as failed, until checks run on a later commit), by the task ID in each PR's title or branch, worst first: failed, pending, passed.
+  // Open PRs' checks (changes requested counting as failed, until checks run on a later commit), by the task ID in each PR's title or branch, worst first: failed, pending, passed; else merged (one of the last 50 merged PRs).
   loadChecks(cx) {
     cx.spawn(async (cx) => {
       // The repo: where the task chats work, else any pane's folder, else the space's (often home, not a repo).
@@ -239,13 +239,21 @@ export default class ProjectBoard extends View {
         spaces().find((s) => s.active)?.folder,
       ];
       let r = null;
+      let repo = null;
       for (const cwd of new Set(dirs.filter(Boolean))) {
+        repo = cwd;
         r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,latestReviews"], { cwd }).catch(() => null);
         if (r?.code === 0) break;
       }
       if (r?.code !== 0) return; // no gh, no repo, offline: keep the last known checks
       const rank = { failed: 3, pending: 2, passed: 1 };
       const checks = {};
+      // Recently merged PRs, under any open one (a task can have both: an open PR beats a merged one).
+      const merged = await exec("gh", ["pr", "list", "--state", "merged", "--limit", "50", "--json", "title,headRefName"], { cwd: repo }).catch(() => null);
+      for (const pr of merged?.code === 0 ? JSON.parse(merged.stdout) : []) {
+        const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
+        if (m) checks[m[1].toUpperCase()] ??= "merged";
+      }
       for (const pr of JSON.parse(r.stdout)) {
         const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
         // Changes requested needs action as much as a failed check does, unless checks are running on a commit
@@ -259,7 +267,7 @@ export default class ProjectBoard extends View {
         const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
         if (!m || !state) continue;
         const key = m[1].toUpperCase();
-        if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state;
+        if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state; // merged ranks 0: any open state wins
       }
       if (JSON.stringify(checks) === JSON.stringify(this.checks)) return;
       this.checks = globalThis.projectBoardKept.checks = checks;
@@ -1112,7 +1120,7 @@ export default class ProjectBoard extends View {
   }
 
   // The ring shows the most pressing of: working (yellow spinner), starting (grey spinner), blocked, then the task's
-  // PR checks: failed (red ring), running (blue spinner), passed (green ring); else the agent's status.
+  // PR checks: failed (red ring), running (blue spinner), passed (green ring), merged (purple ring); else the agent's status.
   avatar(t, a, u, checks) {
     const [color, spinning] = statusLook(t, a, checks);
     const icon = a.program.icon ? (a.program.tint ? svg(a.program.icon).size(u(12)).text_color(color) : image(a.program.icon).size(u(12))) : a.program.name[0];
@@ -1185,6 +1193,7 @@ function statusLook(t, a, checks) {
     : checks === "failed" ? [t.ansi1, false]
     : checks === "pending" ? [t.ansi4, true]
     : checks === "passed" ? [t.ansi2, false]
+    : checks === "merged" ? [t.ansi5, false]
     : [t[a.status] ?? t.accent, false];
 }
 
