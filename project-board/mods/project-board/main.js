@@ -429,6 +429,7 @@ export default class ProjectBoard extends View {
     const branch = Object.fromEntries(spaces().map((s) => [s.id, s.branch ?? ""]));
     const out = {};
     const attached = shared(ATTACHED) ?? {};
+    const here = spaces().find((s) => s.active)?.id; // the board shows the active space's project
     const allPanes = panes(); // once: render runs every pan/zoom frame
     const terminalOf = Object.fromEntries(allPanes.map((p) => [p.pane, p.terminal]));
     // Archived (as the agents list does it): the agent's tab is settled.
@@ -441,6 +442,8 @@ export default class ProjectBoard extends View {
       // Attached in the Task tab ("" detached) wins over an ID in its names.
       const key = attached[terminalOf[a.pane]];
       if (key != null) { if (key) (out[key] ??= []).push(a); return; }
+      // By ID only within the board's space: a ticket mentioned in another space's tab isn't its agent.
+      if (a.space !== here) return;
       const m = [a.pane_name, a.tab_name, a.title, branch[a.space], a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
       if (m) (out[m[1].toUpperCase()] ??= []).push(a);
     };
@@ -469,7 +472,7 @@ export default class ProjectBoard extends View {
     this.unsentChats = {};
     const chatPanes = allPanes.filter((p) => p.mod === "shepherdr-chat");
     const started = shared("chat.started") ?? {};
-    for (const tab of spaces().flatMap((sp) => sp.tabs)) {
+    for (const tab of spaces().find((sp) => sp.id === here)?.tabs ?? []) {
       const m = TASK_ID.exec(tab.name);
       const pane = chatPanes.find((p) => p.tab === tab.id);
       if (!m || !pane || agentTabs.has(tab.id) || settled.has(tab.id)) continue;
@@ -506,6 +509,7 @@ export default class ProjectBoard extends View {
     const checks = globalThis.projectBoardKept?.checks?.[this.agentMenu];
     const list = this.agentsByTask()[this.agentMenu] ?? [];
     const task = { key: this.agentMenu, title: this.agentMenuTitle ?? "" };
+    const session = shared(SESSIONS_KEY)?.[task.key];
     return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover)
       .children(list.map((a) => {
         const [color] = statusLook(t, a, checks);
@@ -517,6 +521,13 @@ export default class ProjectBoard extends View {
             : div().size(8).flex_none().rounded_full().bg(color))
           .child(div().flex_1().min_w(0).truncate().child(a.tab_name || a.title || a.program?.name || "Agent"));
       }))
+      // No agents left (archived, its tab closed): its last session, resumed on click as the dashed avatar does.
+      .when(!list.length && Boolean(session), (el) => el.child(
+        h_flex().id("menu-resume").h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { closeOverlay(props().overlay); this.resumeSession(task, cx); })
+          .child(div().size(8).flex_none().rounded_full().border(1).border_color(statusLook(t, { status: "idle" }, checks)[0]))
+          .child(div().flex_1().min_w(0).truncate().child(session?.tab || task.key))))
       .child(h_flex().id("menu-new-agent").h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click(() => { closeOverlay(props().overlay); this.startAgent(task); })
@@ -1105,8 +1116,12 @@ export default class ProjectBoard extends View {
     // One avatar for all of the task's agents: the most pressing one (workers come sorted), opened on click;
     // right-click lists them all.
     const top = workers[0];
-    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: (workers.length + 1) * 32 + 8,
+    const session = shared(SESSIONS_KEY)?.[task.key];
+    // With no agents left, the menu lists the archived session instead.
+    const rows = workers.length || (session ? 1 : 0);
+    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: (rows + 1) * 32 + 8,
       props: { variant: "agents", task: task.key, title: task.title } });
+    const menu = (el) => div().on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); list(); }).child(el);
     return h_flex()
       .absolute()
       .left(p.x + u(CARD_W) + u(5) - u(22))
@@ -1115,12 +1130,11 @@ export default class ProjectBoard extends View {
         task.draft
           ? this.notionAvatar(t, task, u, dragging)
           : top
-          ? div().on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); list(); })
-            .child(top.archived
+          ? menu(top.archived
               ? this.closedAvatar(t, `archived-${top.address}`, u, this.checks[task.key], () => run("pane.focus", { pane: top.pane })) // unarchives it
               : this.avatar(t, top, u, this.checks[task.key]))
-          : shared(SESSIONS_KEY)?.[task.key]
-            ? this.closedAvatar(t, `closed-${task.key}`, u, this.checks[task.key], (cx) => this.resumeSession(task, cx))
+          : session
+            ? menu(this.closedAvatar(t, `closed-${task.key}`, u, this.checks[task.key], (cx) => this.resumeSession(task, cx)))
             : this.startAvatar(t, task, u, dragging)
       );
   }
