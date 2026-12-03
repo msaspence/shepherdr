@@ -140,8 +140,14 @@ export default class Agents extends View {
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
+  // Only the main copy stamps; the drawer's peek copies read its stamps, else each copy stamps a change
+  // when it happens to render and the rail and drawer sort differently.
   track(list, now) {
-    let dirty = false;
+    if (props()?.peek) {
+      this.changed = shared("agents-sidebar.changed") ?? this.changed;
+      return;
+    }
+    let dirty = !shared("agents-sidebar.changed");
     for (const a of list) {
       const s = a.status === "done" ? "idle" : a.status;
       if (this.changed[a.address]?.s === s) continue;
@@ -153,6 +159,7 @@ export default class Agents extends View {
     const listed = new Set(list.map((a) => a.address));
     for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
     localStorage.setItem("changed", JSON.stringify(this.changed));
+    setShared("agents-sidebar.changed", { ...this.changed });
   }
 
   // Keep offline pins until their terminal returns, and keep each pending until
