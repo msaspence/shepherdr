@@ -154,8 +154,10 @@ export default class ProjectBoard extends View {
   }
 
   load(cx) {
-    if (this.loading) return;
-    this.loading = true;
+    // A Notion request can hang with no timeout (fetch has none here), which would block every later load;
+    // one older than 90s is given up on and replaced.
+    if (this.loading && Date.now() - this.loading < 90_000) return;
+    const started = (this.loading = Date.now());
     this.rev = shared(REV_KEY);
     cx.notify();
     const space = spaces().find((s) => s.active);
@@ -169,7 +171,7 @@ export default class ProjectBoard extends View {
         if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
         const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(shared(POS_KEY) ?? {})) }) : [];
-        if (space?.id !== this.space) return; // switched space while loading
+        if (space?.id !== this.space || this.loading !== started) return; // switched space, or given up on
         this.tasks = tasks;
         this.pruneRemoved();
         this.error = null;
@@ -185,7 +187,7 @@ export default class ProjectBoard extends View {
       } catch (e) {
         if (space?.id === this.space) this.error = String(e.message ?? e);
       } finally {
-        this.loading = false;
+        if (this.loading === started) this.loading = false;
         cx.notify();
       }
     });
@@ -578,7 +580,7 @@ export default class ProjectBoard extends View {
         .child(this.setupButton(t, "Set up again"));
     this.pruneRemoved();
     const cards = this.cards();
-    if (!cards.length) return this.message(t, "No tasks yet", "Loading tasks…");
+    if (!cards.length) return this.message(t, "No tasks yet", this.loading ? "Loading tasks…" : "None of your tasks are Queued or In progress");
 
     const { x: ox, y: oy, z } = this.view;
     const world = this.positions();
