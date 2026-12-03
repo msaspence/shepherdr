@@ -1082,13 +1082,14 @@ function markSent(terminal, keys) {
   const all = shared(SENT) ?? {};
   setShared(SENT, { ...all, [terminal]: [...new Set([...(all[terminal] ?? []), ...keys])].slice(-300) });
 }
-// Results still coming for the pushed commit: a check running, CodeRabbit reviewing, mergeability not worked out.
-const awaiting = (pr) => pr.checks.some((ch) => ch.state === "running") || rabbitReviewing(pr) || pr.mergeable === "UNKNOWN";
-
-// Auto fix (the Repairs prefs' `auto`, per agent): sends everything Repairs lists to the agent's chat on its own
-// (ticks are only for Fix), but only once every result for the PR's pushed commit is in, so the agent's fix isn't
-// pushed over checks still running. Run for every agent, panel open or not, by agents-sidebar-agents (always shown)
-// on a timer: cx is its, so fetches run there (load fetches each agent's PRs at most every POLL).
+// Auto fix (the Repairs prefs' `auto`, per agent): sends everything Repairs lists to the agent's chat as soon as
+// it shows (ticks are only for Fix), with a hold item asking the agent not to push until every check on the PR's
+// pushed commit has reported, so a fix isn't pushed over a run still going (and later failures go in the same push).
+// Run for every agent, panel open or not, by agents-sidebar-agents (always shown) on a timer: cx is its, so fetches
+// run there (load fetches each agent's PRs at most every POLL).
+const holdItem = (pr) => ({ id: `hold:${pr.url}`, label: `Hold the push for #${pr.number}'s checks`, url: pr.url,
+  prompt: [`Don't push these fixes to PR #${pr.number} (${pr.url}) until every check on its currently pushed commit has reported: commit locally, then wait with \`gh pr checks ${pr.url} --watch\` (it returns once none are pending).`,
+    "If more checks fail meanwhile, fix those too, then push everything together once."].join("\n") });
 const AUTO_UI = "agents-sidebar.context-panel-ui"; // the context panel's per-agent UI: terminal -> { mods: { [mod]: prefs } }
 function autoFixAll(cx) {
   const ui = shared(AUTO_UI) ?? {}, seen = new Set();
@@ -1101,11 +1102,11 @@ function autoFixAll(cx) {
     if (!(e?.at > 1)) continue; // at 1: last run's answer from disk, not fresh
     const sent = new Set((shared(SENT) ?? {})[p.terminal] ?? []), items = [], keys = [];
     for (const { pr, list } of repairGroups(ctx.t, ctx)) {
-      if (!pr.sha || awaiting(pr)) continue;
-      for (const x of list.flatMap(leaves)) {
-        const k = sentKey(pr, x.id);
-        if (!sent.has(k)) { items.push(x.item); keys.push(k); }
-      }
+      if (!pr.sha) continue;
+      const fresh = list.flatMap(leaves).filter((x) => !sent.has(sentKey(pr, x.id)));
+      if (!fresh.length) continue;
+      items.push(...fresh.map((x) => x.item), holdItem(pr));
+      keys.push(...fresh.map((x) => sentKey(pr, x.id)));
     }
     if (!items.length) continue;
     markSent(p.terminal, keys);
@@ -1113,17 +1114,15 @@ function autoFixAll(cx) {
   }
 }
 
-// The footer: Fix, then the Auto fix checkbox, and while it waits on a PR's results, saying so.
-function repairsFooter(ctx, fix, groups) {
+// The footer: Fix, then the Auto fix checkbox.
+function repairsFooter(ctx, fix) {
   const { t, prefs } = ctx;
-  const waiting = prefs.auto && groups.some(({ pr }) => awaiting(pr));
   return h_flex().px(4).pt(8).gap(10).items_center()
     .child(button(t, "repairs-fix", h_flex().gap(6).items_center().child(icon("wrench", t.foreground, 12)).child("Fix"), false, fix))
-    .child(h_flex().id("repairs-auto").gap(6).items_center().cursor_pointer().tooltip("Send new repairs to the agent once the pushed commit's checks and reviews are in")
+    .child(h_flex().id("repairs-auto").gap(6).items_center().cursor_pointer().tooltip("Send new repairs to the agent as they come in; it pushes once the current commit's checks have all reported")
       .on_click((_e, cx) => { prefs.auto = !prefs.auto; cx.notify(); })
       .child(checkbox(t, "repairs-auto-cb", Boolean(prefs.auto), (cx) => { prefs.auto = !prefs.auto; cx.notify(); }))
-      .child(div().text_size(12.5).child("Auto fix")))
-    .when(waiting, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child("Waiting for results")));
+      .child(div().text_size(12.5).child("Auto fix")));
 }
 
 function repairsView(ctx, summary) {
@@ -1133,7 +1132,7 @@ function repairsView(ctx, summary) {
     if (summary) return null;
     const e = load(ctx);
     return !ctx.cwd ? msgLine("No folder", t.muted) : !e ? loadingAll(t)
-      : v_flex().flex_none().child(msgLine("Nothing to repair", t.muted)).when(Boolean(chatTab(ctx.agent?.terminal)), (el) => el.child(repairsFooter(ctx, null, groups)));
+      : v_flex().flex_none().child(msgLine("Nothing to repair", t.muted)).when(Boolean(chatTab(ctx.agent?.terminal)), (el) => el.child(repairsFooter(ctx, null)));
   }
   const off = (state.off ??= new Set()), exp = (state.exp ??= {});
   const toggle = (ids, on) => (cx) => { for (const id of ids) on ? off.delete(id) : off.add(id); cx.notify(); };
@@ -1165,7 +1164,7 @@ function repairsView(ctx, summary) {
     sendRepairs(tab, picked.map(({ x }) => x.item));
     cx.notify();
   } : null;
-  return v_flex().flex_none().gap(2).children(rows).child(repairsFooter(ctx, fix, groups));
+  return v_flex().flex_none().gap(2).children(rows).child(repairsFooter(ctx, fix));
 }
 const repairs = {
   title: () => "Repairs",
