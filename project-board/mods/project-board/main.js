@@ -23,6 +23,10 @@ const NOTES_KEY = "project-board.notes"; // note key -> { space, x, y, text }: t
 const NOTE_W = 440; // a note's widest, before its text wraps
 const NOTE_FONT = "Patrick Hand"; // Google Fonts (OFL), shipped in fonts/ and installed for the user on load
 const NOTE_SIZE = 36;
+const STICKY_W = 200; // a sticky note (the sticky tool): a fixed-width yellow square of note text
+const STICKY_SIZE = 22;
+const STICKY_BG = "#fde68a";
+const STICKY_FG = "#3d2f00";
 const isNote = (k) => k.startsWith("note-");
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
@@ -330,13 +334,13 @@ export default class ProjectBoard extends View {
   }
 
   width(key) {
-    return isNote(key) ? this.widths[key] ?? NOTE_W : CARD_W;
+    return isNote(key) ? this.widths[key] ?? (this.notes()[key]?.sticky ? STICKY_W : NOTE_W) : CARD_W;
   }
 
-  // A new note at a board point, being written; it goes again if left empty.
-  addNote(x, y, cx) {
+  // A new note at a board point, being written; it goes again if left empty. `sticky`: a yellow sticky note.
+  addNote(x, y, cx, sticky) {
     const key = `note-${Date.now().toString(36)}`;
-    setShared(NOTES_KEY, { ...(shared(NOTES_KEY) ?? {}), [key]: { space: this.space, x: Math.round(x), y: Math.round(y), text: "" } });
+    setShared(NOTES_KEY, { ...(shared(NOTES_KEY) ?? {}), [key]: { space: this.space, x: Math.round(x), y: Math.round(y), text: "", ...(sticky ? { sticky: true } : {}) } });
     this.editNote(key, cx);
   }
 
@@ -588,6 +592,7 @@ export default class ProjectBoard extends View {
       })
       .when(Boolean(this.drag), (el) => el.cursor_grabbing())
       .when(this.tool === "text", (el) => el.cursor_text())
+      .when(this.tool === "sticky", (el) => el.cursor_crosshair())
       .track_focus(this.focus)
       .on_key_down((e, cx) => {
         if (e.keystroke === "escape") {
@@ -595,9 +600,9 @@ export default class ProjectBoard extends View {
           this.tool = null;
           return cx.notify();
         }
-        // Tools: T writes text, V is the pointer.
-        if (!this.editing && ["t", "v"].includes(e.keystroke)) {
-          this.tool = e.keystroke === "t" ? "text" : null;
+        // Tools: T writes text, S places a sticky note, V is the pointer.
+        if (!this.editing && ["t", "s", "v"].includes(e.keystroke)) {
+          this.tool = { t: "text", s: "sticky" }[e.keystroke] ?? null;
           return cx.notify();
         }
         if (this.editing || !["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
@@ -607,10 +612,11 @@ export default class ProjectBoard extends View {
       // A press on the empty board starts a selection box.
       .on_mouse_down("left", (e, cx) => {
         const at = e.local_position ?? { x: 0, y: 0 };
-        // The text tool: a note where the board was pressed; then back to selecting.
-        if (this.tool === "text") {
+        // The text or sticky tool: a note where the board was pressed; then back to selecting.
+        if (this.tool) {
+          const sticky = this.tool === "sticky";
           this.tool = null;
-          return this.addNote((at.x - ox) / z, (at.y - oy) / z, cx);
+          return this.addNote((at.x - ox) / z, (at.y - oy) / z, cx, sticky);
         }
         this.focus.focus();
         this.marquee = { x0: at.x, y0: at.y, x1: at.x, y1: at.y, add: e.modifiers.shift };
@@ -675,13 +681,14 @@ export default class ProjectBoard extends View {
         )
       )
       .children(layers)
-      .children(Object.entries(this.notes()).map(([k, n]) => this.note(t, k, n, pos[k])))
       .children(
         this.tasks.filter((task) => cardOn(task.key)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
         ])
       )
+      // After the cards, so notes stuck on a card sit over it.
+      .children(Object.entries(this.notes()).map(([k, n]) => this.note(t, k, n, pos[k])))
       .when(Boolean(this.marquee), (el) => {
         const m = this.marquee;
         return el.child(
@@ -712,6 +719,11 @@ export default class ProjectBoard extends View {
             this.cardButton(t, (n) => n * 1.2, "text-tool",
               div().text_size(17).font_family(NOTE_FONT).text_color(this.tool === "text" ? t.accent : t.foreground).child("T"),
               (cx) => { this.tool = "text"; this.focus.focus(); cx.notify(); })
+          )
+          .child(
+            this.cardButton(t, (n) => n * 1.2, "sticky-tool",
+              div().size(13).rounded(2).bg(STICKY_BG).border(1).border_color(this.tool === "sticky" ? t.accent : STICKY_BG),
+              (cx) => { this.tool = "sticky"; this.focus.focus(); cx.notify(); })
           )
           .child(
             this.cardButton(t, (n) => n * 1.2, "settings", svg("mods/workspace-chrome/settings.svg").size(16).text_color(t.foreground), () =>
@@ -893,8 +905,8 @@ export default class ProjectBoard extends View {
   // A press on a card or note: shift toggles it in the selection, else it starts a drag.
   press(key, e, cx) {
     cx.stop_propagation();
-    // The text tool on a note writes in it, as on the board it places one; on a card it does nothing.
-    if (this.tool === "text") {
+    // The text or sticky tool on a note writes in it, as on the board it places one; on a card it does nothing.
+    if (this.tool) {
       if (!isNote(key)) return;
       this.tool = null;
       return this.editNote(key, cx);
@@ -915,6 +927,7 @@ export default class ProjectBoard extends View {
 
   // Text on the board: drags, selects and deletes like a card; double-click to write in it.
   note(t, key, n, p) {
+    if (n.sticky) return this.sticky(t, key, n, p);
     const z = this.view.z;
     const u = (v) => v * z;
     const box = div().absolute().left(p.x).top(p.y).font_family(NOTE_FONT).text_size(u(NOTE_SIZE)).line_height(`${Math.round(u(NOTE_SIZE * 1.4))}px`).text_color(t.foreground);
@@ -930,6 +943,29 @@ export default class ProjectBoard extends View {
         this.widths[key] = size.width / z;
         cx.notify();
       })
+      .on_mouse_down("left", (e, cx) => this.press(key, e, cx))
+      .on_click((e, cx) => e.click_count >= 2 && this.editNote(key, cx))
+      .child(n.text);
+  }
+
+  // A sticky note: the note's text on a fixed-width yellow square, written in the same way.
+  sticky(t, key, n, p) {
+    const z = this.view.z;
+    const u = (v) => v * z;
+    const marked = this.selected.has(key) || this.drag?.key === key || key in (this.drag?.group ?? {});
+    const box = div().id(key).absolute().left(p.x).top(p.y).w(u(STICKY_W)).min_h(u(STICKY_W)).p(u(14)).rounded(u(3))
+      .bg(STICKY_BG).shadow_md().border(u(2)).border_color(marked || this.editing?.key === key ? t.accent : STICKY_BG)
+      .font_family(NOTE_FONT).text_size(u(STICKY_SIZE)).line_height(`${Math.round(u(STICKY_SIZE * 1.3))}px`).text_color(STICKY_FG)
+      .on_size_change((size, cx) => {
+        if (this.heights[key] === size.height / z && this.widths[key] === size.width / z) return;
+        this.heights[key] = size.height / z;
+        this.widths[key] = size.width / z;
+        cx.notify();
+      });
+    if (this.editing?.key === key)
+      return box.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Textarea.new(this.editing.state).w_full().bg(STICKY_BG).text_color(STICKY_FG).font_family(NOTE_FONT).text_size(u(STICKY_SIZE)));
+    return box.cursor_grab()
       .on_mouse_down("left", (e, cx) => this.press(key, e, cx))
       .on_click((e, cx) => e.click_count >= 2 && this.editNote(key, cx))
       .child(n.text);
