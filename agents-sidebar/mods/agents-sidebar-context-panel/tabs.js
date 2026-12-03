@@ -16,8 +16,11 @@
 // list and detail columns; a tab or Summary with no detail offered stays one column. fill: true gives render the whole
 // tab body, unpadded and unscrolled, to lay out itself (no detail column). command gets the panel's key commands
 // (keys.json "agents-sidebar-context-panel.<name>"); returning true takes it and shows the mod's tab.
-import { appHome, closeOverlay, openOverlay, readTextFile, setShared, shared, writeTextFile } from "herdr";
-import { readdir, readFile } from "fs/promises";
+import { appHome, closeOverlay, exec, openOverlay, readTextFile, setShared, shared, writeTextFile } from "herdr";
+
+// Not fs/promises: without a capabilities grant it rejects in the app (and the catches below hid that).
+const readdir = async (dir) => { const r = await exec("ls", ["-1", dir]); if (r.code !== 0) throw new Error(r.stderr); return r.stdout.split("\n").filter(Boolean); };
+const readFile = async (path) => { const s = await readTextFile(path); if (s == null) throw new Error(`${path}: not found`); return s; };
 
 export const MOD = "agents-sidebar-context-panel";
 // [{ id, title, on }] in the person's order; id is a mod's name, or a built-in tab's.
@@ -46,7 +49,7 @@ export async function scanTabMods() {
   for (const mod of (await readdir(dir).catch(() => [])).sort()) {
     if (mod === MOD) continue;
     try {
-      const decl = JSON.parse(await readFile(`${dir}/${mod}/mod.json`, "utf8"))["context-panel"];
+      const decl = JSON.parse(await readFile(`${dir}/${mod}/mod.json`))["context-panel"];
       if (decl) found.push({ id: mod, title: decl.title ?? mod });
     } catch {}
   }
@@ -66,7 +69,7 @@ const loaded = new Map(); // mod -> its .js files' text when it was opened
 // Every top-level .js file of a mod, so a change to any module it imports counts.
 const sourceOf = async (folder) => {
   const files = (await readdir(folder)).filter((f) => f.endsWith(".js")).sort();
-  return (await Promise.all(files.map((f) => readFile(`${folder}/${f}`, "utf8")))).join("\0");
+  return (await Promise.all(files.map((f) => readFile(`${folder}/${f}`)))).join("\0");
 };
 const loading = new Set();
 export async function loadTabMods(cx, mods) {

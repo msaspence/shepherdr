@@ -1019,6 +1019,96 @@ function showRepo(ctx, prs) {
   return repo !== undefined && prs.some((pr) => `${pr.owner}/${pr.repo}`.toLowerCase() !== repo?.toLowerCase());
 }
 
+// Repairs (github-pr-repairs' tab and Summary section): what the agent can fix on its open PRs, each with a
+// checkbox, ticked to start: requested changes (their unresolved threads, or a review's own text when it has none),
+// merge conflicts, and failing checks. Fix queues the ticked ones in the agent's chat and sends them.
+const reviewItem = (pr, r) => ({ id: `comment:${r.url}`, kind: "pr-comment", label: `${r.login}'s review`, url: r.url,
+  prompt: commentPrompt(pr, {}, { login: r.login, url: r.url }) });
+const changesItem = (pr) => ({ id: `changes:${pr.url}`, label: `Requested changes on #${pr.number}`, url: pr.url,
+  prompt: `Changes were requested on PR #${pr.number} (${pr.url}). Read its reviews and unresolved threads (gh pr view ${pr.url} --comments) and address them; if you think one is wrong, say why with the evidence. Report what you did.` });
+// Each group { key, icon, label, item } or { key, icon, label, children: [{ id, icon, label, sub?, item }] }.
+function repairList(t, pr, s) {
+  const c = C(t), out = [];
+  if (s.changesRequested) {
+    const seen = new Set();
+    const children = pr.reviews.filter((r) => r.state === "CHANGES_REQUESTED").flatMap((r) => {
+      const open = r.threads.filter((th) => !th.resolved && threadRoot(th));
+      if (!open.length) return r.url ? [{ id: `comment:${r.url}`, icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r) }] : [];
+      return open.map((th) => {
+        const item = chatItem(pr, th, false), first = th.comments[0];
+        return { id: item.id, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, sub: th.path ? where(th) : first.login, item };
+      });
+    }).filter((x) => !seen.has(x.id) && seen.add(x.id));
+    out.push(children.length ? { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", children }
+      : { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", item: changesItem(pr) });
+  }
+  if (s.conflicting) out.push({ key: "conflicts", icon: icon("git-conflict", c.red), label: "Merge conflicts", item: conflictItem(pr, false) });
+  if (s.failing) out.push({ key: "checks", icon: icon("triangle-alert", c.red), label: "Failing checks",
+    children: pr.checks.filter((ch) => ch.state === "failed").map((ch) => ({ id: fixId(pr, ch), icon: checkIcon(t, ch.state), label: ch.name,
+      item: { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) } })) });
+  return out;
+}
+const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
+  .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr)) })).filter((g) => g.list.length);
+
+// A checkbox: on, off, or "some" (a group with some of its items ticked).
+const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3)
+  .cursor_pointer().border_1().border_color(on ? t.accent : t.input).when(Boolean(on), (el) => el.bg(t.accent))
+  .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+  .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.background) : on ? icon("check", t.background, 11) : div()));
+
+function repairsView(ctx, summary) {
+  const { t, state } = ctx;
+  const groups = repairGroups(t, ctx);
+  if (!groups.length) {
+    if (summary) return null;
+    const e = load(ctx);
+    return !ctx.cwd ? msgLine("No folder", t.muted) : !e ? loadingAll(t) : msgLine("Nothing to repair", t.muted);
+  }
+  const off = (state.off ??= new Set()), exp = (state.exp ??= {});
+  const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
+  const toggle = (ids, on) => (cx) => { for (const id of ids) on ? off.delete(id) : off.add(id); cx.notify(); };
+  const many = groups.length > 1;
+  const rows = groups.map(({ pr, list }) => v_flex().gap(2)
+    .when(many, (el) => el.child(div().px(4).pt(4).text_size(12).text_color(t.dim).child(`#${pr.number} ${pr.title}`)))
+    .children(list.map((g) => {
+      const ids = leaves(g).map((x) => x.id), n = ids.filter((id) => !off.has(id)).length;
+      const on = n === ids.length ? true : n ? "some" : false;
+      const k = `${pr.number}-${g.key}`, open = Boolean(exp[k]);
+      return v_flex()
+        .child(h_flex().id(`repair-${k}`).h(30).px(4).gap(8).items_center().rounded(6)
+          .when(Boolean(g.children), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { exp[k] = !open; cx.notify(); }))
+          .child(checkbox(t, `repair-cb-${k}`, on, toggle(ids, on !== true)))
+          .child(g.icon).child(div().flex_1().min_w(0).truncate().child(g.label))
+          .when(Boolean(g.children), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(String(g.children.length)))
+            .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12))))
+        .when(open, (el) => el.child(v_flex().pl(22).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center()
+          .child(checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id))))
+          .child(x.icon)
+          .child(v_flex().flex_1().min_w(0).py(3).child(div().truncate().text_size(12.5).child(x.label))
+            .when(Boolean(x.sub), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(x.sub))))))));
+    })));
+  const tab = chatTab(ctx.agent?.terminal);
+  const picked = groups.flatMap(({ list }) => list.flatMap(leaves)).filter((x) => !off.has(x.id)).map((x) => x.item);
+  // The picked items join the chat's queue (replacing any already there), the last marked to send them all now.
+  const fix = tab && picked.length ? (_e, cx) => {
+    const all = shared(COMMENTS) ?? {}, ids = new Set(picked.map((x) => x.id));
+    setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []).filter((x) => !ids.has(x.id)),
+      ...picked.map((x, i) => (i === picked.length - 1 ? { ...x, submit: true } : x))] });
+    cx.notify();
+  } : null;
+  return v_flex().flex_none().gap(2).children(rows)
+    .child(h_flex().px(4).pt(8).child(button(t, "repairs-fix", h_flex().gap(6).items_center()
+      .child(icon("wrench", t.solid_foreground, 12)).child(picked.length ? `Fix ${picked.length}` : "Fix"), true, fix)));
+}
+const repairs = {
+  title: () => "Repairs",
+  badge: (ctx) => repairGroups(ctx.t, ctx).reduce((n, g) => n + g.list.length, 0) || null,
+  header: (ctx) => (repairGroups(ctx.t, ctx).length ? "Repairs" : null),
+  summary: (ctx) => repairsView(ctx, true),
+  render: (ctx) => repairsView(ctx, false),
+};
+
 const msgLine = (text, color) => div().px(4).py(6).text_size(12.5).text_color(color).child(text);
 const none = (t, ctx) => msgLine(ctx.branch ? `No open pull request for ${ctx.branch}` : "No pull request", t.muted);
 
@@ -1026,6 +1116,7 @@ const register = {
   agentPrs, closePr, forgetAgent, // the archive dialog's (agents-sidebar-agents/archive.js)
   cachedPrs, // changes-shepherdr's scope menu
   threadsOn, threadListItems, // inline comments in changes-shepherdr's diffs and the Files tab
+  repairs, // github-pr-repairs' tab and Summary section
   title: (ctx) => prLabel(ctx),
   header: (ctx) => (prCount(ctx) || ctx.agent?.terminal || (ctx.cwd && !load(ctx)) ? prLabel(ctx) : null),
   summary: (ctx) => {

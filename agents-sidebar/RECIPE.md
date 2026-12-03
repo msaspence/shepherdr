@@ -176,6 +176,14 @@ width, an object the panel keeps for this mod (UI state such as an open dropdown
 panel's tab, and the Summary's own row builder. Handlers in the returned elements get the panel's `cx`.
 The panel scans `mods/*/mod.json` for tab mods when it opens, so a newly installed one shows without the dialog.
 
+**github-pr-repairs** (`mods/github-pr-repairs`, tab "Repairs" with a count of problems, and a Summary section under
+"Repairs" shown only when there's something to fix): a mod only so it gets its own tab; its rows come from github-pr's
+registration (`repairs`). For each open PR, with a checkbox on the left of each (all ticked to start, kept per panel):
+Requested changes (its unresolved review threads, or a review's text when it has none; collapsed list), Merge
+conflicts, and Failing checks (the failed checks; collapsed list). A group's checkbox ticks or unticks all its items
+(a dash when some are). A Fix button under them queues the ticked items in the agent's chat (the PR tab's own Fix
+prompts) and marks the last `submit`, so the chat sends them at once.
+
 **github-pr** (`mods/github-pr`, tab "Pull Request", "Pull Requests" with none or more than one): the agent's branch's open pull request, from `gh pr list --head`
 and one GraphQL query per PR (`data.js`, cached per folder and branch, refetched every 30s while shown).
 Summary lines under "Pull Request": `#n` (dim, in the icon's place) + title (click: the PR tab; GitHub icon: the
