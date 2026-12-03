@@ -5,7 +5,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { drawerFade, sidebarIdle } from "./drawer.js";
 import { openArchive } from "./archive.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home } from "herdr";
+import { PR_LOOK, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -62,6 +63,7 @@ export function focusAgent(a) {
 }
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const PR_KEY = "agents-sidebar.pr-checks"; // task key -> its open PR's state (pr-checks.js)
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 const kidStatus = (k, listed) => {
@@ -101,6 +103,29 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
+    if (checking()) checkPr();
+    // Open PRs' states, as the project board shows them. One copy loads (the drawer's peek copies read it).
+    else if (!props()?.peek) {
+      const load = () => cx.spawn(async () => {
+        const space = spaces().find((s) => s.active);
+        const tabs = new Set(space?.tabs.map((tab) => tab.id));
+        const checks = await loadChecks([...panes().filter((p) => tabs.has(p.tab)).map((p) => p.cwd), space?.folder]);
+        if (checks && JSON.stringify(checks) !== JSON.stringify(shared(PR_KEY) ?? {})) setShared(PR_KEY, checks);
+      });
+      load();
+      cx.timer.every(30000, load);
+    }
+  }
+
+  // An idle or done agent's task's open PR state (see pr-checks.js), matched as the board does: the task attached
+  // in the board's Task tab, else a task ID in its pane, tab, title, branch or space name.
+  prOf(a, branch, terminalOf) {
+    const checks = shared(PR_KEY);
+    if (!checks || a.pending) return null;
+    const key = shared("project-board.attached")?.[terminalOf.get(a.pane)];
+    if (key != null) return checks[key] ?? null;
+    const m = [a.pane_name, a.tab_name, a.title, branch, a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
+    return m ? checks[m[1].toUpperCase()] ?? null : null;
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -232,6 +257,15 @@ export default class Agents extends View {
   // compact: a ! for blocked where a header already says "Needs you".
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
+    // An idle or done agent with an open PR: its state's color (spinning while checks run), done still a dot.
+    const pr = (a.status === "idle" || a.status === "done") && PR_LOOK[a.pr];
+    if (pr) {
+      const c = t[pr.color];
+      const mark = a.pr === "pending"
+        ? svg("mods/workspace-chrome/spinner.svg").size(12).text_color(c).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 })
+        : a.status === "done" ? div().size(7).rounded(4).bg(c) : div().size(7).rounded(4).border(1.5).border_color(c);
+      return div().id(`pr-${a.address}`).flex_none().mx(a.pr === "pending" ? 1 : 3).tooltip(pr.tip).child(mark);
+    }
     // The faint opacity loop keeps the window repainting fast enough for a smooth spin (see chat/util.js spinner).
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 });
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
@@ -276,6 +310,8 @@ export default class Agents extends View {
         pane_name: p.name, seq: 0, pinned: false, focused: p.focused, pending: true,
       });
     }
+    const terminalOf = new Map(allPanes.map((p) => [p.pane, p.terminal]));
+    list = list.map((a) => ({ ...a, pr: this.prOf(a, activeSpaceInfo?.branch ?? "", terminalOf) }));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.agentsByAddr = new Map(list.map((a) => [a.address, a]));
     const all = terminals();
