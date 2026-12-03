@@ -18,15 +18,15 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const lineRange = (s, e) => (s && e && s !== e ? `:${s}-${e}` : e || s ? `:${e ?? s}` : "");
 const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
-// Colors: passed/approved, running/pending, failed/changes, not reporting.
-const C = (t) => ({ green: t.ansi2, gold: t.ansi3, red: t.ansi1, grey: t.dim });
+// Colors: passed/approved, pending, failed/changes, not reporting; checks running in the sidebar's blue.
+const C = (t) => ({ green: t.ansi2, gold: t.ansi3, blue: t.ansi4, red: t.ansi1, grey: t.dim });
 
 const icon = (name, color, size = 14) => svg(I(name)).size(size).flex_none().text_color(color);
-// A running check: the gold dot inside a turning ring. spin() alone repaints at ~8 fps; the near-invisible
-// opacity loop keeps the window repainting at ~30 fps, so the ring turns smoothly (as herdr-chat's spinner does).
-const running = (t, size = 14) => div().relative().size(size).flex_none()
-  .child(svg(I("dot")).absolute().inset_0().size(size).text_color(C(t).gold))
-  .child(svg(I("spinner")).absolute().inset_0().size(size).text_color(C(t).gold).spin(900)
+// A running check: the agents sidebar's blue spinner (its PR-checks-running mark), a little smaller than
+// the other check icons as the sidebar draws it. spin() alone repaints at ~8 fps; the near-invisible opacity
+// loop keeps the window repainting at ~30 fps, so the ring turns smoothly (as herdr-chat's spinner does).
+const running = (t, size = 14) => div().size(size).flex_none().flex().items_center().justify_center()
+  .child(svg("mods/workspace-chrome/spinner.svg").size(size - 2).text_color(C(t).blue).spin(900)
     .loop("opacity", { from: 0.97, to: 1, period: 1000 }));
 
 // A person's picture (round), or a check's app logo (radius given); the first letter until it's downloaded.
@@ -83,9 +83,9 @@ function indicator(t, pr, s) {
   if (!s.open) return pr.state === "MERGED" ? icon("git-merge", t.ansi5) : icon("circle-x", c.grey);
   if (s.conflicting) return ring(t, [[1, c.red]]);
   if (s.changesRequested) return ring(t, [[s.reviews.approved, c.green], [s.reviews.changes, c.red], [s.reviews.pending, c.grey]]);
-  if (s.failing) return ring(t, [[s.checks.passed, c.green], [s.checks.running, c.gold], [s.checks.failed, c.red], [s.checks.missing, c.grey]]);
+  if (s.failing) return ring(t, [[s.checks.passed, c.green], [s.checks.running, c.blue], [s.checks.failed, c.red], [s.checks.missing, c.grey]]);
   if (s.ready) return icon("circle-check", c.green);
-  if (s.checks.running || s.checks.missing) return ring(t, [[s.checks.passed, c.green], [s.checks.running, c.gold], [s.checks.missing, c.grey]]);
+  if (s.checks.running || s.checks.missing) return ring(t, [[s.checks.passed, c.green], [s.checks.running, c.blue], [s.checks.missing, c.grey]]);
   return ring(t, [[s.reviews.approved, c.green], [s.reviews.pending, c.grey]]);
 }
 
@@ -551,7 +551,7 @@ function items(t, pr, s, ctx) {
       right: [num(pr.threads.filter((th) => !th.resolved).length, t.muted), ...counted("check", t.dim, pr.threads.filter((th) => th.resolved).length)],
       body: (v) => commentList(v, pr.threads, `${p}-all`, "Comments", pr) },
     { key: "checks", icon: checksIcon(t, pr, s), label: "Checks", chevron: true,
-      right: [[s.checks.passed, c.green], [s.checks.running, c.gold], [s.checks.failed, c.red], [s.checks.missing, c.grey]]
+      right: [[s.checks.passed, c.green], [s.checks.running, c.blue], [s.checks.failed, c.red], [s.checks.missing, c.grey]]
         .filter(([n]) => n).map(([n, color]) => num(n, color)),
       body: (v) => checksMenu(v, pr) },
     // "?" until the files are worked out locally. With none, a plain "No Conflicts" row (the Summary leaves it out).
