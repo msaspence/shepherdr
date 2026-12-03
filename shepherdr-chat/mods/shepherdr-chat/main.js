@@ -618,6 +618,13 @@ export default class HerdrChat extends View {
 
   tickHeld(cx) {
     if (this.checkFront(cx)) cx.notify();
+    // A task's ID and title, put in the composer by every open (the tab's props keep them): once the chat turns out
+    // to be sent (reopened, restarted, reloaded), gone for good unless it's been edited.
+    if (this.seedText && this.sentAny()) {
+      if (this.composer.value === this.seedText) this.composer.clear();
+      this.seedText = "";
+      cx.notify();
+    }
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
     if (!this.peekMode) { this.publishDir(); this.publishStarted(); }
