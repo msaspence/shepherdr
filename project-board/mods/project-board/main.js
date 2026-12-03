@@ -198,27 +198,25 @@ export default class ProjectBoard extends View {
     return this.heights[key] ?? CARD_H;
   }
 
-  // Remembers the session of each task's live chat agent (shepherdr-chat's record of the chat its host terminal runs),
-  // so the card can resume it once the chat is closed. ponytail: chats only; a Claude TUI's session isn't recorded.
-  // One that can't be resumed (its folder gone, e.g. a removed worktree, or its session never written: nothing was
-  // sent) is dropped, so the card offers a new agent instead.
+  // Remembers each task's last agent, so its card keeps a dashed ring once the agent's tab has closed (archiving
+  // closes it). A chat's record holds its session (shepherdr-chat's record of the chat its host terminal runs), which
+  // the ring resumes; a terminal agent's has none (no session is recorded), so its ring starts a new agent. Kept even
+  // once the session can't be resumed (its worktree removed on archive, say): resumeSession then starts a new agent.
   rememberSessions(cx) {
     cx.spawn(async () => {
       const labels = Object.fromEntries(terminals().map((term) => [term.address, term.labels ?? {}]));
       const saved = { ...(shared(SESSIONS_KEY) ?? {}) };
       let changed = false;
       const exists = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
-      const resumable = async (rec) => (!rec.cwd || await exists("-d", rec.cwd)) && await exists("-f", rec.sessionFile);
-      const byTask = this.agentsByTask();
-      for (const [key, rec] of Object.entries(saved)) {
-        if (byTask[key]?.length || await resumable(rec)) continue;
-        delete saved[key];
-        changed = true;
-      }
-      for (const [key, list] of Object.entries(byTask)) {
+      for (const [key, list] of Object.entries(this.agentsByTask())) {
         for (const a of list) {
+          if (a.stub) continue;
           const chat = labels[a.address]?.["herdr-chat.chat"];
-          if (!chat || saved[key]?.chat === chat) continue;
+          if (!chat) {
+            if (!saved[key]) { saved[key] = { tab: a.tab_name }; changed = true; } // a chat's record (resumable) wins
+            continue;
+          }
+          if (saved[key]?.chat === chat) continue;
           const entry = JSON.parse((await readTextFile(`${appHome()}/data/herdr-chat/chats/${chat}.json`).catch(() => null)) || "{}");
           if (!entry.sessionFile || !(await exists("-f", entry.sessionFile))) continue; // still starting, or nothing sent yet: try again next time
           saved[key] = { chat, sessionFile: entry.sessionFile, provider: entry.provider || "claude", cwd: entry.cwd, tab: a.tab_name };
@@ -278,7 +276,7 @@ export default class ProjectBoard extends View {
   resumeSession(task, cx) {
     const rec = shared(SESSIONS_KEY)?.[task.key];
     if (!rec) return;
-    // Gone since the last check (rememberSessions): a new agent instead.
+    if (!rec.sessionFile) return this.startAgent(task); // a terminal agent's: nothing to resume
     cx.spawn(async () => {
       // A live chat already on this session (matched by its id: the file moves with a chat's worktree): back to it,
       // not a second chat that can't take it over.
@@ -292,9 +290,7 @@ export default class ProjectBoard extends View {
       const ok = (await exec("test", ["-f", rec.sessionFile]).catch(() => null))?.code === 0
         && (!rec.cwd || (await exec("test", ["-d", rec.cwd]).catch(() => null))?.code === 0);
       if (ok) return this.openSession(task, rec);
-      const { [task.key]: _, ...rest } = shared(SESSIONS_KEY) ?? {};
-      setShared(SESSIONS_KEY, rest);
-      this.startAgent(task);
+      this.startAgent(task); // its session or folder is gone: a new agent, whose session replaces the record
     });
   }
 
@@ -508,7 +504,7 @@ export default class ProjectBoard extends View {
           .hover((s) => s.bg(t.hover))
           .on_click(() => { closeOverlay(props().overlay); run("pane.focus", { pane: a.pane }); })
           .child(a.archived
-            ? div().size(8).flex_none().rounded_full().border(1).border_color(t.idle)
+            ? div().size(8).flex_none().rounded_full().border(1).border_color(color)
             : div().size(8).flex_none().rounded_full().bg(color))
           .child(div().flex_1().min_w(0).truncate().child(a.tab_name || a.title || a.program?.name || "Agent"));
       }))
@@ -616,9 +612,9 @@ export default class ProjectBoard extends View {
           this.tool = null;
           return cx.notify();
         }
-        // Tools: T writes text, S places a sticky note, V is the pointer.
-        if (!this.editing && ["t", "s", "v"].includes(e.keystroke)) {
-          this.tool = { t: "text", s: "sticky" }[e.keystroke] ?? null;
+        // Tools: T writes text, S or P (post-it) places a sticky note, V is the pointer.
+        if (!this.editing && ["t", "s", "p", "v"].includes(e.keystroke)) {
+          this.tool = { t: "text", s: "sticky", p: "sticky" }[e.keystroke] ?? null;
           return cx.notify();
         }
         if (this.editing || !["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
@@ -970,7 +966,7 @@ export default class ProjectBoard extends View {
     const u = (v) => v * z;
     const marked = this.selected.has(key) || this.drag?.key === key || key in (this.drag?.group ?? {});
     const box = div().id(key).absolute().left(p.x).top(p.y).w(u(STICKY_W)).min_h(u(STICKY_W)).p(u(14)).rounded(u(3))
-      .bg(STICKY_BG).shadow_md().border(u(2)).border_color(marked || this.editing?.key === key ? t.accent : STICKY_BG)
+      .bg(STICKY_BG).shadow_md().border(u(2)).border_color(marked || this.editing?.key === key ? STICKY_FG : STICKY_BG) // the accent is too faint on yellow
       .font_family(NOTE_FONT).text_size(u(STICKY_SIZE)).line_height(`${Math.round(u(STICKY_SIZE * 1.3))}px`).text_color(STICKY_FG)
       .on_size_change((size, cx) => {
         if (this.heights[key] === size.height / z && this.widths[key] === size.width / z) return;
@@ -1064,16 +1060,18 @@ export default class ProjectBoard extends View {
         top
           ? div().on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); list(); })
             .child(top.archived
-              ? this.closedAvatar(t, `archived-${top.address}`, u, () => run("pane.focus", { pane: top.pane })) // unarchives it
+              ? this.closedAvatar(t, `archived-${top.address}`, u, this.checks[task.key], () => run("pane.focus", { pane: top.pane })) // unarchives it
               : this.avatar(t, top, u, this.checks[task.key]))
           : shared(SESSIONS_KEY)?.[task.key]
-            ? this.closedAvatar(t, `closed-${task.key}`, u, (cx) => this.resumeSession(task, cx))
+            ? this.closedAvatar(t, `closed-${task.key}`, u, this.checks[task.key], (cx) => this.resumeSession(task, cx))
             : this.startAvatar(t, task, u, dragging)
       );
   }
 
-  // An archived agent, or a chat session that's closed now: a dashed ring, always shown; clicking brings it back.
-  closedAvatar(t, id, u, open) {
+  // An archived agent, or one whose tab has closed: a dashed ring, always shown, in its task's PR color (as a live
+  // agent's ring has it, without the spin); clicking brings it back.
+  closedAvatar(t, id, u, checks, open) {
+    const [color] = statusLook(t, { status: "idle" }, checks);
     return div()
       .id(id)
       .relative()
@@ -1085,13 +1083,13 @@ export default class ProjectBoard extends View {
         open(cx);
       })
       .child(div().absolute().left(u(-4.5)).top(u(-4.5)).size(u(31)).rounded_full().bg(t.background))
-      .child(svg("mods/project-board/dashed-ring.svg").absolute().left(u(-6)).top(u(-6)).size(u(34)).text_color(t.idle))
+      .child(svg("mods/project-board/dashed-ring.svg").absolute().left(u(-6)).top(u(-6)).size(u(34)).text_color(color))
       .child(
         div()
           .absolute()
           .size_full()
           .rounded_full()
-          .bg(mix(t.idle, t.background, 0.25))
+          .bg(mix(color, t.background, 0.25))
           .flex()
           .items_center()
           .justify_center()
