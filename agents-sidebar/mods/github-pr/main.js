@@ -1060,11 +1060,11 @@ function repairList(t, pr, s) {
 const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
   .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr)) })).filter((g) => g.list.length);
 
-// A checkbox: on, off, or "some" (a group with some of its items ticked).
+// A checkbox, outlined: on, off, or "some" (a group with some of its items ticked).
 const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3)
-  .cursor_pointer().border_1().border_color(on ? t.foreground : t.input).when(Boolean(on), (el) => el.bg(t.foreground))
+  .cursor_pointer().border_1().border_color(on ? t.foreground : t.input)
   .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
-  .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.background) : on ? icon("check", t.background, 11) : div()));
+  .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.foreground) : on ? icon("check", t.foreground, 11) : div()));
 
 const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
 // The items join the chat's queue (replacing any already there), the last marked to send them all now.
@@ -1142,10 +1142,11 @@ function repairsView(ctx, summary) {
     .children(list.map((g) => {
       const ids = leaves(g).map((x) => x.id), n = ids.filter((id) => !off.has(id)).length;
       const on = n === ids.length ? true : n ? "some" : false;
-      const k = `${pr.number}-${g.key}`, open = Boolean(exp[k]);
+      // Expanded to start in the tab, collapsed in the Summary; each remembers its own.
+      const k = `${pr.number}-${g.key}`, ek = `${summary ? "summary" : "tab"}:${k}`, open = summary ? exp[ek] === true : exp[ek] !== false;
       return v_flex()
         .child(h_flex().id(`repair-${k}`).h(30).px(4).gap(8).items_center().rounded(6)
-          .when(Boolean(g.children), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { exp[k] = !open; cx.notify(); }))
+          .when(Boolean(g.children), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { exp[ek] = !open; cx.notify(); }))
           .child(checkbox(t, `repair-cb-${k}`, on, toggle(ids, on !== true)))
           .child(g.icon).child(div().flex_1().min_w(0).truncate().child(g.label))
           .when(Boolean(g.children), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(String(g.children.length)))
