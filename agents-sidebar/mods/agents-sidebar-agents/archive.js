@@ -6,7 +6,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
+import { appHome, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 
 const MOD = "agents-sidebar-agents";
 const prMod = () => globalThis.contextPanel?.["github-pr"];
@@ -23,18 +23,44 @@ async function findPrs(info) {
 // PRs are only looked for here when git has nothing to offer (usually the PR panel's cached answer).
 // The row and the agent's chat stay until Archive is submitted: Cancel or Esc leaves everything as it was.
 const opening = new Set();
-// Archiving closes the agent's tab, which ends its terminals: a settled tab kept its host and agent running for good.
+// Archiving closes the agent's tab and stops every process its terminals started (endTab), detached ones too.
 // Cmd-Z (agents-sidebar-agents.undo) brings the last archived chat back from its saved session, as the project board
 // reopens a task's closed chat. Only the chat: clean-up already done stays done. A terminal agent has no session to keep.
 const UNDO = "agents-sidebar.archived";
-const archived = (arch) => {
+// job: the dialog's clean-up, run after the tab has gone.
+const archived = (arch, job = {}) => {
   prMod()?.forgetAgent?.(arch.terminal); // its cached PRs
   if (arch.session) setShared(UNDO, [...(shared(UNDO) ?? []).filter((r) => r.session).slice(-19), arch.session]);
+  // Queued for the sidebar's own copy (takeCleanUps): the dialog's copy would cancel the execs that stop the processes.
+  setShared(QUEUE, [...(shared(QUEUE) ?? []), { ...job, close: arch }]);
+};
+
+// Every process under the tab's terminals. A dev server or watcher in its own process group misses the hangup a
+// closing terminal sends and lives on orphaned, and a settled tab (a space's last) kept even the agent running.
+// Local only: hc's pids are this machine's, and a remote space's processes still get the hangup.
+async function endTab(arch) {
+  const pids = arch.on ? [] : await processTree(arch.terminals ?? []).catch(() => []);
+  if (pids.length) await exec("kill", ["-TERM", ...pids]).catch(() => {});
   const tabs = spaces().find((x) => x.id === arch.space)?.tabs ?? [];
   // Closing a space's last tab closes the space: that one is only put away.
   if (tabs.some((t) => t.id !== arch.tab && !t.settled)) run("tab.close", { id: arch.tab, confirmed: true });
   else run("tab.settle", { id: arch.tab });
-};
+  if (!pids.length) return;
+  await exec("sleep", ["2"]).catch(() => {});
+  await exec("kill", ["-KILL", ...pids]).catch(() => {}); // whatever ignored the TERM; the gone ones just error
+}
+async function processTree(terminals) {
+  const roots = await Promise.all(terminals.map((t) => hc(["get", t, "--json"]).then((r) => JSON.parse(r.stdout).pid).catch(() => null)));
+  if (!roots.some(Boolean)) return [];
+  const r = await exec("ps", ["-A", "-o", "pid=,ppid="]);
+  const kids = new Map();
+  for (const l of r.stdout.trim().split("\n")) {
+    const [pid, ppid] = l.trim().split(/\s+/).map(Number);
+    (kids.get(ppid) ?? kids.set(ppid, []).get(ppid)).push(pid);
+  }
+  const under = (pid) => [pid, ...(kids.get(pid) ?? []).flatMap(under)];
+  return roots.filter(Boolean).flatMap(under).map(String);
+}
 // What reopens the chat: the registry the chat's host keeps (data/herdr-chat/chats/<chat>.json). Null for a terminal
 // agent, or a chat whose session was never written (nothing sent).
 async function sessionOf(arch) {
@@ -64,9 +90,11 @@ export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
   try {
-    // terminal: looked up now, as a settled tab's panes leave panes() (archived() needs it after the settle).
+    // Terminals: looked up now, as a settled tab's panes leave panes() (archived() needs them after the settle).
     const terminal = panes().find((p) => p.pane === a.pane)?.terminal ?? null;
-    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal };
+    const terminals = panes().filter((p) => p.tab === a.tab && p.terminal).map((p) => p.terminal);
+    const on = spaces().find((s) => s.id === a.space)?.machine ?? null;
+    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal, terminals, on };
     arch.session = await sessionOf(arch).catch(() => null);
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);
@@ -207,7 +235,10 @@ export function takeCleanUps(cx) {
   if (!jobs?.length) return;
   setShared(QUEUE, []);
   // owner null: a reload or re-render of this copy mid-way (agents touch the mod while working) would cancel it.
-  for (const j of jobs) cx.spawn(async () => cleanUp(j.info, j.prs, j.chosen), { owner: null });
+  for (const j of jobs) cx.spawn(async () => {
+    if (j.close) await endTab(j.close);
+    if (j.chosen) await cleanUp(j.info, j.prs, j.chosen);
+  }, { owner: null });
 }
 
 export function archiveDialog(view, t) {
@@ -255,7 +286,6 @@ export function archiveDialog(view, t) {
         // Snapshot what counts now: the dialog's view goes with it.
         const chosen = Object.fromEntries(Object.keys(can).map((k) => [k, can[k] && o[k]]));
         closeOverlay(props().overlay);
-        archived(arch);
-        if (info && Object.values(chosen).some(Boolean)) setShared(QUEUE, [...(shared(QUEUE) ?? []), { info, prs: prs ?? [], chosen }]);
+        archived(arch, info && Object.values(chosen).some(Boolean) ? { info, prs: prs ?? [], chosen } : {});
       })));
 }
