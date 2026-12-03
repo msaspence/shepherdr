@@ -1118,7 +1118,7 @@ function autoFixAll(cx) {
 function repairsFooter(ctx, fix) {
   const { t, prefs } = ctx;
   return h_flex().px(4).pt(8).gap(10).items_center()
-    .child(button(t, "repairs-fix", h_flex().gap(6).items_center().child(icon("wrench", t.foreground, 12)).child("Fix"), false, fix))
+    .child(button(t, "repairs-fix", h_flex().gap(6).items_center().child(icon("wrench", t.foreground, 12)).child("Fix Selected"), false, fix))
     .child(h_flex().id("repairs-auto").gap(6).items_center().cursor_pointer().tooltip("Send new repairs to the agent as they come in; it pushes once the current commit's checks have all reported")
       .on_click((_e, cx) => { prefs.auto = !prefs.auto; cx.notify(); })
       .child(checkbox(t, "repairs-auto-cb", Boolean(prefs.auto), (cx) => { prefs.auto = !prefs.auto; cx.notify(); }))
@@ -1136,6 +1136,14 @@ function repairsView(ctx, summary) {
   }
   const off = (state.off ??= new Set()), exp = (state.exp ??= {});
   const toggle = (ids, on) => (cx) => { for (const id of ids) on ? off.delete(id) : off.add(id); cx.notify(); };
+  const tab = chatTab(ctx.agent?.terminal);
+  // Sends these leaves now; sent by hand counts as sent, so Auto fix doesn't send them again.
+  const send = (pr, xs) => { markSent(ctx.agent.terminal, xs.map((x) => sentKey(pr, x.id))); sendRepairs(tab, xs.map((x) => x.item)); };
+  // A row's spanner (ghost, at its right end): fixes just that row, ticked or not.
+  const spanner = (id, pr, xs) => (tab ? stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
+    .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Fix this")
+    .on_click((_e, cx) => { cx.stop_propagation(); send(pr, xs); cx.notify(); })
+    .child(svg(I("wrench")).size(14))) : div());
   const many = groups.length > 1;
   const rows = groups.map(({ pr, list }) => v_flex().gap(2)
     .when(many, (el) => el.child(div().px(4).pt(4).text_size(12).text_color(t.dim).child(`#${pr.number} ${pr.title}`)))
@@ -1150,16 +1158,16 @@ function repairsView(ctx, summary) {
           .child(checkbox(t, `repair-cb-${k}`, on, toggle(ids, on !== true)))
           .child(g.icon).child(div().flex_1().min_w(0).truncate().child(g.label))
           .when(Boolean(g.children), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(String(g.children.length)))
-            .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12))))
+            .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12)))
+          .child(spanner(`repair-fix-${k}`, pr, leaves(g))))
         .when(open, (el) => el.child(v_flex().pl(22).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center()
           .child(checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id))))
           .child(x.icon)
           .child(v_flex().flex_1().min_w(0).py(3).child(div().truncate().text_size(12.5).child(x.label))
-            .when(Boolean(x.sub), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(x.sub))))))));
+            .when(Boolean(x.sub), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(x.sub))))
+          .child(spanner(`repair-fix-${k}-${i}`, pr, [x]))))));
     })));
-  const tab = chatTab(ctx.agent?.terminal);
   const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves).filter((x) => !off.has(x.id)).map((x) => ({ pr, x })));
-  // Sent by hand counts as sent, so Auto fix doesn't send it again.
   const fix = tab && picked.length ? (_e, cx) => {
     markSent(ctx.agent.terminal, picked.map(({ pr, x }) => sentKey(pr, x.id)));
     sendRepairs(tab, picked.map(({ x }) => x.item));
