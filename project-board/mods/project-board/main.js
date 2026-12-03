@@ -433,19 +433,19 @@ export default class ProjectBoard extends View {
   // The spawn marker: drag it to where new cards should appear.
   spawnMarker(t, ox, oy, z) {
     const s = this.spawnDrag ?? this.spawnPoint();
-    const r = SPAWN_R * z;
+    const r = Math.max(14, SPAWN_R * z); // screen px: still easy to spot and grab when zoomed out
     return div().id("spawn").absolute().left(s.x * z + ox - r).top(s.y * z + oy - r).size(2 * r)
-      .flex().items_center().justify_center().rounded_full().bg(t.canvas)
+      .flex().items_center().justify_center().rounded_full().bg(t.solid).shadow_md()
+      .hover((st) => st.opacity(0.9))
       .map((el) => (this.spawnDrag ? el.cursor_grabbing() : el.cursor_grab()))
       .tooltip("New cards appear here")
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
         this.focus.focus();
-        this.spawnDrag = { x: s.x, y: s.y, dx: e.local_position.x / z - SPAWN_R, dy: e.local_position.y / z - SPAWN_R };
+        this.spawnDrag = { x: s.x, y: s.y, dx: (e.local_position.x - r) / z, dy: (e.local_position.y - r) / z };
         cx.notify();
       })
-      .child(svg("mods/project-board/dotted-ring.svg").absolute().size_full().text_color(t.accent))
-      .child(svg("mods/project-board/icons/plus.svg").size(12 * z).text_color(t.accent));
+      .child(svg("mods/project-board/icons/plus.svg").size(r).text_color(t.solid_foreground));
   }
 
   dropSpawn() {
