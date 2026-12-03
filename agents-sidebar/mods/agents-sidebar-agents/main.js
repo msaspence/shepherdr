@@ -166,6 +166,19 @@ export function openChatPeek(addr, asTab = false) {
 
 const popup = () => props()?.harness || props()?.archive;
 
+// The Repairs tab's Auto fix, for every agent whether its panel is open or not: github-pr's autoFixAll, here as this
+// copy is always shown. github-pr's code only runs once a copy of it is shown, so until it has registered (no panel
+// opened yet), it's opened in a 1px frameless window and closed again, as the context panel loads its tab mods.
+let gpLoading = false;
+function autoFix(cx) {
+  const gp = globalThis.contextPanel?.["github-pr"];
+  if (gp?.autoFixAll) return gp.autoFixAll(cx);
+  if (gpLoading) return;
+  gpLoading = true;
+  const id = openOverlay({ mod: "github-pr", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { "context-panel": "load" } });
+  cx.timer.after(500, () => { closeOverlay(id); gpLoading = false; });
+}
+
 export default class SideAgents extends Agents {
   init(p, cx) {
     super.init(p, cx);
@@ -183,6 +196,7 @@ export default class SideAgents extends Agents {
       refresh(cx);
       cx.timer.every(30000, refresh);
       cx.timer.every(1000, (cx) => revs() !== itemsRev && refresh(cx)); // a needs file was saved
+      if (!inDrawer) cx.timer.every(10000, autoFix);
       const machine = spaces().find((s) => s.active)?.machine;
       cx.spawn(async (cx) => {
         try { setShared(KNOWN, { ...shared(KNOWN), [machine ?? ""]: await knownAgents({ on: machine }) }); } catch {}

@@ -1073,31 +1073,44 @@ function sendRepairs(tab, items) {
   setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []).filter((x) => !ids.has(x.id)),
     ...items.map((x, i) => (i === items.length - 1 ? { ...x, submit: true } : x))] });
 }
-// What's been sent, in ctx.prefs.sent (kept through a restart): a check or conflict once per pushed commit (it can
-// fail again on the next), a comment or review once.
+// What's been sent, per agent terminal, in its own shared key (the panel saves ctx.prefs from its own copy, which
+// would undo a write from elsewhere): a check or conflict once per pushed commit (it can fail again on the next),
+// a comment or review once.
+const SENT = "agents-sidebar.repairs-sent";
 const sentKey = (pr, id) => (/^(check|conflicts):/.test(id) ? `${id}@${pr.sha}` : id);
-const markSent = (prefs, keys) => { prefs.sent = [...new Set([...(prefs.sent ?? []), ...keys])].slice(-300); };
+function markSent(terminal, keys) {
+  const all = shared(SENT) ?? {};
+  setShared(SENT, { ...all, [terminal]: [...new Set([...(all[terminal] ?? []), ...keys])].slice(-300) });
+}
 // Results still coming for the pushed commit: a check running, CodeRabbit reviewing, mergeability not worked out.
 const awaiting = (pr) => pr.checks.some((ch) => ch.state === "running") || rabbitReviewing(pr) || pr.mergeable === "UNKNOWN";
 
-// Auto fix (ctx.prefs.auto): sends what Repairs lists (ticked) to the agent's chat on its own, but only once every
-// result for the PR's pushed commit is in, so the agent's fix isn't pushed over checks still running. Called from
-// badge, which every panel render calls (the panel refreshes every few seconds), so it runs whichever tab is shown.
-// Only for agents with a panel open: nothing else fetches the full PR data.
-function autoFix(ctx) {
-  const { prefs, state } = ctx, e = load(ctx), tab = chatTab(ctx.agent?.terminal);
-  if (!prefs.auto || !tab || !(e?.at > 1)) return; // at 1: last run's answer from disk, not fresh
-  const sent = new Set(prefs.sent ?? []), off = state.off ?? new Set(), items = [], keys = [];
-  for (const { pr, list } of repairGroups(ctx.t, ctx)) {
-    if (!pr.sha || awaiting(pr)) continue;
-    for (const x of list.flatMap(leaves)) {
-      const k = sentKey(pr, x.id);
-      if (!sent.has(k) && !off.has(x.id)) { items.push(x.item); keys.push(k); }
+// Auto fix (the Repairs prefs' `auto`, per agent): sends everything Repairs lists to the agent's chat on its own
+// (ticks are only for Fix), but only once every result for the PR's pushed commit is in, so the agent's fix isn't
+// pushed over checks still running. Run for every agent, panel open or not, by agents-sidebar-agents (always shown)
+// on a timer: cx is its, so fetches run there (load fetches each agent's PRs at most every POLL).
+const AUTO_UI = "agents-sidebar.context-panel-ui"; // the context panel's per-agent UI: terminal -> { mods: { [mod]: prefs } }
+function autoFixAll(cx) {
+  const ui = shared(AUTO_UI) ?? {}, seen = new Set();
+  for (const p of panes()) {
+    if (!p.terminal || seen.has(p.tab)) continue;
+    seen.add(p.tab); // a tab's agent is its first terminal, as the panel takes it
+    if (!ui[p.terminal]?.mods?.["github-pr-repairs"]?.auto || !p.cwd) continue;
+    const ctx = { cx, t: theme(), cwd: p.cwd, branch: p.branch ?? null, agent: { terminal: p.terminal, tab: p.tab } };
+    const e = load(ctx);
+    if (!(e?.at > 1)) continue; // at 1: last run's answer from disk, not fresh
+    const sent = new Set((shared(SENT) ?? {})[p.terminal] ?? []), items = [], keys = [];
+    for (const { pr, list } of repairGroups(ctx.t, ctx)) {
+      if (!pr.sha || awaiting(pr)) continue;
+      for (const x of list.flatMap(leaves)) {
+        const k = sentKey(pr, x.id);
+        if (!sent.has(k)) { items.push(x.item); keys.push(k); }
+      }
     }
+    if (!items.length) continue;
+    markSent(p.terminal, keys);
+    sendRepairs(p.tab, items);
   }
-  if (!items.length) return;
-  markSent(prefs, keys);
-  sendRepairs(tab, items);
 }
 
 // The footer: Fix, then the Auto fix checkbox, and while it waits on a PR's results, saying so.
@@ -1148,7 +1161,7 @@ function repairsView(ctx, summary) {
   const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves).filter((x) => !off.has(x.id)).map((x) => ({ pr, x })));
   // Sent by hand counts as sent, so Auto fix doesn't send it again.
   const fix = tab && picked.length ? (_e, cx) => {
-    markSent(ctx.prefs, picked.map(({ pr, x }) => sentKey(pr, x.id)));
+    markSent(ctx.agent.terminal, picked.map(({ pr, x }) => sentKey(pr, x.id)));
     sendRepairs(tab, picked.map(({ x }) => x.item));
     cx.notify();
   } : null;
@@ -1156,10 +1169,7 @@ function repairsView(ctx, summary) {
 }
 const repairs = {
   title: () => "Repairs",
-  badge: (ctx) => {
-    autoFix(ctx);
-    return repairGroups(ctx.t, ctx).reduce((n, g) => n + g.list.length, 0) || null;
-  },
+  badge: (ctx) => repairGroups(ctx.t, ctx).reduce((n, g) => n + g.list.length, 0) || null,
   header: (ctx) => (repairGroups(ctx.t, ctx).length ? "Repairs" : null),
   summary: (ctx) => repairsView(ctx, true),
   render: (ctx) => repairsView(ctx, false),
@@ -1173,6 +1183,7 @@ const register = {
   cachedPrs, // changes-shepherdr's scope menu
   threadsOn, threadListItems, // inline comments in changes-shepherdr's diffs and the Files tab
   repairs, // github-pr-repairs' tab and Summary section
+  autoFixAll, // agents-sidebar-agents runs it on a timer
   title: (ctx) => prLabel(ctx),
   header: (ctx) => (prCount(ctx) || ctx.agent?.terminal || (ctx.cwd && !load(ctx)) ? prLabel(ctx) : null),
   summary: (ctx) => {
