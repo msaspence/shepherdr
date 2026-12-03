@@ -26,7 +26,7 @@ const QUERY = `query($owner:String!,$repo:String!,$number:Int!){
    comments(first:100){ nodes{ id url body createdAt author{ login avatarUrl } } }
    reviewThreads(first:100){ nodes{ id isResolved isOutdated diffSide path line startLine originalLine originalStartLine
     comments(first:50){ nodes{ id url body createdAt author{ login avatarUrl } } } } }
-   commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{ __typename
+   commits(last:1){ nodes{ commit{ oid statusCheckRollup{ contexts(first:100){ nodes{ __typename
     ... on CheckRun{ name status conclusion detailsUrl databaseId isRequired(pullRequestNumber:$number)
       steps(first:100){ nodes{ number name status conclusion } }
       checkSuite{ app{ name logoUrl } workflowRun{ workflow{ name } } } }
@@ -315,7 +315,7 @@ export function normalize(owner, repo, r) {
     id: p.id, owner, repo, number: p.number, title: p.title, url: p.url, draft: p.isDraft, state: p.state,
     mergeable: p.mergeable, mergeState: p.mergeStateStatus, decision: p.reviewDecision,
     additions: p.additions, deletions: p.deletions, files: p.changedFiles,
-    base: p.baseRefName, head: p.headRefName,
+    base: p.baseRefName, head: p.headRefName, sha: p.commits.nodes[0]?.commit?.oid ?? null, // the pushed head commit
     methods: [r.squashMergeAllowed && "squash", r.mergeCommitAllowed && "merge", r.rebaseMergeAllowed && "rebase"].filter(Boolean),
     autoMerge: p.autoMergeRequest?.mergeMethod?.toLowerCase() ?? null, // its method, or null when off
     canAuto: p.viewerCanEnableAutoMerge || p.viewerCanDisableAutoMerge,

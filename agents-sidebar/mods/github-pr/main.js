@@ -1066,16 +1066,63 @@ const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().
   .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
   .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.background) : on ? icon("check", t.background, 11) : div()));
 
+const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
+// The items join the chat's queue (replacing any already there), the last marked to send them all now.
+function sendRepairs(tab, items) {
+  const all = shared(COMMENTS) ?? {}, ids = new Set(items.map((x) => x.id));
+  setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []).filter((x) => !ids.has(x.id)),
+    ...items.map((x, i) => (i === items.length - 1 ? { ...x, submit: true } : x))] });
+}
+// What's been sent, in ctx.prefs.sent (kept through a restart): a check or conflict once per pushed commit (it can
+// fail again on the next), a comment or review once.
+const sentKey = (pr, id) => (/^(check|conflicts):/.test(id) ? `${id}@${pr.sha}` : id);
+const markSent = (prefs, keys) => { prefs.sent = [...new Set([...(prefs.sent ?? []), ...keys])].slice(-300); };
+// Results still coming for the pushed commit: a check running, CodeRabbit reviewing, mergeability not worked out.
+const awaiting = (pr) => pr.checks.some((ch) => ch.state === "running") || rabbitReviewing(pr) || pr.mergeable === "UNKNOWN";
+
+// Auto fix (ctx.prefs.auto): sends what Repairs lists (ticked) to the agent's chat on its own, but only once every
+// result for the PR's pushed commit is in, so the agent's fix isn't pushed over checks still running. Called from
+// badge, which every panel render calls (the panel refreshes every few seconds), so it runs whichever tab is shown.
+// Only for agents with a panel open: nothing else fetches the full PR data.
+function autoFix(ctx) {
+  const { prefs, state } = ctx, e = load(ctx), tab = chatTab(ctx.agent?.terminal);
+  if (!prefs.auto || !tab || !(e?.at > 1)) return; // at 1: last run's answer from disk, not fresh
+  const sent = new Set(prefs.sent ?? []), off = state.off ?? new Set(), items = [], keys = [];
+  for (const { pr, list } of repairGroups(ctx.t, ctx)) {
+    if (!pr.sha || awaiting(pr)) continue;
+    for (const x of list.flatMap(leaves)) {
+      const k = sentKey(pr, x.id);
+      if (!sent.has(k) && !off.has(x.id)) { items.push(x.item); keys.push(k); }
+    }
+  }
+  if (!items.length) return;
+  markSent(prefs, keys);
+  sendRepairs(tab, items);
+}
+
+// The footer: Fix, then the Auto fix checkbox, and while it waits on a PR's results, saying so.
+function repairsFooter(ctx, fix, groups) {
+  const { t, prefs } = ctx;
+  const waiting = prefs.auto && groups.some(({ pr }) => awaiting(pr));
+  return h_flex().px(4).pt(8).gap(10).items_center()
+    .child(button(t, "repairs-fix", h_flex().gap(6).items_center().child(icon("wrench", t.foreground, 12)).child("Fix"), false, fix))
+    .child(h_flex().id("repairs-auto").gap(6).items_center().cursor_pointer().tooltip("Send new repairs to the agent once the pushed commit's checks and reviews are in")
+      .on_click((_e, cx) => { prefs.auto = !prefs.auto; cx.notify(); })
+      .child(checkbox(t, "repairs-auto-cb", Boolean(prefs.auto), (cx) => { prefs.auto = !prefs.auto; cx.notify(); }))
+      .child(div().text_size(12.5).child("Auto fix")))
+    .when(waiting, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child("Waiting for results")));
+}
+
 function repairsView(ctx, summary) {
   const { t, state } = ctx;
   const groups = repairGroups(t, ctx);
   if (!groups.length) {
     if (summary) return null;
     const e = load(ctx);
-    return !ctx.cwd ? msgLine("No folder", t.muted) : !e ? loadingAll(t) : msgLine("Nothing to repair", t.muted);
+    return !ctx.cwd ? msgLine("No folder", t.muted) : !e ? loadingAll(t)
+      : v_flex().flex_none().child(msgLine("Nothing to repair", t.muted)).when(Boolean(chatTab(ctx.agent?.terminal)), (el) => el.child(repairsFooter(ctx, null, groups)));
   }
   const off = (state.off ??= new Set()), exp = (state.exp ??= {});
-  const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
   const toggle = (ids, on) => (cx) => { for (const id of ids) on ? off.delete(id) : off.add(id); cx.notify(); };
   const many = groups.length > 1;
   const rows = groups.map(({ pr, list }) => v_flex().gap(2)
@@ -1098,21 +1145,21 @@ function repairsView(ctx, summary) {
             .when(Boolean(x.sub), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(x.sub))))))));
     })));
   const tab = chatTab(ctx.agent?.terminal);
-  const picked = groups.flatMap(({ list }) => list.flatMap(leaves)).filter((x) => !off.has(x.id)).map((x) => x.item);
-  // The picked items join the chat's queue (replacing any already there), the last marked to send them all now.
+  const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves).filter((x) => !off.has(x.id)).map((x) => ({ pr, x })));
+  // Sent by hand counts as sent, so Auto fix doesn't send it again.
   const fix = tab && picked.length ? (_e, cx) => {
-    const all = shared(COMMENTS) ?? {}, ids = new Set(picked.map((x) => x.id));
-    setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []).filter((x) => !ids.has(x.id)),
-      ...picked.map((x, i) => (i === picked.length - 1 ? { ...x, submit: true } : x))] });
+    markSent(ctx.prefs, picked.map(({ pr, x }) => sentKey(pr, x.id)));
+    sendRepairs(tab, picked.map(({ x }) => x.item));
     cx.notify();
   } : null;
-  return v_flex().flex_none().gap(2).children(rows)
-    .child(h_flex().px(4).pt(8).child(button(t, "repairs-fix", h_flex().gap(6).items_center()
-      .child(icon("wrench", t.foreground, 12)).child("Fix"), false, fix)));
+  return v_flex().flex_none().gap(2).children(rows).child(repairsFooter(ctx, fix, groups));
 }
 const repairs = {
   title: () => "Repairs",
-  badge: (ctx) => repairGroups(ctx.t, ctx).reduce((n, g) => n + g.list.length, 0) || null,
+  badge: (ctx) => {
+    autoFix(ctx);
+    return repairGroups(ctx.t, ctx).reduce((n, g) => n + g.list.length, 0) || null;
+  },
   header: (ctx) => (repairGroups(ctx.t, ctx).length ? "Repairs" : null),
   summary: (ctx) => repairsView(ctx, true),
   render: (ctx) => repairsView(ctx, false),
