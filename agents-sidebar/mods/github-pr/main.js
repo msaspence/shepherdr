@@ -880,7 +880,7 @@ function tabView(t, prs, ctx, loading) {
   // The title row is the tab's heading here: nothing to open but its GitHub button. Unlink goes under the PR's rows.
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"
     ? { ...it, body: null, click: null } : it)) }));
-  const unlink = (pr) => h_flex().mt(-4).justify_end().child(removeButton(t, pr, ctx)); // snug under the last 30px row
+  const unlink = (pr) => h_flex().justify_end().child(removeButton(t, pr, ctx)); // 4px below the original snug spot under the last 30px row
   return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(2).children(list.map((it) => {
     const k = key(pr, it), open = Boolean(state.exp?.[k]);
     if (!it.body) return rowHead(t, `tab-${k}`, it).when(Boolean(it.click), (el) => el.on_click(it.click));
