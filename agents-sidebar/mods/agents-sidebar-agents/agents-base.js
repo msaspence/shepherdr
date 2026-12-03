@@ -63,7 +63,7 @@ export function focusAgent(a) {
 }
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-const PR_KEY = "agents-sidebar.pr-checks"; // task key -> its open PR's state (pr-checks.js)
+const PR_KEY = "agents-sidebar.pr-checks"; // space id -> its open PRs' states (pr-checks.js loadChecks)
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 const kidStatus = (k, listed) => {
@@ -104,13 +104,20 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
     if (checking()) checkPr();
-    // Open PRs' states, as the project board shows them. One copy loads (the drawer's peek copies read it).
+    // Open PRs' states, as the project board shows them, for every space (each its own repo) so switching spaces
+    // never shows another space's. One copy loads (the drawer's peek copies read it).
     else if (!props()?.peek) {
       const load = () => cx.spawn(async () => {
-        const space = spaces().find((s) => s.active);
-        const tabs = new Set(space?.tabs.map((tab) => tab.id));
-        const checks = await loadChecks([...panes().filter((p) => tabs.has(p.tab)).map((p) => p.cwd), space?.folder]);
-        if (checks && JSON.stringify(checks) !== JSON.stringify(shared(PR_KEY) ?? {})) setShared(PR_KEY, checks);
+        const allPanes = panes();
+        const all = spaces();
+        const ids = new Set(all.map((s) => s.id)); // a closed space's go
+        const next = Object.fromEntries(Object.entries(shared(PR_KEY) ?? {}).filter(([id]) => ids.has(id)));
+        for (const space of all.filter((s) => !s.machine)) {
+          const tabs = new Set(space.tabs.map((tab) => tab.id));
+          const checks = await loadChecks([...allPanes.filter((p) => tabs.has(p.tab)).map((p) => p.cwd), space.folder]);
+          if (checks) next[space.id] = checks; // none: no repo, or offline; keep the last known
+        }
+        if (JSON.stringify(next) !== JSON.stringify(shared(PR_KEY) ?? {})) setShared(PR_KEY, next);
       });
       load();
       cx.timer.every(30000, load);
@@ -121,7 +128,7 @@ export default class Agents extends View {
   // in the board's Task tab, else a task ID in its pane, tab, title, branch or space name.
   // The PR on the agent's folder's branch comes first.
   prOf(a, branch, paneOf) {
-    const { tasks: checks, cwds } = shared(PR_KEY) ?? {};
+    const { tasks: checks, cwds } = shared(PR_KEY)?.[a.space] ?? {};
     if (!checks || a.pending) return null;
     const pane = paneOf.get(a.pane);
     if (cwds?.[pane?.cwd]) return cwds[pane.cwd];
