@@ -810,13 +810,30 @@ function openComposer(ctx, e, cx) {
     closeComposer();
     cx.notify();
   });
+  // "@name" being typed (not inside a mention already made) opens the people menu.
+  state.on("change", (_e, cx) => {
+    if (composer?.state !== state) return;
+    const at = state.selected_range().end;
+    const m = /(^|\s)@([^\s@]*)$/.exec(state.value().slice(0, at));
+    const start = m && at - m[2].length - 1;
+    const inToken = m && state.tokens().some((t) => t.range.start <= start && t.range.end > start);
+    composer.mention = m && !inToken ? { start, end: at, query: m[2].toLowerCase(), sel: 0 } : null;
+    cx.notify();
+  });
+  loadUsers(cx, e.token);
   // Cmd+Enter posts and Esc cancels, as bindings in a key context around the box (the Textarea keeps Enter).
+  // With the people menu open, ↑ ↓ move, Enter or Tab picks and Esc closes it (bound later, so they win).
   if (!keysBound) keysBound = cx.bind_keys([
     { keystroke: "cmd-enter", action: "project_board_comment_post", context: "ProjectBoardComment > Input" },
     { keystroke: "ctrl-enter", action: "project_board_comment_post", context: "ProjectBoardComment > Input" },
     { keystroke: "escape", action: "project_board_comment_cancel", context: "ProjectBoardComment > Input" },
+    { keystroke: "up", action: "project_board_mention_up", context: "ProjectBoardMention > Input" },
+    { keystroke: "down", action: "project_board_mention_down", context: "ProjectBoardMention > Input" },
+    { keystroke: "enter", action: "project_board_mention_pick", context: "ProjectBoardMention > Input" },
+    { keystroke: "tab", action: "project_board_mention_pick", context: "ProjectBoardMention > Input" },
+    { keystroke: "escape", action: "project_board_mention_close", context: "ProjectBoardMention > Input" },
   ]) > 0;
-  composer = { key: e.key, state };
+  composer = { key: e.key, state, mention: null };
   state.focus();
   ctx.scrollToEnd?.(); // the opened box is taller; bring all of it into view
   cx.notify();
@@ -834,14 +851,43 @@ function closeComposer() {
 // Notion (display_name "user"; without it Notion shows the connection's name). The comment shows at once, with a
 // spinner for an avatar until Notion has it; a failed one stays, marked, with Retry and Discard.
 function postComment(e, cx) {
-  const md = composer?.state.value().trim();
-  if (!md) return;
+  if (!composer?.state.value().trim()) return;
+  const rich = commentRich(composer.state.content());
   closeComposer();
-  const rich = toRich(fromMd(md));
-  const pending = { id: `pending-${Date.now()}`, pending: true, created_time: new Date().toISOString(), created_by: { id: e.me },
-    rich_text: rich.map((r) => ({ ...r, plain_text: r.text.content })) };
+  const pending = { id: `pending-${Date.now()}`, pending: true, created_time: new Date().toISOString(), created_by: { id: e.me }, rich_text: rich };
   e.comments.push(pending);
-  send(e, pending, rich, cx);
+  send(e, pending, rich.map(({ plain_text, ...r }) => r), cx);
+}
+
+// The box's content as Notion rich text (with plain_text, for showing it pending): its text as Markdown, and its
+// people pills as user mentions.
+export function commentRich({ text, tokens }) {
+  const parts = [];
+  let at = 0;
+  for (const { range, token } of [...tokens].sort((a, b) => a.range.start - b.range.start)) {
+    parts.push(text.slice(at, range.start), token);
+    at = range.end;
+  }
+  parts.push(text.slice(at));
+  parts[0] = parts[0].trimStart();
+  parts[parts.length - 1] = parts.at(-1).trimEnd();
+  return parts.flatMap((p) => typeof p === "string" ? toRich(fromMd(p)).map((r) => ({ ...r, plain_text: r.text.content }))
+    : p.id.startsWith("user:") ? [{ type: "mention", mention: { type: "user", user: { id: p.id.slice(5) } }, plain_text: p.text }]
+    : toRich(fromMd(p.text)).map((r) => ({ ...r, plain_text: r.text.content })));
+}
+
+// The people matching the "@query" being typed.
+const mentionMatches = (m) => (users ?? []).filter((u) => !m.query || u.name.toLowerCase().split(/\s+/).some((w) => w.startsWith(m.query))
+  || u.name.toLowerCase().startsWith(m.query)).slice(0, 6);
+
+// Replaces the "@query" with a pill for the person, then a space.
+function pickMention(u, cx) {
+  const { state, mention: m } = composer;
+  state.set_selected_range({ start: m.start, end: m.end });
+  state.replace_with_token({ id: `user:${u.id}`, text: `@${u.name}`, label: u.name });
+  state.replace(" ");
+  composer.mention = null;
+  cx.notify();
 }
 
 function send(e, pending, rich, cx) {
@@ -895,12 +941,29 @@ function comments(ctx, e) {
     .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground))
     .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
     .cursor_pointer().on_click(action);
+  const m = c?.mention;
+  const found = m ? mentionMatches(m) : [];
+  if (m) m.sel = Math.min(m.sel, Math.max(0, found.length - 1));
+  const move = (d) => (_e, cx) => { m.sel = (m.sel + d + found.length) % found.length; cx.notify(); };
+  const field = c && Textarea.new(c.state).w_full().text_size(13).line_height(lineHeight(13))
+    .token((tok) => !tok.token.id.startsWith("user:") ? null
+      : div().px(3).rounded(4).text_size(13).font_medium().text_color(t.accent).bg(tok.selected ? t.raised : t.hover)
+        .child(tok.token.text));
   const box = c
     ? v_flex().gap(6).p(8).rounded(8).border_1().border_color(t.input).bg(t.background)
       .child(div().key_context("ProjectBoardComment")
         .on_action("project_board_comment_post", (_e, cx) => postComment(e, cx))
         .on_action("project_board_comment_cancel", (_e, cx) => { closeComposer(); cx.notify(); })
-        .child(Textarea.new(c.state).w_full().text_size(13).line_height(lineHeight(13))))
+        .child(!found.length ? field : div().key_context("ProjectBoardMention")
+          .on_action("project_board_mention_up", move(-1))
+          .on_action("project_board_mention_down", move(1))
+          .on_action("project_board_mention_pick", (_e, cx) => pickMention(found[m.sel], cx))
+          .on_action("project_board_mention_close", (_e, cx) => { c.mention = null; cx.notify(); })
+          .child(field)))
+      .when(found.length > 0, (el) => el.child(v_flex().py(2).border_t_1().border_color(t.border)
+        .children(found.map((u, i) => h_flex().id(`mention-${u.id}`).px(6).py(4).rounded(6).cursor_pointer()
+          .when(i === m.sel, (r) => r.bg(t.hover)).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => pickMention(u, cx)).child(person(ctx, u, 18))))))
       .child(h_flex().gap(6).items_center().justify_end()
         .child(button("comment-cancel", false, (_e, cx) => { closeComposer(); cx.notify(); }).child("Cancel"))
         .child(div().text_size(11.5).text_color(t.dim).child("⌘↩"))
@@ -1044,6 +1107,8 @@ export function check() {
   const md = editableMd([rich("a "), rich("b", { bold: true }), rich(" c", { italic: true }), rich("d", { code: true }), rich("e", {}, "https://x")]);
   if (md !== "a **b*** c*`d`[e](https://x)") throw new Error(`panel toMd is wrong: ${md}`);
   if (editableMd([rich("x", { color: "red" })]) !== null || editableMd([{ type: "mention", plain_text: "@x", annotations: {} }]) !== null) throw new Error("panel editableMd should refuse");
+  const cr = commentRich({ text: " hi @Ann **x** ", tokens: [{ range: { start: 4, end: 8 }, token: { id: "user:u1", text: "@Ann" } }] });
+  if (JSON.stringify(cr.map((r) => r.type === "mention" ? r.mention.user.id : r.plain_text)) !== '["hi ","u1"," ","x"]') throw new Error("panel commentRich is wrong");
   if (editableMd([rich("2 * 3")]) !== "2 * 3") throw new Error("a lone * should edit as itself");
   if (JSON.stringify(fromMd("a * b").map((r) => r.text)) !== '["a * b"]') throw new Error("panel fromMd swallowed a lone *");
   if (toRich(fromMd("x".repeat(4500))).length !== 3) throw new Error("panel toRich doesn't split");
