@@ -1,1 +1,9 @@
-{ "place": "none", "title": "Processes", "context-panel": { "title": "Processes" } }
+{
+  "place": "none",
+  "title": "Processes",
+  "context-panel": { "title": "Processes" },
+  "overlay": { "kind": "dialog", "width": 400, "height": 420 },
+  "palette": [
+    { "title": "Processes: default browser", "command": "mod.open", "args": { "name": "processes-shepherdr" }, "words": "processes browser open localhost globe settings" }
+  ]
+}

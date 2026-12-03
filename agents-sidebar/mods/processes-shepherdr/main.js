@@ -9,11 +9,14 @@
 // beside that file (~/.claude/projects/<project>/<session>.jsonl) has the description. Terminals the agent started
 // with `hc run` (its parent) that aren't agents are listed too: titled by their name, output from `hc read`, killed
 // with `hc kill`. Local machine only; other agents' commands (not wrapped this way) aren't listed.
-// Copies: the right-click menu (props.variant "menu") and the panel's 1px loader window.
+// The globe opens in the browser chosen in the palette's "Processes: default browser" dialog (no props: mod.open), else
+// the system's; right-clicking it lists every installed browser to open it in once.
+// Copies: the right-click menu (props.variant "menu"), the globe's browser list ("browsers"), the dialog, and the
+// panel's 1px loader window (props["context-panel"]).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { readFile } from "fs/promises";
-import { checking, closeOverlay, exec, hc, home, openOverlay, props, settings, terminals, theme } from "herdr";
+import { checking, closeOverlay, exec, hc, home, notify, openOverlay, props, settings, setShared, shared, terminals, theme } from "herdr";
 
 const MOD = "processes-shepherdr";
 const POLL = 3000;
@@ -411,6 +414,74 @@ const urlOf = (p) => (p.port ? `http://localhost:${p.port}` : null);
 const kill = (pid, pgid, terminal) => (terminal ? hc(["kill", terminal])
   : exec("kill", ["-TERM", pid === pgid ? `-${pgid}` : String(pid)])).finally(() => { snap.at = 0; });
 
+// ---- Browsers ----
+
+const BROWSER = "agents-sidebar.processes-browser"; // the chosen browser's app path; unset: the system's default
+const BROWSERS = "agents-sidebar.processes-browsers"; // the last probe: { def: path, list: [{ path, name }] }
+const slug = (p) => p.replace(/[^A-Za-z0-9]+/g, "-");
+// Run by osascript: the apps Launch Services opens https links with (the system default first), skipping copies
+// in hidden or Library folders (updaters, test builds), repeats by name, and terminals (they claim https too).
+const PROBE = `ObjC.import('AppKit');
+function run() {
+  const fm = $.NSFileManager.defaultManager, ws = $.NSWorkspace.sharedWorkspace;
+  const url = $.NSURL.URLWithString('https://localhost');
+  const def = ws.URLForApplicationToOpenURL(url).path.js, seen = new Set(), list = [];
+  for (const path of ws.URLsForApplicationsToOpenURL(url).js.map((u) => u.path.js)) {
+    const name = fm.displayNameAtPath(path).js.replace(/\\.app$/, '');
+    if (/\\/\\.|\\/Library\\//.test(path) || /^(iTerm|Terminal|Ghostty|Warp|WezTerm|kitty|Alacritty)$/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    list.push({ path, name });
+  }
+  return JSON.stringify({ def, list });
+}`;
+const browsers = () => shared(BROWSERS) ?? { def: null, list: [] };
+let probing = false;
+// Refreshes the browser list (each copy that shows it does, once), saving it only when it changed.
+function probeBrowsers(cx) {
+  if (checking() || probing) return;
+  probing = true;
+  cx.spawn(async (cx) => {
+    const r = await exec("osascript", ["-l", "JavaScript", "-e", PROBE]).catch(() => null);
+    probing = false;
+    if (r?.code !== 0) return;
+    const next = JSON.parse(r.stdout);
+    if (JSON.stringify(next) !== JSON.stringify(shared(BROWSERS))) setShared(BROWSERS, next);
+    cx.notify();
+  });
+}
+// The panel probes once per load, so its globes show the default browser's glyph.
+let probed = false;
+const probeOnce = (cx) => { if (!probed) { probed = true; probeBrowsers(cx); } };
+const byName = () => [...browsers().list].sort((a, b) => a.name.localeCompare(b.name));
+// Browsers drawn with their Simple Icons glyph (icons/) in its brand color, by app name; others get the globe.
+// Edge's is from simple-icons@10, before Microsoft's logos were removed.
+const BRANDS = {
+  Safari: ["safari", "#006CFF"], "Google Chrome": ["googlechrome", "#4285F4"], Firefox: ["firefoxbrowser", "#FF7139"],
+  "Firefox Developer Edition": ["firefoxbrowser", "#FF7139"], "Firefox Nightly": ["firefoxbrowser", "#FF7139"],
+  "Microsoft Edge": ["microsoftedge", "#0078D7"], Zen: ["zenbrowser", "#F76F53"], "Zen Browser": ["zenbrowser", "#F76F53"],
+  "Brave Browser": ["brave", "#FB542B"], Opera: ["opera", "#FF1B2D"], Arc: ["arc", "#FCBFBD"], Vivaldi: ["vivaldi", "#EF3939"],
+  DuckDuckGo: ["duckduckgo", "#DE5833"], "Tor Browser": ["torbrowser", "#7D4698"],
+};
+const glyph = (b) => (BRANDS[b?.name] ? `mods/${MOD}/icons/${BRANDS[b.name][0]}.svg` : GLOBE);
+const browserIcon = (t, b, size) => svg(glyph(b)).size(size).flex_none().text_color(BRANDS[b.name]?.[1] ?? t.muted);
+// The browser the globe opens in (the chosen one, else the system's), once the list is known.
+const defaultBrowser = () => {
+  const { def, list } = browsers();
+  return list.find((b) => b.path === (shared(BROWSER) ?? def));
+};
+
+// Opens url in app (a path), else the chosen browser, else the system's default.
+async function openIn(cx, url, app = shared(BROWSER)) {
+  if (!app) return cx.open_url(url);
+  const r = await exec("open", ["-a", app, url]).catch((e) => ({ code: 1, stderr: String(e.message ?? e) }));
+  if (r.code !== 0) notify({ title: `Couldn't open ${url}`, body: r.stderr.trim(), level: "error" });
+}
+
+function browserMenu(url) {
+  openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 10 + Math.max(1, browsers().list.length) * 32,
+    props: { variant: "browsers", url } });
+}
+
 function menu(p) {
   openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 104,
     props: { variant: "menu", pid: p.pid, pgid: p.pgid, terminal: p.terminal ?? null, url: urlOf(p) } });
@@ -423,8 +494,9 @@ const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
 function globe(t, id, p) {
   return stop(div().id(id).size(24).flex().flex_none().items_center().justify_center().rounded(6).cursor_pointer()
     .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`Open localhost:${p.port}`)
-    .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(urlOf(p)); })
-    .child(svg(GLOBE).size(14)));
+    .on_click((_e, cx) => { cx.stop_propagation(); openIn(cx, urlOf(p)); })
+    .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); browserMenu(urlOf(p)); })
+    .child(svg(glyph(defaultBrowser())).size(14)));
 }
 
 // The output scrolls itself, as Herdr's chat timeline does: a clipped box whose content, while following, is pinned
@@ -489,6 +561,7 @@ const register = {
   badge: (ctx) => load(ctx).length || null,
   summary: (ctx) => {
     const { t } = ctx;
+    probeOnce(ctx.cx);
     const list = load(ctx);
     if (!list.length) return null;
     // The panel's own Summary row (ctx.line), with the process's icon in its color.
@@ -501,6 +574,7 @@ const register = {
   },
   render: (ctx) => {
     const { t } = ctx;
+    probeOnce(ctx.cx);
     const list = load(ctx);
     if (!list.length) return div().px(4).py(6).text_size(12.5).text_color(t.muted).child(ctx.agent ? "Nothing running" : "No agent");
     return v_flex().flex_none().gap(2).children(list.map((p) => {
@@ -514,18 +588,63 @@ const register = {
 (globalThis.contextPanel ??= {})[MOD] = register;
 
 export default class Processes extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    if (p.variant !== "menu" && !p["context-panel"]) probeBrowsers(cx);
+  }
+
   render() {
     const p = props() ?? {};
-    if (p.variant !== "menu") return div(); // the panel's loader window
+    if (p["context-panel"]) return div(); // the panel's loader window
     const t = theme();
+    if (p.variant === "browsers") return this.browsers(t, p);
+    if (p.variant !== "menu") return this.dialog(t, p);
     const item = (id, label, enabled, act) => h_flex().id(id).h(30).px(10).rounded(6).items_center()
       .text_color(enabled ? t.foreground : t.dim)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { closeOverlay(p.overlay); act(cx); }))
       .child(label);
     return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover)
       .child(item("proc-kill", "Kill process", true, () => kill(p.pid, p.pgid, p.terminal)))
-      .child(item("proc-open", "Open in default browser", Boolean(p.url), (cx) => cx.open_url(p.url)))
+      .child(item("proc-open", "Open in default browser", Boolean(p.url), (cx) => openIn(cx, p.url)))
       .child(item("proc-copy", "Copy link", Boolean(p.url), (cx) => cx.write_to_clipboard(p.url)));
+  }
+
+  // The globe's right-click: every installed browser, the default (chosen, else the system's) first, the rest A-Z;
+  // a click opens the page in it once.
+  browsers(t, p) {
+    const { def } = browsers();
+    const chosen = shared(BROWSER) ?? def;
+    const list = byName().sort((a, b) => (b.path === chosen) - (a.path === chosen));
+    return v_flex().size_full().p(5).gap(2).text_size(13).bg(t.popover).text_color(t.foreground)
+      .when(!list.length, (el) => el.child(div().h(30).px(8).flex().items_center().text_color(t.muted).child("Looking for browsers…")))
+      .children(list.map((b) => h_flex().id(`browser-${slug(b.path)}`).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { closeOverlay(p.overlay); openIn(cx, p.url, b.path); })
+        .child(browserIcon(t, b, 16)).child(div().flex_1().min_w(0).truncate().child(b.name))));
+  }
+
+  // The palette's dialog: which browser the globe opens in.
+  dialog(t, p) {
+    const { def } = browsers(), list = byName();
+    const chosen = shared(BROWSER) ?? null;
+    const defName = list.find((b) => b.path === def)?.name;
+    const radio = (on) => div().size(16).flex_none().rounded(8).border_1().border_color(on ? t.accent : t.border)
+      .flex().items_center().justify_center().when(on, (el) => el.child(div().size(8).rounded(4).bg(t.accent)));
+    const option = (id, path, label, pic) => h_flex().id(id).h(36).px(8).gap(10).rounded(7).items_center().flex_none()
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click(() => { if (path !== chosen) setShared(BROWSER, path); })
+      .child(radio(path === chosen)).child(pic).child(div().flex_1().min_w(0).truncate().child(label));
+    return v_flex().size_full().bg(t.popover).text_color(t.foreground).text_size(13)
+      .child(v_flex().px(18).pt(16).pb(10).gap(3).flex_none()
+        .child(div().text_size(15).child("Default browser"))
+        .child(div().text_size(12).text_color(t.muted).child("Where a process's globe opens its page. Right-click the globe to pick another browser once.")))
+      .child(v_flex().id("browsers").flex_1().min_h(0).px(10).gap(2).overflow_y_scrollbar()
+        .child(option("browser-system", null, defName ? `System default (${defName})` : "System default", svg(GLOBE).size(18).flex_none().text_color(t.muted)))
+        .when(!list.length, (el) => el.child(div().px(8).py(8).text_color(t.muted).child("Looking for browsers…")))
+        .children(list.map((b) => option(`browser-${slug(b.path)}`, b.path, b.name, browserIcon(t, b, 18)))))
+      .child(h_flex().px(18).py(12).flex_none().justify_end().border_t_1().border_color(t.border)
+        .child(div().id("done").h(28).px(12).flex().items_center().rounded(7).cursor_pointer().bg(t.solid).text_color(t.solid_foreground)
+          .on_click(() => closeOverlay(p.overlay)).child("Done")));
   }
 }
 
