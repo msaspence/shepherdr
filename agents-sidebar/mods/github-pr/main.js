@@ -1036,7 +1036,11 @@ const changesItem = (pr) => ({ id: `changes:${pr.url}`, label: `Requested change
 const isRabbit = (login) => /^coderabbit/i.test(login ?? "");
 const rabbitReviewing = (pr) => pr.checks.some((ch) => /coderabbit/i.test(ch.name) && ch.state === "running")
   || pr.threads.some((th) => !th.path && isRabbit(th.comments[0]?.login) && th.comments[0].body.includes("review in progress by coderabbit.ai"));
-function repairList(t, pr, s) {
+// A check sent on an earlier commit and running again on this one: its fix is pushed, so it stays listed (marked
+// pushed) until it reports.
+const sentBefore = (pr, id, sent) => Object.keys(sent).some((k) => k.startsWith(`${id}@`) && k !== `${id}@${pr.sha}`);
+const rerunning = (pr, sent) => pr.checks.filter((ch) => ch.state === "running" && sentBefore(pr, fixId(pr, ch), sent));
+function repairList(t, pr, s, sent = {}) {
   const c = C(t), out = [];
   const reviewing = rabbitReviewing(pr);
   const requested = pr.reviews.filter((r) => r.state === "CHANGES_REQUESTED" && !(reviewing && isRabbit(r.login)));
@@ -1057,8 +1061,9 @@ function repairList(t, pr, s) {
       : { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", item: changesItem(pr), go: { row: "reviews" } });
   }
   if (s.conflicting) out.push({ key: "conflicts", icon: icon("git-conflict", c.red), label: "Merge conflicts", item: conflictItem(pr, false), go: { row: "conflicts" } });
-  if (s.failing) out.push({ key: "checks", icon: icon("triangle-alert", c.red), label: "Failing checks",
-    children: sortedChecks(pr).map((ch, i) => [ch, i]).filter(([ch]) => ch.state === "failed").map(([ch, i]) => ({ id: fixId(pr, ch), icon: checkIcon(t, ch.state), label: ch.name,
+  const again = rerunning(pr, sent);
+  if (s.failing || again.length) out.push({ key: "checks", icon: icon("triangle-alert", c.red), label: "Failing checks",
+    children: sortedChecks(pr).map((ch, i) => [ch, i]).filter(([ch]) => ch.state === "failed" || again.includes(ch)).map(([ch, i]) => ({ id: fixId(pr, ch), icon: checkIcon(t, ch.state), label: ch.name,
       item: { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) }, go: { row: "checks", exp: [`pr${pr.number}-ck-${i}`] } })) });
   return out;
 }
@@ -1083,7 +1088,7 @@ function takeGo(ctx) {
   for (const k of g.exp) exp[k] = true;
 }
 const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
-  .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr)) })).filter((g) => g.list.length);
+  .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr), ctx.agent?.terminal ? sentOf(ctx.agent.terminal) : {}) })).filter((g) => g.list.length);
 
 // A checkbox, outlined in the muted input colour, its tick or dash in the foreground: on, off, or "some" (a group with some of its items ticked).
 const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3)
@@ -1135,7 +1140,7 @@ function autoFixAll(cx) {
     const sent = sentOf(p.terminal), items = [], keys = [];
     for (const { pr, list } of repairGroups(ctx.t, ctx)) {
       if (!pr.sha) continue;
-      const fresh = list.flatMap(leaves).filter((x) => !(sentKey(pr, x.id) in sent));
+      const fresh = list.flatMap(leaves).filter((x) => !sentState(p.terminal, pr, x.id, sent));
       if (!fresh.length) continue;
       items.push(...fresh.map((x) => x.item), holdItem(pr));
       keys.push(...fresh.map((x) => [sentKey(pr, x.id), pr.sha]));
@@ -1151,7 +1156,7 @@ function autoFixAll(cx) {
 // results are in, or when not sent.
 function sentState(terminal, pr, id, sent) {
   const k = sentKey(pr, id);
-  if (!(k in sent)) return null;
+  if (!(k in sent)) return rerunning(pr, sent).some((ch) => fixId(pr, ch) === id) ? "pushed" : null;
   if (agents().find((a) => a.address === terminal)?.status === "working") return "working";
   if (sent[k] && pr.sha && pr.sha !== sent[k]) return pr.checks.some((ch) => ch.state === "running") || rabbitReviewing(pr) ? "pushed" : null;
   return "fixed";
@@ -1232,7 +1237,9 @@ function repairsView(ctx, summary) {
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(x.label))
           .child(spanner(`repair-fix-${k}-${i}`, pr, [x]))))));
     })));
-  const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves).filter((x) => !off.has(x.id)).map((x) => ({ pr, x })));
+  const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves)
+    // A sent item shows its mark, not a checkbox, so it isn't selectable.
+    .filter((x) => !off.has(x.id) && !sentState(term, pr, x.id, sent)).map((x) => ({ pr, x })));
   const fix = tab && picked.length ? (_e, cx) => {
     markSent(ctx.agent.terminal, picked.map(({ pr, x }) => [sentKey(pr, x.id), pr.sha]));
     sendRepairs(tab, picked.map(({ x }) => x.item));
