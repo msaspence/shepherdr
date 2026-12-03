@@ -242,7 +242,7 @@ export default class ProjectBoard extends View {
       let repo = null;
       for (const cwd of new Set(dirs.filter(Boolean))) {
         repo = cwd;
-        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,latestReviews"], { cwd }).catch(() => null);
+        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews"], { cwd }).catch(() => null);
         if (r?.code === 0) break;
       }
       if (r?.code !== 0) return; // no gh, no repo, offline: keep the last known checks
@@ -259,11 +259,10 @@ export default class ProjectBoard extends View {
         // Changes requested needs action as much as a failed check does, unless checks are running on a commit
         // pushed after the last changes-requested review (the agent has answered it; the checks are what's next).
         const ci = prChecks(pr.statusCheckRollup ?? []);
-        const asked = (pr.latestReviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED").map((v) => v.submittedAt).sort().at(-1);
-        // The rollup is the head commit's, so its earliest start is about when that commit was pushed (asking for
-        // `commits` instead overruns GitHub's GraphQL node limit across 100 PRs and the whole list fails).
-        const pushed = (pr.statusCheckRollup ?? []).map((c) => c.startedAt).filter((d) => d && !d.startsWith("0001")).sort()[0];
-        const answered = ci === "pending" && asked && pushed > asked;
+        // By the reviews' commits, not their times: a bot (CodeRabbit) can submit its review of the old commit after
+        // the new one is pushed.
+        const answered = ci === "pending" && (pr.reviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED")
+          .every((v) => v.commit?.oid && v.commit.oid !== pr.headRefOid);
         const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
         if (!m || !state) continue;
         const key = m[1].toUpperCase();

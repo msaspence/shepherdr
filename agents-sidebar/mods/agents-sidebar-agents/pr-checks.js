@@ -23,6 +23,10 @@ export function prChecks(rollup) {
   return states.includes("failed") ? "failed" : states.includes("pending") ? "pending" : states.length ? "passed" : null;
 }
 
+// Every changes-requested review was of an older commit than the head: a commit has been pushed since. By commit,
+// not time, as a bot (CodeRabbit) can submit its review of the old commit after the new one is pushed.
+export const answeredReviews = (pr) => (pr.reviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED").every((v) => v.commit?.oid && v.commit.oid !== pr.headRefOid);
+
 // { tasks: { [task key]: state }, cwds: { [dir]: state of the PR on dir's branch } } from the first of `dirs` gh can
 // list PRs in; null when none can (keep the last known).
 export async function loadChecks(dirs) {
@@ -31,7 +35,7 @@ export async function loadChecks(dirs) {
   let repo = null;
   for (const cwd of dirs) {
     repo = cwd;
-    r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,latestReviews"], { cwd }).catch(() => null);
+    r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews"], { cwd }).catch(() => null);
     if (r?.code === 0) break;
   }
   if (r?.code !== 0) return null;
@@ -49,9 +53,7 @@ export async function loadChecks(dirs) {
     const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
     const ci = prChecks(pr.statusCheckRollup ?? []);
     // Changes requested counts as failed, unless checks are running on a commit pushed after it (answered).
-    const asked = (pr.latestReviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED").map((v) => v.submittedAt).sort().at(-1);
-    const pushed = (pr.statusCheckRollup ?? []).map((c) => c.startedAt).filter((d) => d && !d.startsWith("0001")).sort()[0];
-    const answered = ci === "pending" && asked && pushed > asked;
+    const answered = ci === "pending" && answeredReviews(pr);
     const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
     if (!state) continue;
     if (byBranch[pr.headRefName] === "merged") delete byBranch[pr.headRefName]; // reopened branch: the open PR
@@ -72,4 +74,6 @@ export async function loadChecks(dirs) {
 export function check() {
   const ok = (c) => ({ __typename: "CheckRun", status: "COMPLETED", conclusion: c });
   if (prChecks([ok("SUCCESS"), ok("FAILURE")]) !== "failed" || prChecks([ok("SUCCESS"), { __typename: "CheckRun", status: "IN_PROGRESS" }]) !== "pending" || prChecks([ok("SUCCESS"), ok("SKIPPED")]) !== "passed" || prChecks([]) !== null) throw new Error("prChecks is wrong");
+  const cr = (oid) => ({ state: "CHANGES_REQUESTED", commit: { oid } });
+  if (!answeredReviews({ headRefOid: "b", reviews: [cr("a")] }) || answeredReviews({ headRefOid: "b", reviews: [cr("a"), cr("b")] })) throw new Error("answeredReviews is wrong");
 }
