@@ -763,12 +763,15 @@ function reviewsMenu(v, pr) {
   }));
 }
 
+// A PR's checks as the Checks row lists them, failing first (Repairs' jumps find a check's row by its place here).
+const CHECK_ORDER = { failed: 0, missing: 1, running: 2, passed: 3, skipped: 4 };
+const sortedChecks = (pr) => [...pr.checks].sort((a, b) => CHECK_ORDER[a.state] - CHECK_ORDER[b.state]);
+
 // Checks, failing first. One with steps (a GitHub Actions job) expands to them, and each step to its output.
 function checksMenu(v, pr) {
   const { t } = v;
   if (!pr.checks.length) return note(t, "No checks");
-  const order = { failed: 0, missing: 1, running: 2, passed: 3, skipped: 4 };
-  return v_flex().gap(1).children([...pr.checks].sort((a, b) => order[a.state] - order[b.state]).map((ch, i) => {
+  return v_flex().gap(1).children(sortedChecks(pr).map((ch, i) => {
     const id = `pr${pr.number}-ck-${i}`;
     const head = (el) => el.child(checkIcon(t, ch.state)).child(avatar(t, ch.avatar, ch.name, 16, 4))
       .child(h_flex().flex_1().min_w(0).gap(6).child(div().min_w(0).truncate().text_size(12.5).child(ch.name))
@@ -1042,20 +1045,42 @@ function repairList(t, pr, s) {
     const seen = new Set();
     const children = requested.flatMap((r) => {
       const open = r.threads.filter((th) => !th.resolved && threadRoot(th));
-      if (!open.length) return r.url ? [{ id: `comment:${r.url}`, icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r) }] : [];
+      if (!open.length) return r.url ? [{ id: `comment:${r.url}`, icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r),
+        go: { row: "reviews", exp: [`pr${pr.number}-rv-${r.login}`] } }] : [];
       return open.map((th) => {
         const item = chatItem(pr, th, false), first = th.comments[0];
-        return { id: item.id, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, sub: th.path ? where(th) : first.login, item };
+        return { id: item.id, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, sub: th.path ? where(th) : first.login, item,
+          go: th.path ? { th } : { row: "comments", exp: [`pr${pr.number}-all-${th.id}`] } };
       });
     }).filter((x) => !seen.has(x.id) && seen.add(x.id));
     out.push(children.length ? { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", children }
-      : { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", item: changesItem(pr) });
+      : { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", item: changesItem(pr), go: { row: "reviews" } });
   }
-  if (s.conflicting) out.push({ key: "conflicts", icon: icon("git-conflict", c.red), label: "Merge conflicts", item: conflictItem(pr, false) });
+  if (s.conflicting) out.push({ key: "conflicts", icon: icon("git-conflict", c.red), label: "Merge conflicts", item: conflictItem(pr, false), go: { row: "conflicts" } });
   if (s.failing) out.push({ key: "checks", icon: icon("triangle-alert", c.red), label: "Failing checks",
-    children: pr.checks.filter((ch) => ch.state === "failed").map((ch) => ({ id: fixId(pr, ch), icon: checkIcon(t, ch.state), label: ch.name,
-      item: { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) } })) });
+    children: sortedChecks(pr).map((ch, i) => [ch, i]).filter(([ch]) => ch.state === "failed").map(([ch, i]) => ({ id: fixId(pr, ch), icon: checkIcon(t, ch.state), label: ch.name,
+      item: { id: fixId(pr, ch), label: ch.name, url: ch.url, prompt: fixPrompt(pr, ch) }, go: { row: "checks", exp: [`pr${pr.number}-ck-${i}`] } })) });
   return out;
+}
+// Clicking a repair shows it: a code comment in the Changes tab at its line; the rest in the PR tab, its row (and
+// item) expanded, or selected when the panel's split. The PR tab's state is its own (ctx.state there), so the jump
+// waits here for its next render (register.render).
+const pendingGo = new Map(); // terminal -> { row, exp }
+function goTo(ctx, pr, go, cx) {
+  const term = ctx.agent?.terminal;
+  if (!term || !go) return;
+  if (go.th) return globalThis.contextPanel?.["changes-shepherdr"]?.goto?.(term, pr.url, go.th.path, go.th.line, go.th.side);
+  pendingGo.set(term, { row: `pr${pr.number}-${go.row}`, exp: go.exp ?? [] });
+  ctx.show(MOD);
+  cx.notify();
+}
+function takeGo(ctx) {
+  const g = pendingGo.get(ctx.agent?.terminal);
+  if (!g) return;
+  pendingGo.delete(ctx.agent.terminal);
+  const exp = (ctx.state.exp ??= {});
+  if (ctx.split) ctx.select(g.row); else exp[g.row] = true;
+  for (const k of g.exp) exp[k] = true;
 }
 const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
   .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr)) })).filter((g) => g.list.length);
@@ -1188,13 +1213,15 @@ function repairsView(ctx, summary) {
       const k = `${pr.number}-${g.key}`, ek = `${summary ? "summary" : "tab"}:${k}`, open = Boolean(g.children) && (summary ? exp[ek] === true : exp[ek] !== false);
       return v_flex()
         .child(h_flex().id(`repair-${k}`).h(30).px(4).gap(8).items_center().rounded(6)
-          .when(Boolean(g.children), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { exp[ek] = !open; cx.notify(); }))
+          .cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { if (g.children) { exp[ek] = !open; cx.notify(); } else goTo(ctx, pr, g.go, cx); })
           .child(markOr(`repair-st-${k}`, pr, leaves(g), checkbox(t, `repair-cb-${k}`, on, toggle(ids, on !== true))))
           .child(g.icon).child(div().flex_1().min_w(0).truncate().child(g.label))
           .when(Boolean(g.children), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(String(g.children.length)))
             .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12)))
           .child(spanner(`repair-fix-${k}`, pr, leaves(g))))
-        .when(open, (el) => el.child(v_flex().pl(22).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center()
+        .when(open, (el) => el.child(v_flex().pl(22).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center().rounded(6)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => goTo(ctx, pr, x.go, cx))
           .child(markOr(`repair-st-${k}-${i}`, pr, [x], checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id)))))
           .child(x.icon)
           .child(v_flex().flex_1().min_w(0).py(3).child(div().truncate().text_size(12.5).child(x.label))
@@ -1248,6 +1275,7 @@ const register = {
   },
   render: (ctx) => {
     const { t } = ctx;
+    takeGo(ctx);
     const e = load(ctx);
     const msg = (text, color = t.muted) => msgLine(text, color);
     if (!ctx.cwd) return msg("No folder");
