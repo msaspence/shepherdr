@@ -1051,12 +1051,14 @@ function repairList(t, pr, s, sent = {}) {
       const open = r.threads.filter((th) => !th.resolved && threadRoot(th));
       if (!open.length) return r.url ? [{ id: `comment:${r.url}`, icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r),
         go: { row: "reviews", exp: [`pr${pr.number}-rv-${r.login}`] } }] : [];
+      // Its id (what's marked sent) holds the reviewer's latest review, so a new review lists it afresh: a thread
+      // sent before it isn't left showing in progress.
       return open.map((th) => {
         const item = chatItem(pr, th, false), first = th.comments[0];
-        return { id: item.id, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, item,
+        return { id: `${item.id}#${r.url}`, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, item,
           go: th.path ? { th } : { row: "comments", exp: [`pr${pr.number}-all-${th.id}`] } };
       });
-    }).filter((x) => !seen.has(x.id) && seen.add(x.id));
+    }).filter((x) => !seen.has(x.item.id) && seen.add(x.item.id));
     out.push(children.length ? { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", children }
       : { key: "changes", icon: icon("file-diff", c.red), label: "Requested changes", item: changesItem(pr), go: { row: "reviews" } });
   }
