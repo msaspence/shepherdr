@@ -1,5 +1,5 @@
-// Open PRs' states by task ID, as the project board's agent rings show them: "failed" (has problems: a failed
-// check, or changes requested not yet answered), "pending" (checks running), "passed" (ready to merge).
+// PRs' states by task ID, as the project board's agent rings show them: "failed" (has problems: a failed
+// check, or changes requested not yet answered), "pending" (checks running), "passed" (ready to merge); "merged" for a recently merged PR with no open one.
 // A copy of project-board's loadChecks (main.js): that's a separate entry, so it can't be imported. Keep them alike.
 
 import { exec } from "herdr";
@@ -9,6 +9,7 @@ export const PR_LOOK = {
   failed: { color: "ansi1", tip: "PR has problems" },
   pending: { color: "ansi4", tip: "PR checks running" },
   passed: { color: "ansi2", tip: "PR ready to merge" },
+  merged: { color: "ansi5", tip: "PR merged" },
 };
 
 // One PR's checks: "failed" if any failed, else "pending" if any are still running, else "passed"; null if it has none.
@@ -27,7 +28,9 @@ export function prChecks(rollup) {
 export async function loadChecks(dirs) {
   dirs = [...new Set(dirs.filter(Boolean))];
   let r = null;
+  let repo = null;
   for (const cwd of dirs) {
+    repo = cwd;
     r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,latestReviews"], { cwd }).catch(() => null);
     if (r?.code === 0) break;
   }
@@ -35,6 +38,13 @@ export async function loadChecks(dirs) {
   const rank = { failed: 3, pending: 2, passed: 1 };
   const checks = {};
   const byBranch = {};
+  // Recently merged PRs, under any open one (a task can have both: an open PR beats a merged one).
+  const merged = await exec("gh", ["pr", "list", "--state", "merged", "--limit", "50", "--json", "title,headRefName"], { cwd: repo }).catch(() => null);
+  for (const pr of merged?.code === 0 ? JSON.parse(merged.stdout) : []) {
+    byBranch[pr.headRefName] ??= "merged";
+    const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
+    if (m) checks[m[1].toUpperCase()] ??= "merged";
+  }
   for (const pr of JSON.parse(r.stdout)) {
     const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
     const ci = prChecks(pr.statusCheckRollup ?? []);
@@ -44,10 +54,11 @@ export async function loadChecks(dirs) {
     const answered = ci === "pending" && asked && pushed > asked;
     const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
     if (!state) continue;
-    byBranch[pr.headRefName] = state;
+    if (byBranch[pr.headRefName] === "merged") delete byBranch[pr.headRefName]; // reopened branch: the open PR
+    byBranch[pr.headRefName] ??= state;
     if (!m) continue;
     const key = m[1].toUpperCase();
-    if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state;
+    if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state; // merged ranks 0: any open state wins
   }
   // Each folder's branch (a worktree each, often), so a PR with no task ID still finds its agent.
   const cwds = {};
