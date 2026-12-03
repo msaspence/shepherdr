@@ -8,6 +8,9 @@ import { openArchive } from "./archive.js";
 import { PR_LOOK, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking } from "herdr";
 
+// A static status mark (idle ring, done dot) the size of the 12px spinner's ring: 11px across, 1.6px stroke.
+const mark11 = () => div().size(11).rounded_full();
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -121,6 +124,7 @@ export default class Agents extends View {
       });
       load();
       cx.timer.every(30000, load);
+      this.loadPrs = load;
     }
   }
 
@@ -280,20 +284,23 @@ export default class Agents extends View {
       const c = t[pr.color];
       const mark = a.pr === "pending"
         ? svg("mods/workspace-chrome/spinner.svg").size(12).text_color(c).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 })
-        : a.status === "done" ? div().size(7).rounded(4).bg(c) : div().size(7).rounded(4).border(1.5).border_color(c);
-      return div().id(`pr-${a.address}`).flex_none().mx(a.pr === "pending" ? 1 : 3).tooltip(pr.tip).child(mark);
+        : a.status === "done" ? mark11().bg(c) : mark11().border(1.6).border_color(c);
+      return div().id(`pr-${a.address}`).flex_none().mx(a.pr === "pending" ? 1 : 1.5).tooltip(pr.tip).child(mark);
     }
     // The faint opacity loop keeps the window repainting fast enough for a smooth spin (see chat/util.js spinner).
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 });
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
     // Idle: a ring; done: a dot.
-    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
+    if (a.status === "idle") return mark11().mx(1.5).flex_none().border(1.6).border_color(t.idle ?? t.dim);
+    return mark11().mx(1.5).flex_none().bg(a.status === "done" ? color : t.dim + "00");
   }
 
   render(cx) {
     const t = theme();
+    // The PR tab fetched a changed answer: load the PR states now, so the two don't disagree until the next poll.
+    const fetched = shared("agents-sidebar.github-pr-fetched");
+    if (this.loadPrs && fetched && fetched !== this.prsFetched) { this.prsFetched = fetched; this.loadPrs(); }
     // The rail draws the full list under drawer.js's veil, so switching fades instead of swapping rows.
     const collapsed = false;
     // Only the active space's agents.

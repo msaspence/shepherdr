@@ -53,6 +53,11 @@ let links = {}, linksText = null;
 let gen = 0; // bumped by invalidate, so a fetch already running when something changed doesn't count as fresh
 const attaching = new Map(); // terminal -> Set of PR URLs attached but not fetched yet
 const REV = "agents-sidebar.github-pr-rev";
+// The sidebar's PR states and this tab's answers poll gh separately, so each nudges the other to fetch when it
+// sees a change, rather than disagreeing for up to a poll (a check finished in one but still running in the other).
+const SIDEBAR = "agents-sidebar.pr-checks"; // agents-sidebar-agents' PR states (its pr-checks.js)
+export const FETCHED = "agents-sidebar.github-pr-fetched"; // bumped when a fetch brings a changed answer
+let sidebarSeen;
 
 // Reads .links.json; true (and every answer stale) when it changed.
 async function readLinks() {
@@ -129,6 +134,9 @@ export function load(ctx) {
   const terminal = ctx.agent?.terminal ?? null;
   if (!cwd) return null;
   prune();
+  const seen = JSON.stringify(shared(SIDEBAR) ?? null);
+  if (sidebarSeen !== undefined && seen !== sidebarSeen) invalidate();
+  sidebarSeen = seen;
   const key = `${terminal}\n${cwd}\n${branch}`;
   let e = entries.get(key);
   if (!e) {
@@ -155,6 +163,7 @@ export function load(ctx) {
         // One that started before a change (a close or merge, say) is stale: keep what's shown, which already
         // has the change, until the refetch below lands. Only take it when there's nothing to show yet.
         if (started === gen || !e.prs) {
+          if (e.prs && JSON.stringify(prs) !== JSON.stringify(e.prs)) setShared(FETCHED, Date.now());
           e.prs = prs;
           e.error = null;
           saveToDisk(key, e.prs);
