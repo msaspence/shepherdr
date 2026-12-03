@@ -281,6 +281,15 @@ export default class ProjectBoard extends View {
     if (!rec) return;
     // Gone since the last check (rememberSessions): a new agent instead.
     cx.spawn(async () => {
+      // A live chat already on this session (matched by its id: the file moves with a chat's worktree): back to it,
+      // not a second chat that can't take it over.
+      const id = rec.sessionFile.split("/").pop();
+      for (const term of terminals()) {
+        const chat = term.state === "live" && term.labels?.["herdr-chat.chat"];
+        if (!chat) continue;
+        const entry = JSON.parse((await readTextFile(`${appHome()}/data/herdr-chat/chats/${chat}.json`).catch(() => null)) || "{}");
+        if (entry.sessionFile?.split("/").pop() === id) return run("agent.focus", { terminal: term.address });
+      }
       const ok = (await exec("test", ["-f", rec.sessionFile]).catch(() => null))?.code === 0
         && (!rec.cwd || (await exec("test", ["-d", rec.cwd]).catch(() => null))?.code === 0);
       if (ok) return this.openSession(task, rec);
