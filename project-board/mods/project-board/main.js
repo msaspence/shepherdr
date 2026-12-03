@@ -29,6 +29,8 @@ const STICKY_SIZE = 22;
 const STICKY_BG = "#fde68a";
 const STICKY_FG = "#3d2f00";
 const isNote = (k) => k.startsWith("note-");
+const SPAWN_KEY = "project-board.spawn"; // space -> { x, y }: the board point new cards are placed around (its center)
+const SPAWN_R = 16; // the spawn marker's radius, board units
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 2.5;
@@ -130,6 +132,8 @@ export default class ProjectBoard extends View {
       this.placeNewCards();
       const [a, b] = this.tasks.map((t) => shared(POS_KEY)[t.key]);
       if (!a || !b || (Math.abs(a.x - b.x) < CARD_W && Math.abs(a.y - b.y) < NEW_CARD_H)) throw new Error("new cards overlap");
+      const sp = this.spawnPoint();
+      if (Math.hypot(a.x + CARD_W / 2 - sp.x, a.y + NEW_CARD_H / 2 - sp.y) > CARD_W + NEW_CARD_H) throw new Error("new cards aren't near the spawn point");
       return;
     }
     // Notes' font: installed once into the user's fonts, where Herdr finds it.
@@ -397,32 +401,58 @@ export default class ProjectBoard extends View {
     setShared(GRID_FROZEN_KEY, true);
   }
 
-  // A card without a position goes no higher than the card ranked just above it (priority, then ID),
-  // in the first free spot, scanning right then down, that overlaps no card already on the board.
+  // Where new cards go: the spawn marker's spot, dragged around the board; by default near the top left.
+  spawnPoint() {
+    return shared(SPAWN_KEY)?.[this.space] ?? { x: 40 + CARD_W / 2, y: 40 + NEW_CARD_H / 2 };
+  }
+
+  // Cards without a position go, highest ranked first, in the free spot nearest the spawn point that overlaps no
+  // card, note or the marker itself (so they ring it rather than cover it).
   placeNewCards() {
     const saved = { ...(shared(POS_KEY) ?? {}) };
     const fresh = this.tasks.filter((t) => !saved[t.key]);
     if (!fresh.length) return;
-    const shown = new Set(this.tasks.map((t) => t.key));
+    const shown = new Set(this.cards().map((t) => t.key));
     const rects = Object.entries(saved)
       .filter(([k]) => shown.has(k))
-      .map(([k, p]) => ({ ...p, h: this.heights[k] ?? NEW_CARD_H }));
-    const hits = (x, y) => rects.some((r) => x < r.x + CARD_W + GAP && r.x < x + CARD_W + GAP && y < r.y + r.h + GAP && r.y < y + NEW_CARD_H + GAP);
+      .map(([k, p]) => ({ ...p, w: CARD_W, h: this.heights[k] ?? NEW_CARD_H }));
+    for (const [k, n] of Object.entries(this.notes())) rects.push({ x: n.x, y: n.y, w: this.width(k), h: this.height(k) });
+    const s = this.spawnPoint();
+    rects.push({ x: s.x - SPAWN_R, y: s.y - SPAWN_R, w: 2 * SPAWN_R, h: 2 * SPAWN_R });
+    const hits = (x, y) => rects.some((r) => x < r.x + r.w + GAP && r.x < x + CARD_W + GAP && y < r.y + r.h + GAP && r.y < y + NEW_CARD_H + GAP);
+    const [x0, y0] = [s.x - CARD_W / 2, s.y - NEW_CARD_H / 2];
     for (const task of fresh) {
-      const above = this.tasks.slice(0, this.tasks.indexOf(task)).reverse().find((t) => saved[t.key]);
-      const top = above ? saved[above.key].y : 40;
-      const left = Math.min(40, ...rects.map((r) => r.x));
-      // ponytail: brute-force scan, fine for a board of tens of cards
-      search: for (let y = top; ; y += GAP) {
-        for (let x = left; x < left + 6 * (CARD_W + GAP); x += CARD_W + GAP) {
-          if (hits(x, y)) continue;
-          saved[task.key] = { x, y };
-          rects.push({ x, y, h: NEW_CARD_H });
-          break search;
-        }
-      }
+      // Nowhere free near the spawn point: under everything.
+      const [dx, dy] = spawnOffsets().find(([dx, dy]) => !hits(x0 + dx, y0 + dy)) ?? [0, Math.max(...rects.map((r) => r.y + r.h)) + GAP - y0];
+      saved[task.key] = { x: Math.round(x0 + dx), y: Math.round(y0 + dy) };
+      rects.push({ ...saved[task.key], w: CARD_W, h: NEW_CARD_H });
     }
     setShared(POS_KEY, saved);
+  }
+
+  // The spawn marker: drag it to where new cards should appear.
+  spawnMarker(t, ox, oy, z) {
+    const s = this.spawnDrag ?? this.spawnPoint();
+    const r = SPAWN_R * z;
+    return div().id("spawn").absolute().left(s.x * z + ox - r).top(s.y * z + oy - r).size(2 * r)
+      .flex().items_center().justify_center().rounded_full().bg(t.canvas)
+      .map((el) => (this.spawnDrag ? el.cursor_grabbing() : el.cursor_grab()))
+      .tooltip("New cards appear here")
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        this.focus.focus();
+        this.spawnDrag = { x: s.x, y: s.y, dx: e.local_position.x / z - SPAWN_R, dy: e.local_position.y / z - SPAWN_R };
+        cx.notify();
+      })
+      .child(svg("mods/project-board/dotted-ring.svg").absolute().size_full().text_color(t.accent))
+      .child(svg("mods/project-board/icons/plus.svg").size(12 * z).text_color(t.accent));
+  }
+
+  dropSpawn() {
+    if (!this.spawnDrag) return;
+    const { x, y } = this.spawnDrag;
+    this.spawnDrag = null;
+    setShared(SPAWN_KEY, { ...(shared(SPAWN_KEY) ?? {}), [this.space]: { x: Math.round(x), y: Math.round(y) } });
   }
 
   agentsByTask() {
@@ -653,7 +683,7 @@ export default class ProjectBoard extends View {
         this.size = size;
         cx.notify();
       })
-      .when(Boolean(this.drag), (el) => el.cursor_grabbing())
+      .when(Boolean(this.drag || this.spawnDrag), (el) => el.cursor_grabbing())
       .when(this.tool === "text", (el) => el.cursor_text())
       .when(this.tool === "sticky" || this.tool === "card", (el) => el.cursor_crosshair())
       .track_focus(this.focus)
@@ -692,6 +722,11 @@ export default class ProjectBoard extends View {
         cx.notify();
       })
       .on_mouse_move((e, cx) => {
+        if (this.spawnDrag) {
+          this.spawnDrag.x = (e.local_position.x - ox) / z - this.spawnDrag.dx;
+          this.spawnDrag.y = (e.local_position.y - oy) / z - this.spawnDrag.dy;
+          return cx.notify();
+        }
         if (this.marquee) {
           this.marquee.x1 = e.local_position.x;
           this.marquee.y1 = e.local_position.y;
@@ -725,12 +760,14 @@ export default class ProjectBoard extends View {
       })
       .on_mouse_up("left", (_e, cx) => {
         this.endMarquee(pos, h);
+        this.dropSpawn();
         this.drop(cx);
         cx.notify();
       })
       .on_hover((hovered, cx) => {
         if (hovered) return;
         this.marquee = null;
+        this.dropSpawn();
         this.drop(cx);
         cx.notify();
       })
@@ -759,6 +796,7 @@ export default class ProjectBoard extends View {
       )
       // After the cards, so notes stuck on a card sit over it.
       .children(Object.entries(this.notes()).map(([k, n]) => this.note(t, k, n, pos[k])))
+      .child(this.spawnMarker(t, ox, oy, z))
       .when(Boolean(this.marquee), (el) => {
         const m = this.marquee;
         return el.child(
@@ -1309,6 +1347,16 @@ function statusLook(t, a, checks) {
     : checks === "passed" ? [t.ansi2, false]
     : checks === "merged" ? [t.ansi5, false]
     : [t[a.status] ?? t.accent, false];
+}
+
+// Offsets on a GAP grid, nearest first: the spots tried around the spawn point.
+// A fixed ±80-step square (about ±1900 board px), sorted once; a ring-by-ring search if boards outgrow it.
+let SPAWN_OFFSETS;
+function spawnOffsets() {
+  if (SPAWN_OFFSETS) return SPAWN_OFFSETS;
+  const out = [];
+  for (let i = -80; i <= 80; i++) for (let j = -80; j <= 80; j++) out.push([i * GAP, j * GAP]);
+  return (SPAWN_OFFSETS = out.sort((a, b) => a[0] ** 2 + a[1] ** 2 - b[0] ** 2 - b[1] ** 2));
 }
 
 const SNAP_GAP = 20; // board px between cards brought up side by side
