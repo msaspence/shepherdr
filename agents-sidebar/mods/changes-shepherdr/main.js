@@ -332,8 +332,13 @@ class Changes {
     this.setDiff(null, []);
   }
 
-  get scope() { return this.prefs.scope ?? "base"; } // against the base branch; unstaged when there is none
-  set scope(v) { this.prefs.scope = v; }
+  // The picked scope, else against the base branch; one not on offer (yet) falls back without being saved, so a
+  // refresh before the base branch is known doesn't stick this agent on Unstaged.
+  get scope() {
+    const has = (id) => this.options.some((o) => o.id === id), s = this.prefs.scopePick ?? "base";
+    return !this.options.length || has(s) ? s : has("base") ? "base" : this.options[0].id;
+  }
+  set scope(v) { this.prefs.scopePick = v; }
   get mode() { return this.prefs.mode ?? "unified"; } // or "split"
   set mode(v) { this.prefs.mode = v; }
 
@@ -404,8 +409,7 @@ class Changes {
             label: pr.state === "OPEN" ? pr.title : `${pr.title} (${pr.state.toLowerCase()})` })),
           ...commits.map((c) => ({ id: `commit:${c.hash}`, group: "commits", a: c.parent, b: c.hash, short: c.short, label: c.subject })),
         ];
-        const opt = this.options.find((o) => o.id === this.scope) ?? this.options[0];
-        this.scope = opt.id;
+        const opt = this.options.find((o) => o.id === this.scope);
         // A PR's files come from its patch; every other scope is `git diff a b`.
         let tree, a, b, key, patch;
         if (opt.pr) {
