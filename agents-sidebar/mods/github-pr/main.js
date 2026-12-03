@@ -685,8 +685,8 @@ function statusMenu(v, pr, s) {
   return v_flex().gap(4)
     .child(header(mark, s.ready ? "Ready to merge" : "Merging is blocked", sub))
     .child(v_flex().pl(48).pr(6).pb(4).gap(4)
-      .when(Boolean(pr.autoMerge), (el) => el.child(h_flex().gap(6).items_center().text_size(12).text_color(t.muted)
-        .child(icon("clock-hands", c.green, 12))
+      .when(Boolean(pr.autoMerge), (el) => el.child(h_flex().mb(6).gap(6).items_center().text_size(12).text_color(t.muted)
+        .child(icon("git-merge", c.green, 12))
         .child(div().flex_1().min_w(0).child(`Auto-merge enabled: ${METHODS[pr.autoMerge] ?? "merges"} once all requirements are met`))))
       .child(h_flex().child(action))
       // Closing is the quiet, destructive option: a grey button with red text and icon, set apart from the merge button by a rule.
