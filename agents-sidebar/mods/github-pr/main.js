@@ -1049,7 +1049,7 @@ function repairList(t, pr, s) {
         go: { row: "reviews", exp: [`pr${pr.number}-rv-${r.login}`] } }] : [];
       return open.map((th) => {
         const item = chatItem(pr, th, false), first = th.comments[0];
-        return { id: item.id, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, sub: th.path ? where(th) : first.login, item,
+        return { id: item.id, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, item,
           go: th.path ? { th } : { row: "comments", exp: [`pr${pr.number}-all-${th.id}`] } };
       });
     }).filter((x) => !seen.has(x.id) && seen.add(x.id));
@@ -1229,8 +1229,7 @@ function repairsView(ctx, summary) {
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => goTo(ctx, pr, x.go, cx))
           .child(markOr(`repair-st-${k}-${i}`, pr, [x], checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id)))))
           .child(x.icon)
-          .child(v_flex().flex_1().min_w(0).py(3).child(div().truncate().text_size(12.5).child(x.label))
-            .when(Boolean(x.sub), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(x.sub))))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(x.label))
           .child(spanner(`repair-fix-${k}-${i}`, pr, [x]))))));
     })));
   const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves).filter((x) => !off.has(x.id)).map((x) => ({ pr, x })));
