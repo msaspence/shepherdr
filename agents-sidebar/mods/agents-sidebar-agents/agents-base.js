@@ -117,12 +117,15 @@ export default class Agents extends View {
     }
   }
 
-  // An idle or done agent's task's open PR state (see pr-checks.js), matched as the board does: the task attached
+  // An idle or done agent's open PR state (see pr-checks.js): the PR on its folder's branch, else as the board matches: the task attached
   // in the board's Task tab, else a task ID in its pane, tab, title, branch or space name.
-  prOf(a, branch, terminalOf) {
-    const checks = shared(PR_KEY);
+  // The PR on the agent's folder's branch comes first.
+  prOf(a, branch, paneOf) {
+    const { tasks: checks, cwds } = shared(PR_KEY) ?? {};
     if (!checks || a.pending) return null;
-    const key = shared("project-board.attached")?.[terminalOf.get(a.pane)];
+    const pane = paneOf.get(a.pane);
+    if (cwds?.[pane?.cwd]) return cwds[pane.cwd];
+    const key = shared("project-board.attached")?.[pane?.terminal];
     if (key != null) return checks[key] ?? null;
     const m = [a.pane_name, a.tab_name, a.title, branch, a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
     return m ? checks[m[1].toUpperCase()] ?? null : null;
@@ -310,8 +313,8 @@ export default class Agents extends View {
         pane_name: p.name, seq: 0, pinned: false, focused: p.focused, pending: true,
       });
     }
-    const terminalOf = new Map(allPanes.map((p) => [p.pane, p.terminal]));
-    list = list.map((a) => ({ ...a, pr: this.prOf(a, activeSpaceInfo?.branch ?? "", terminalOf) }));
+    const paneOf = new Map(allPanes.map((p) => [p.pane, p]));
+    list = list.map((a) => ({ ...a, pr: this.prOf(a, activeSpaceInfo?.branch ?? "", paneOf) }));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.agentsByAddr = new Map(list.map((a) => [a.address, a]));
     const all = terminals();

@@ -49,8 +49,8 @@ padding), so the rail is the same rows with the labels hidden.
 ## How it behaves
 
 - **Agent status:** working is a spinning ring (`working`), blocked a `!` badge (`blocked`), done a
-  filled dot (`done`), idle an outlined dot. An idle or done agent whose task (by ID, as the project board
-  matches it) has an open PR takes the board's PR colors instead, with a tooltip: has problems `ansi1`,
+  filled dot (`done`), idle an outlined dot. An idle or done agent with an open PR (on its folder's branch, else
+  its task's by ID as the project board matches it) takes the board's PR colors instead, with a tooltip: has problems `ansi1`,
   checks running a spinner in `ansi4`, ready to merge `ansi2` (`pr-checks.js`, `gh pr list` every 30s). Sub-agents nest under their parent with tree lines; a
   parent's fold chevron shows how many and the most urgent state when folded.
 - **Agents:** click a row to show it in the work area. Double-click or right-click renames it in place

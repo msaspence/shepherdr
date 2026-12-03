@@ -22,16 +22,19 @@ export function prChecks(rollup) {
   return states.includes("failed") ? "failed" : states.includes("pending") ? "pending" : states.length ? "passed" : null;
 }
 
-// { [task key]: state } from the first of `dirs` gh can list PRs in; null when none can (keep the last known).
+// { tasks: { [task key]: state }, cwds: { [dir]: state of the PR on dir's branch } } from the first of `dirs` gh can
+// list PRs in; null when none can (keep the last known).
 export async function loadChecks(dirs) {
+  dirs = [...new Set(dirs.filter(Boolean))];
   let r = null;
-  for (const cwd of new Set(dirs.filter(Boolean))) {
+  for (const cwd of dirs) {
     r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,latestReviews"], { cwd }).catch(() => null);
     if (r?.code === 0) break;
   }
   if (r?.code !== 0) return null;
   const rank = { failed: 3, pending: 2, passed: 1 };
   const checks = {};
+  const byBranch = {};
   for (const pr of JSON.parse(r.stdout)) {
     const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
     const ci = prChecks(pr.statusCheckRollup ?? []);
@@ -40,11 +43,19 @@ export async function loadChecks(dirs) {
     const pushed = (pr.statusCheckRollup ?? []).map((c) => c.startedAt).filter((d) => d && !d.startsWith("0001")).sort()[0];
     const answered = ci === "pending" && asked && pushed > asked;
     const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
-    if (!m || !state) continue;
+    if (!state) continue;
+    byBranch[pr.headRefName] = state;
+    if (!m) continue;
     const key = m[1].toUpperCase();
     if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state;
   }
-  return checks;
+  // Each folder's branch (a worktree each, often), so a PR with no task ID still finds its agent.
+  const cwds = {};
+  for (const cwd of dirs) {
+    const b = (await exec("git", ["branch", "--show-current"], { cwd }).catch(() => null))?.stdout?.trim();
+    if (b && byBranch[b]) cwds[cwd] = byBranch[b];
+  }
+  return { tasks: checks, cwds };
 }
 
 export function check() {
