@@ -5,6 +5,7 @@ import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { ATTACHED, AttachDialog, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
+import { addDraft, check as checkDraft, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -44,11 +45,13 @@ function removeFromBoard(keys) {
   for (const k of keys.filter(isNote)) delete notes[k];
   if (keys.some(isNote)) setShared(NOTES_KEY, notes);
   keys = keys.filter((k) => !isNote(k));
+  if (keys.some(isDraft)) removeDrafts(keys.filter(isDraft));
   if (!keys.length) return;
   const pos = { ...(shared(POS_KEY) ?? {}) };
   for (const k of keys) delete pos[k];
   setShared(POS_KEY, pos);
-  setShared(REMOVED_KEY, { ...(shared(REMOVED_KEY) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
+  keys = keys.filter((k) => !isDraft(k));
+  if (keys.length) setShared(REMOVED_KEY, { ...(shared(REMOVED_KEY) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
 }
 
 // One PR's checks: "failed" if any failed, else "pending" if any are still running, else "passed"; null if it has none.
@@ -115,6 +118,7 @@ export default class ProjectBoard extends View {
       this.hovered = "OI-1";
       for (const p of Object.values(providers)) p.check?.();
       checkPanel();
+      checkDraft();
       checkBranch();
       this.provider = providers.notion;
       const ok = (c) => ({ __typename: "CheckRun", status: "COMPLETED", conclusion: c });
@@ -326,10 +330,15 @@ export default class ProjectBoard extends View {
     });
   }
 
+  // The provider's tasks and this space's draft cards (draft.js).
+  cards() {
+    return [...this.tasks, ...draftTasks(this.space)];
+  }
+
   positions() {
     const saved = shared(POS_KEY) ?? {};
     const pos = {};
-    this.tasks.forEach((t, i) => {
+    this.cards().forEach((t, i) => {
       pos[t.key] = saved[t.key] ?? { x: 40 + (i % 4) * (CARD_W + 50), y: 40 + Math.floor(i / 4) * (CARD_H + 70) };
     });
     for (const [k, n] of Object.entries(this.notes())) pos[k] = { x: n.x, y: n.y };
@@ -527,7 +536,8 @@ export default class ProjectBoard extends View {
       return this.message(t, `${this.provider?.name ?? "Project board"}: ${this.error}`, this.provider?.setupHint ?? `Check ~/.config/herdr-app/${CONFIG}`)
         .child(this.setupButton(t, "Set up again"));
     this.pruneRemoved();
-    if (!this.tasks.length) return this.message(t, "No tasks yet", "Loading tasks…");
+    const cards = this.cards();
+    if (!cards.length) return this.message(t, "No tasks yet", "Loading tasks…");
 
     const { x: ox, y: oy, z } = this.view;
     const world = this.positions();
@@ -545,7 +555,7 @@ export default class ProjectBoard extends View {
       Math.max(pos[a].x, pos[b].x) + CARD_W * z, Math.max(pos[a].y + h(a), pos[b].y + h(b)));
 
     const layers = [];
-    for (const task of this.tasks)
+    for (const task of cards)
       for (const b of task.blockedBy) if (byPage[b] && spanOn(byPage[b].key, task.key)) layers.push(this.arrow(pos[byPage[b].key], h(byPage[b].key), pos[task.key], h(task.key), t.muted));
     const now = Date.now();
     for (const { pair, at } of this.links) {
@@ -554,7 +564,7 @@ export default class ProjectBoard extends View {
     }
 
     // The side panel is the board's sibling, so its keys and mouse don't reach the board's handlers.
-    return div().relative().size_full().child(this.renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers }))
+    return div().relative().size_full().child(this.renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers, cards }))
       .when(Boolean(this.side), (el) => el.child(this.renderSide(t, cx)))
       .when(Boolean(this.sideDrag), (el) => el.cursor_col_resize()
         .on_mouse_move((e, cx) => {
@@ -570,12 +580,13 @@ export default class ProjectBoard extends View {
     const { key, state } = this.side;
     const w = (this.sideW ??= shared(SIDE_W_KEY) ?? 480);
     const ctx = { t, cx, task: key, space: this.space, state, width: w, split: false, show: () => {},
-      scrollToEnd: () => this.sideScroll.scroll_to_item(2) }; // the spacer after the page
+      scrollToEnd: () => this.sideScroll.scroll_to_item(2), // the spacer after the page
+      created: (k, cx) => this.draftCreated(key, k, cx) };
     return v_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
       .child(v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
         // Lined up with the page's text, which is inset 4px; the right side clears the close button.
-        .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(key))
-        .child(taskPage(ctx)).child(div().h(8).flex_none()))
+        .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
+        .child(isDraft(key) ? draftPage(ctx) : taskPage(ctx)).child(div().h(8).flex_none()))
       // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
       .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = true; cx.notify(); }))
@@ -586,12 +597,38 @@ export default class ProjectBoard extends View {
         .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)));
   }
 
+  // Shows a card in the side panel (from an event handler: a draft's text fields are made here).
+  openSide(key, cx) {
+    if (isDraft(key)) openDraft(key);
+    this.side = { key, state: {} };
+    cx.notify();
+  }
+
+  // The card tool: a draft card where the board was pressed, open in the side panel to write in.
+  addDraft(x, y, cx) {
+    const key = addDraft(this.space);
+    setShared(POS_KEY, { ...(shared(POS_KEY) ?? {}), [key]: { x: Math.round(x), y: Math.round(y) } });
+    this.openSide(key, cx);
+  }
+
+  // A draft became a Notion task: its card's spot goes to the task (shown once the board reloads), and the side
+  // panel shows the task.
+  draftCreated(draft, key, cx) {
+    const pos = { ...(shared(POS_KEY) ?? {}) };
+    if (key && pos[draft]) pos[key] = pos[draft];
+    delete pos[draft];
+    setShared(POS_KEY, pos);
+    this.side = key ? { key, state: {} } : null;
+    setShared(REV_KEY, Date.now()); // reload now
+    cx.notify();
+  }
+
   // Whether a board event's pointer is over the side panel (which sits over the board, so the board sees it too).
   overSide(e) {
     return Boolean(this.side && this.size && (e.local_position?.x ?? 0) > this.size.width / (settings()?.zoom || 1) - this.sideW);
   }
 
-  renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers }) {
+  renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers, cards }) {
     return div()
       .id("board")
       .relative()
@@ -604,7 +641,7 @@ export default class ProjectBoard extends View {
       })
       .when(Boolean(this.drag), (el) => el.cursor_grabbing())
       .when(this.tool === "text", (el) => el.cursor_text())
-      .when(this.tool === "sticky", (el) => el.cursor_crosshair())
+      .when(this.tool === "sticky" || this.tool === "card", (el) => el.cursor_crosshair())
       .track_focus(this.focus)
       .on_key_down((e, cx) => {
         if (e.keystroke === "escape") {
@@ -612,9 +649,9 @@ export default class ProjectBoard extends View {
           this.tool = null;
           return cx.notify();
         }
-        // Tools: T writes text, S or P (post-it) places a sticky note, V is the pointer.
-        if (!this.editing && ["t", "s", "p", "v"].includes(e.keystroke)) {
-          this.tool = { t: "text", s: "sticky", p: "sticky" }[e.keystroke] ?? null;
+        // Tools: T writes text, S or P (post-it) places a sticky note, C a draft card, V is the pointer.
+        if (!this.editing && ["t", "s", "p", "c", "v"].includes(e.keystroke)) {
+          this.tool = { t: "text", s: "sticky", p: "sticky", c: "card" }[e.keystroke] ?? null;
           return cx.notify();
         }
         if (this.editing || !["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
@@ -625,6 +662,10 @@ export default class ProjectBoard extends View {
       .on_mouse_down("left", (e, cx) => {
         const at = e.local_position ?? { x: 0, y: 0 };
         // The text or sticky tool: a note where the board was pressed; then back to selecting.
+        if (this.tool === "card") {
+          this.tool = null;
+          return this.addDraft((at.x - ox) / z, (at.y - oy) / z, cx);
+        }
         if (this.tool) {
           const sticky = this.tool === "sticky";
           this.tool = null;
@@ -694,7 +735,7 @@ export default class ProjectBoard extends View {
       )
       .children(layers)
       .children(
-        this.tasks.filter((task) => cardOn(task.key)).flatMap((task) => [
+        cards.filter((task) => cardOn(task.key)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
         ])
@@ -738,6 +779,11 @@ export default class ProjectBoard extends View {
               (cx) => { this.tool = "sticky"; this.focus.focus(); cx.notify(); })
           )
           .child(
+            this.cardButton(t, (n) => n * 1.2, "card-tool",
+              svg("mods/project-board/icons/plus.svg").size(13).text_color(this.tool === "card" ? t.accent : t.foreground),
+              (cx) => { this.tool = "card"; this.focus.focus(); cx.notify(); })
+          )
+          .child(
             this.cardButton(t, (n) => n * 1.2, "settings", svg("mods/workspace-chrome/settings.svg").size(16).text_color(t.foreground), () =>
               openOverlay({ mod: "project-board", kind: "dialog", width: 440, height: 400,
                 props: { variant: "settings", space: this.space, spaceName: this.spaceName } }))
@@ -771,7 +817,7 @@ export default class ProjectBoard extends View {
     if (!m) return;
     this.marquee = null;
     const [l, r, t, b] = [Math.min(m.x0, m.x1), Math.max(m.x0, m.x1), Math.min(m.y0, m.y1), Math.max(m.y0, m.y1)];
-    const hit = [...this.tasks.map((task) => task.key), ...Object.keys(this.notes())].filter((k) => {
+    const hit = [...this.cards().map((task) => task.key), ...Object.keys(this.notes())].filter((k) => {
       const p = pos[k];
       return p && p.x < r && l < p.x + this.width(k) * this.view.z && p.y < b && t < p.y + h(k);
     });
@@ -866,7 +912,7 @@ export default class ProjectBoard extends View {
         openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 200, height: 38, props: { variant: "card", keys } });
       })
       .on_mouse_down("left", (e, cx) => this.press(task.key, e, cx))
-      .on_click((e, cx) => e.click_count >= 2 && this.provider?.open(task))
+      .on_click((e, cx) => e.click_count >= 2 && (task.draft ? this.openSide(task.key, cx) : this.provider?.open(task)))
       .child(
         h_flex()
           .gap(u(8))
@@ -878,7 +924,7 @@ export default class ProjectBoard extends View {
         h_flex()
           .gap(u(8))
           .items_center()
-          .child(div().text_size(u(12)).text_color(t.dim).child(task.key))
+          .child(div().text_size(u(12)).text_color(t.dim).child(task.draft ? "Draft" : task.key))
           .when(Boolean(task.status), (el) => el.child(statusPill(t, u, task.status)))
       )
       .child(
@@ -909,7 +955,7 @@ export default class ProjectBoard extends View {
             .top(u(8))
             .right(u(8))
             .gap(u(4))
-            .child(this.cardButton(t, u, `open-${task.key}`, svg("mods/workspace-chrome/panel-right.svg").size(u(14)).text_color(t.foreground), (cx) => { this.side = { key: task.key, state: {} }; cx.notify(); }))
+            .child(this.cardButton(t, u, `open-${task.key}`, svg("mods/workspace-chrome/panel-right.svg").size(u(14)).text_color(t.foreground), (cx) => this.openSide(task.key, cx)))
         )
       );
   }
@@ -1057,7 +1103,9 @@ export default class ProjectBoard extends View {
       .left(p.x + u(CARD_W) + u(5) - u(22))
       .top(p.y + this.height(task.key) * z + u(5) - u(22))
       .child(
-        top
+        task.draft
+          ? this.notionAvatar(t, task, u, dragging)
+          : top
           ? div().on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); list(); })
             .child(top.archived
               ? this.closedAvatar(t, `archived-${top.address}`, u, this.checks[task.key], () => run("pane.focus", { pane: top.pane })) // unarchives it
@@ -1123,6 +1171,26 @@ export default class ProjectBoard extends View {
       })
       .child(svg("mods/project-board/dotted-ring.svg").absolute().size_full().text_color(t.muted))
       .child(image("icons/claude.svg").size(u(12)));
+  }
+
+  // A draft card's corner: the no-agent avatar's look with Notion's icon; it opens the draft and starts turning it
+  // into a Notion task.
+  notionAvatar(t, task, u, dragging) {
+    const shown = dragging || this.hovered === task.key || this.startHovered === task.key;
+    return div().id(`notion-${task.key}`).relative().size(u(22)).flex().items_center().justify_center().rounded_full()
+      .bg(t.background).cursor_pointer().opacity(shown ? 1 : 0)
+      .on_hover((hovered, cx) => {
+        this.startHovered = hovered ? task.key : this.startHovered === task.key ? null : this.startHovered;
+        cx.notify();
+      })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.openSide(task.key, cx);
+        startConversion(task.key, cx);
+      })
+      .child(svg("mods/project-board/dotted-ring.svg").absolute().size_full().text_color(t.muted))
+      .child(svg("mods/project-board/notion.svg").size(u(11)).text_color(t.foreground));
   }
 
   // The ring shows the most pressing of: working (yellow spinner), starting (grey spinner), blocked, then the task's

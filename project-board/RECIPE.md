@@ -67,6 +67,19 @@ month calendar. The page's comments are listed under its text, oldest first, wit
 latest thread, posted under your name (needs the Notion connection's comment capabilities; comments on blocks
 aren't shown).
 
+## Draft cards
+
+`draft.js`. The card tool (**C**, or the toolbar's +) places a draft card where you click: a card in no project
+tool, with just a title and a description, written in the side panel. Its corner shows a Notion icon where an agent
+would be, with the same dotted ring as the no-agent button. Click it, or **Create in Notion** in the side panel, to open
+the draft and start a conversion chat below it. The chat is a headless Claude Code session (`claude -p`, one run per
+turn, resumed with `--session-id`/`--resume`, read-only tools in the space's folder, no MCP), so it never shows up
+in the agents list. It's given the card and the space's first Notion database's fields and options, asks about
+anything missing, contradictory or ambiguous, and then proposes the task as a ```` ```task ```` JSON block. That
+shows as a card with a **Create task** button. Creating the task fills the fields (assigned to you unless people were
+named) and writes the body as one block per line. The draft is removed and its spot on the board goes to the new
+task. Drafts are kept in shared `project-board.drafts`, chat included. Removing one from the board deletes it.
+
 ## State
 
 Shared keys `project-board.pos` (card positions), `.view` (pan and zoom), `.sessions` (each task's

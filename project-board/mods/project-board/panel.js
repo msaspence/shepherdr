@@ -103,7 +103,7 @@ const toRich = (runs) => runs.flatMap((r) => (r.text.match(/[\s\S]{1,2000}/g) ??
   annotations: { bold: r.bold, italic: r.italic, strikethrough: r.strike, code: r.code, underline: false, color: "default" },
 })));
 const plain = (rich = []) => rich.map((r) => r.plain_text).join("");
-const plainRich = (text) => toRich(text ? [{ text, bold: false, italic: false, strike: false, code: false, link: null }] : []);
+export const plainRich = (text) => toRich(text ? [{ text, bold: false, italic: false, strike: false, code: false, link: null }] : []);
 
 // ---- Loading ----
 
@@ -153,7 +153,7 @@ function load(ctx) {
 }
 
 // The Notion configs to look in: space's first, then every other space's.
-async function configsFor(space) {
+export async function configsFor(space) {
   const { all } = await readConfig();
   return [all[space], ...Object.values(all)].filter((c, i, a) => c?.provider === "notion" && a.indexOf(c) === i);
 }
@@ -691,10 +691,16 @@ function saveBlockText(e, b, md, cx) {
   });
 }
 
+// One line of Markdown as a Notion block, its type from a leading shortcut ("# ", "- ", "[] " and so on).
+export function mdBlock(md) {
+  const [prefix, type] = SHORTCUTS.find(([p]) => md.startsWith(p)) ?? ["", "paragraph"];
+  return { object: "block", type, [type]: { rich_text: toRich(fromMd(md.slice(prefix.length))) } };
+}
+
 function addBlock(e, md, cx) {
   if (!md.trim()) return;
-  const [prefix, type] = SHORTCUTS.find(([p]) => md.startsWith(p)) ?? ["", "paragraph"];
-  const block = { object: "block", type, [type]: { rich_text: toRich(fromMd(md.slice(prefix.length))) } };
+  const block = mdBlock(md);
+  const type = block.type;
   const placeholder = { ...block, id: `new-${Date.now()}` };
   placeholder[type].rich_text = placeholder[type].rich_text.map((r) => ({ ...r, plain_text: r.text.content }));
   e.blocks.push(placeholder);

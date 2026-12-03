@@ -1060,9 +1060,9 @@ function repairList(t, pr, s) {
 const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
   .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr)) })).filter((g) => g.list.length);
 
-// A checkbox, outlined: on, off, or "some" (a group with some of its items ticked).
+// A checkbox, outlined in the muted input colour, its tick or dash in the foreground: on, off, or "some" (a group with some of its items ticked).
 const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3)
-  .cursor_pointer().border_1().border_color(on ? t.foreground : t.input)
+  .cursor_pointer().border_1().border_color(t.input)
   .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
   .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.foreground) : on ? icon("check", t.foreground, 11) : div()));
 
