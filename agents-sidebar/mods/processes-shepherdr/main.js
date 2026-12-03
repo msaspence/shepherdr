@@ -6,13 +6,14 @@
 // wide, under the row when narrow); a Summary row opens the tab with it selected. Right-click: kill it, or open it in the browser.
 // How: Claude Code runs each command as `zsh -c '… eval '<cmd>' …'` with stdout to a task file; those wrappers under
 // the agent's terminal are the list, lsof finds their output file and listening ports, and the session transcript
-// beside that file (~/.claude/projects/<project>/<session>.jsonl) has the description. Local machine only; other
-// agents' commands (not wrapped this way) aren't listed.
+// beside that file (~/.claude/projects/<project>/<session>.jsonl) has the description. Terminals the agent started
+// with `hc run` (its parent) that aren't agents are listed too: titled by their name, output from `hc read`, killed
+// with `hc kill`. Local machine only; other agents' commands (not wrapped this way) aren't listed.
 // Copies: the right-click menu (props.variant "menu") and the panel's 1px loader window.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { readFile } from "fs/promises";
-import { checking, closeOverlay, exec, hc, home, openOverlay, props, settings, theme } from "herdr";
+import { checking, closeOverlay, exec, hc, home, openOverlay, props, settings, terminals, theme } from "herdr";
 
 const MOD = "processes-shepherdr";
 const POLL = 3000;
@@ -45,10 +46,14 @@ export function listening(text) {
   return ports;
 }
 
-const SNAP = "ps -A -o pid=,ppid=,pgid=,command=; echo ---; lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null; true";
-// One table for every panel: { at, busy, ps: pid -> { pid, ppid, pgid, cmd }, kids: pid -> [pid], ports }.
+const SNAP = "ps -A -o pid=,ppid=,pgid=,etime=,command=; echo ---; lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null; true";
+// ps's elapsed time ([[dd-]hh:]mm:ss) in seconds.
+export const seconds = (e) => e.split(/[-:]/).map(Number).reverse().reduce((s, n, i) => s + n * [1, 60, 3600, 86400][i], 0);
+
+// One table for every panel: { at, busy, ps: pid -> { pid, ppid, pgid, age, cmd }, kids: pid -> [pid], ports }.
 let snap = { at: 0, busy: false, ps: new Map(), kids: new Map(), ports: new Map() };
-const roots = new Map(); // agent terminal -> its program's pid
+const roots = new Map(); // terminal (an agent, or one it started) -> its program's pid
+const argvs = new Map(); // terminal -> its argv
 const wanted = new Set(); // agent terminals any panel has asked about
 const outputs = new Map(); // wrapper pid -> its stdout file, or null when it isn't a file
 const cwds = new Map(); // pid (a wrapper or a process under one) -> its folder now (a command's `cd` moves it)
@@ -61,9 +66,9 @@ async function refresh(terms) {
   const [table, socks = ""] = r.stdout.split("\n---\n");
   const ps = new Map(), kids = new Map();
   for (const l of table.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)$/.exec(l);
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s(.*)$/.exec(l);
     if (!m) continue;
-    const p = { pid: +m[1], ppid: +m[2], pgid: +m[3], cmd: m[4] };
+    const p = { pid: +m[1], ppid: +m[2], pgid: +m[3], age: seconds(m[4]), cmd: m[5] };
     ps.set(p.pid, p);
     (kids.get(p.ppid) ?? kids.set(p.ppid, []).get(p.ppid)).push(p.pid);
   }
@@ -71,7 +76,12 @@ async function refresh(terms) {
   for (const term of terms) {
     if (roots.has(term) && ps.has(roots.get(term))) continue;
     const g = await hc(["get", term, "--json"]).catch(() => null);
-    try { roots.set(term, JSON.parse(g?.stdout ?? "").pid); } catch {}
+    try {
+      const j = JSON.parse(g?.stdout ?? "");
+      if (j.state !== "live") { wanted.delete(term); roots.delete(term); argvs.delete(term); continue; }
+      roots.set(term, j.pid);
+      argvs.set(term, j.argv ?? []);
+    } catch {}
   }
   // Each wrapper's stdout file (its fd 1), and its and its processes' folders.
   const under = (pid) => [pid, ...(kids.get(pid) ?? []).flatMap(under)];
@@ -281,11 +291,17 @@ function packageIn(dir, cx) {
   return pkg === "loading" ? null : pkg;
 }
 
+// A terminal that's an agent (a sub-agent, which the agents sidebar shows), not a process: an agent program, a
+// template (claude-chat …), a herdr-chat role or a status report.
+export const isAgent = (k) => Boolean(k.program?.agent || k.template || k.labels?.["herdr-chat.role"] || k.report);
+
 // The agent's processes, fetched again when stale. Called from render: [{ key, pid, pgid, cmd, title, port, out }].
 function load(ctx) {
   const term = ctx.agent?.terminal;
   if (!term) return [];
   wanted.add(term);
+  const started = terminals().filter((k) => k.parent === term && k.state === "live" && !isAgent(k));
+  for (const k of started) wanted.add(k.address);
   if (!snap.busy && !checking() && Date.now() - snap.at > POLL) {
     snap.busy = true;
     ctx.cx.spawn(async (cx) => {
@@ -323,7 +339,18 @@ function load(ctx) {
     }
   };
   if (roots.has(term)) walk(roots.get(term));
-  return list;
+  for (const k of started) {
+    const pid = roots.get(k.address);
+    if (!pid || !snap.ps.has(pid)) continue;
+    const cmd = (argvs.get(k.address) ?? []).join(" ").replace(/^env(\s+\w+=\S*)+\s+/, "");
+    const cmds = under(pid).map((x) => snap.ps.get(x).cmd);
+    const pkg = packageIn(k.cwd, ctx.cx);
+    const port = [...portsUnder(pid)].sort((a, b) => a - b)[0] ?? null;
+    list.push({ key: `hc:${k.address}`, pid, pgid: snap.ps.get(pid).pgid, terminal: k.address, cmd, port, out: null,
+      title: packageTitle(cmd, cmds, pkg) ?? k.name ?? plainTitle(cmd), kind: kindOf([cmd, ...cmds], pkg?.deps ?? new Set()) });
+  }
+  // Services (listening on a port) first, then the newest first.
+  return list.sort((a, b) => !a.port - !b.port || snap.ps.get(a.pid).age - snap.ps.get(b.pid).age);
 }
 
 // The tail of a process's output, ANSI colors and carriage-return redraws taken out. While it's shown, a long poll
@@ -359,15 +386,34 @@ function tail(out, cx) {
   return e.text;
 }
 
+// The tail of a terminal's screen and history (`hc read`), read again every POLL while it's shown.
+function hcTail(addr, cx) {
+  const key = `hc:${addr}`;
+  let e = tails.get(key);
+  if (!e) tails.set(key, (e = { at: 0, text: null, busy: false }));
+  if (checking() || e.busy || Date.now() - e.at < POLL) return e.text;
+  e.busy = true;
+  cx.spawn(async (cx) => {
+    const r = await hc(["read", addr, "--lines", "400"]).catch(() => null);
+    e.text = (r?.stdout ?? "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").slice(-OUT_BYTES);
+    e.at = Date.now();
+    e.busy = false;
+    cx.notify();
+  });
+  return e.text;
+}
+
 // ---- Actions ----
 
 const urlOf = (p) => (p.port ? `http://localhost:${p.port}` : null);
 // The whole process group when the wrapper leads it (a dev server's children go too), else just it.
-const kill = (pid, pgid) => exec("kill", ["-TERM", pid === pgid ? `-${pgid}` : String(pid)]).finally(() => { snap.at = 0; });
+// A terminal the agent started: `hc kill` it.
+const kill = (pid, pgid, terminal) => (terminal ? hc(["kill", terminal])
+  : exec("kill", ["-TERM", pid === pgid ? `-${pgid}` : String(pid)])).finally(() => { snap.at = 0; });
 
 function menu(p) {
   openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 104,
-    props: { variant: "menu", pid: p.pid, pgid: p.pgid, url: urlOf(p) } });
+    props: { variant: "menu", pid: p.pid, pgid: p.pgid, terminal: p.terminal ?? null, url: urlOf(p) } });
 }
 
 // ---- Drawing ----
@@ -390,11 +436,12 @@ const zoom = () => (Number(settings()?.zoom) > 0 ? Number(settings().zoom) : 1);
 
 // detail: fills the detail column (else a fixed height under its row in the list).
 function output(t, p, ctx, detail) {
-  if (!p.out) return div().px(4).py(6).text_size(12).text_color(t.muted).child("Its output isn't written to a file");
-  const text = tail(p.out, ctx.cx);
+  if (!p.out && !p.terminal) return div().px(4).py(6).text_size(12).text_color(t.muted).child("Its output isn't written to a file");
+  const text = p.terminal ? hcTail(p.terminal, ctx.cx) : tail(p.out, ctx.cx);
   if (text == null) return div().px(4).py(6).text_size(12).text_color(t.muted).child("Loading…");
-  let v = views.get(p.out);
-  if (!v) views.set(p.out, (v = { sticky: true, top: 0, viewPt: 0, contentPt: 0 }));
+  const vkey = p.out ?? p.key;
+  let v = views.get(vkey);
+  if (!v) views.set(vkey, (v = { sticky: true, top: 0, viewPt: 0, contentPt: 0 }));
   const viewH = v.viewPt / zoom(), contentH = v.contentPt / zoom();
   const room = Math.max(0, contentH - viewH); // how far it can scroll
   if (!v.sticky) v.top = Math.min(v.top, room);
@@ -476,7 +523,7 @@ export default class Processes extends View {
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { closeOverlay(p.overlay); act(cx); }))
       .child(label);
     return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover)
-      .child(item("proc-kill", "Kill process", true, () => kill(p.pid, p.pgid)))
+      .child(item("proc-kill", "Kill process", true, () => kill(p.pid, p.pgid, p.terminal)))
       .child(item("proc-open", "Open in default browser", Boolean(p.url), (cx) => cx.open_url(p.url)))
       .child(item("proc-copy", "Copy link", Boolean(p.url), (cx) => cx.write_to_clipboard(p.url)));
   }
@@ -489,7 +536,9 @@ export function check() {
   if (wrapped("/usr/bin/node server.js") !== null) throw new Error("wrapped should skip other processes");
   const ports = listening("p12\nf19\nn127.0.0.1:5173\nf20\nn[::1]:5173\np40\nf3\nn*:3000");
   if ([...ports.get(12)].join() !== "5173" || [...ports.get(40)].join() !== "3000") throw new Error("listening is wrong");
+  if (seconds("05:03") !== 303 || seconds("1-02:00:01") !== 93601) throw new Error("seconds is wrong");
   if (plainTitle("cd /x/y && npm test") !== "npm test") throw new Error("plainTitle is wrong");
+  if (isAgent({ program: { agent: false }, labels: {} }) || !isAgent({ template: "claude-chat" }) || !isAgent({ program: { agent: true } })) throw new Error("isAgent is wrong");
   const sc = [["pnpm --filter @x/mascara storybook 2>&1", "storybook"], ["ls a; cd apps/server && pnpm dev 2>&1", "dev"],
     ["npm run build -- --watch", "build"], ["yarn workspace @x/web test", "test"], ["pnpm exec vite", "vite"], ["make all", null]];
   for (const [c, want] of sc) if (scriptOf(c) !== want) throw new Error(`scriptOf(${c}) = ${scriptOf(c)}`);

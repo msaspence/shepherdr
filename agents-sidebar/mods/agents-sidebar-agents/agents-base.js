@@ -67,6 +67,10 @@ export function focusAgent(a) {
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const PR_KEY = "agents-sidebar.pr-checks"; // space id -> its open PRs' states (pr-checks.js loadChecks)
+// A terminal that's an agent, not a process it started: an agent program, a template (claude-chat …), a herdr-chat
+// role or a status report. Same as processes-shepherdr's isAgent.
+const isAgent = (k) => Boolean(k.program?.agent || k.template || k.labels?.["herdr-chat.role"] || k.report);
+
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 const kidStatus = (k, listed) => {
@@ -237,9 +241,10 @@ export default class Agents extends View {
     cx.notify();
   }
 
-  // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  // Live sub-agents of `addr`, depth first, each with the tree lines in front of it. Other terminals it started
+  // (`hc run` dev servers) aren't agents: processes-shepherdr lists those.
   tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && isAgent(k));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
