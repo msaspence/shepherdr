@@ -100,9 +100,10 @@ function checksIcon(t, pr, s) {
 
 // The Reviews row's icon, the worst outcome first: changes requested (red file +/-), review required (grey),
 // approved (green), pending (gold); grey when there's nothing to say.
+// CodeRabbit reviewing again: the blue running spinner (rabbitReviewing), ahead of the rest.
 const reviewsIcon = (t, pr, s) => {
   const c = C(t);
-  return s.changesRequested ? icon("file-diff", c.red)
+  return rabbitReviewing(pr) ? running(t) : s.changesRequested ? icon("file-diff", c.red)
     : icon("badge-check", pr.decision === "REVIEW_REQUIRED" ? c.grey : s.reviews.approved ? c.green : s.reviews.pending ? c.gold : c.grey);
 };
 
@@ -751,7 +752,7 @@ function reviewsMenu(v, pr) {
           .child(div().flex_none().font_semibold().child(r.login))
           .child(div().min_w(0).truncate().text_size(12).text_color(verdictColor(t, r.state)).child(VERDICT[r.state] ?? "")))
         .when(Boolean(meta), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(meta))))
-      .child(div().mt(1).flex_none().child(reviewIcon(t, r.state)));
+      .child(div().mt(1).flex_none().child(isRabbit(r.login) && rabbitReviewing(pr) ? running(t) : reviewIcon(t, r.state)));
     if (!r.body && !r.threads.length) return head(entry(t, `rv-${id}`, null)).child(div().w(12)); // nothing more to show
     // In place: what they wrote, then its threads as the Comments row's collapsible rows.
     if (v.inline) return expander(v, id, head, () => v_flex()
