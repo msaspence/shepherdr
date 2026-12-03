@@ -842,10 +842,11 @@ export default class ProjectBoard extends View {
     this.selected = new Set([...(m.add ? this.selected : []), ...(tiny ? [] : hit)]);
   }
 
-  // A press that never moved is a click: it selects just that card. A drag ends with nothing selected.
+  // A press that never moved is a click: it selects just that card. A drag keeps the selection it carried,
+  // but a card that wasn't selected before its drag ends unselected.
   drop(cx) {
     if (!this.drag) return;
-    const { key, group, moved: didMove } = this.drag;
+    const { key, group, moved: didMove, wasSelected } = this.drag;
     const moved = this.positions(); // before clearing the drag: positions() reads it
     this.drag = null;
     if (!didMove) {
@@ -853,7 +854,7 @@ export default class ProjectBoard extends View {
       return cx.notify();
     }
     const keys = [key, ...Object.keys(group)];
-    this.selected = new Set(); // a drag's cards aren't left selected
+    if (!wasSelected) this.selected = new Set();
     const saved = { ...(shared(POS_KEY) ?? {}) };
     const notes = { ...(shared(NOTES_KEY) ?? {}) };
     for (const k of keys) {
@@ -994,12 +995,13 @@ export default class ProjectBoard extends View {
       return cx.notify();
     }
     // Dragging an unselected card selects just it (the rest are deselected); a selected one carries the selection along.
-    if (!this.selected.has(key)) this.selected = new Set([key]);
+    const wasSelected = this.selected.has(key);
+    if (!wasSelected) this.selected = new Set([key]);
     const z = this.view.z;
     const world = this.positions();
     const group = {};
     if (this.selected.has(key)) for (const k of this.selected) if (k !== key && world[k]) group[k] = { x: world[k].x - world[key].x, y: world[k].y - world[key].y };
-    this.drag = { key, x: world[key].x, y: world[key].y, dx: e.local_position.x / z, dy: e.local_position.y / z, group };
+    this.drag = { key, x: world[key].x, y: world[key].y, dx: e.local_position.x / z, dy: e.local_position.y / z, group, wasSelected };
     cx.notify();
   }
 
