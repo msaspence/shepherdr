@@ -803,14 +803,34 @@ function stepOutput(v, pr, ch, st, id) {
     .child(TextView.markdown(`${id}-log`, `\`\`\`\`\n${lines.slice(-max).join("\n")}\n\`\`\`\``).selectable(true).text_size(11.5));
 }
 
+// The conflicts for the chat, all together: Fix (attach and send) or Send to chat (attach only).
+const conflictPrompt = (pr) => [
+  `PR #${pr.number} (${pr.url}) has merge conflicts with ${pr.base}${pr.conflicts?.length ? ` in ${pr.conflicts.map((f) => f.path).join(", ")}` : ""}.`,
+  `Fetch ${pr.base} and merge it into this branch, then resolve each conflict by understanding what both sides meant: keep both changes' intent, don't just take one side.`,
+  "Follow the prompt this came with: if it asks a question or to plan first, do that and don't change code yet.",
+  "Run the tests or checks that cover the files you touched, then report how you resolved each conflict.",
+].join("\n");
+const conflictItem = (pr, submit) => ({ id: `conflicts:${pr.url}`, label: `Conflicts with ${pr.base}`, url: pr.url,
+  prompt: conflictPrompt(pr), ...(submit ? { submit: true } : {}) });
+function conflictButtons(v, pr) {
+  const { t } = v, tab = chatTab(v.agent);
+  if (!tab || !pr.url) return null;
+  const state = isQueued(tab, `conflicts:${pr.url}`) ? "queued" : "send";
+  return h_flex().pt(6).px(6).gap(6).children(chatActs(state).map((b, i) => stop(chatAct(t, state, b).id(`pr${pr.number}-cf-chat-${i}`)
+    .when(state === "send", (el) => el.on_click((_e, cx) => { cx.stop_propagation(); queue(tab, conflictItem(pr, b[0])); cx.notify(); })))));
+}
+
 function conflictsMenu(v, pr) {
   const { t } = v;
-  if (!pr.conflicts?.length) return note(t, `GitHub reports conflicts with ${pr.base}, but they couldn't be worked out from this checkout`);
+  const buttons = conflictButtons(v, pr);
+  if (!pr.conflicts?.length) return v_flex().child(note(t, `GitHub reports conflicts with ${pr.base}, but they couldn't be worked out from this checkout`))
+    .when(Boolean(buttons), (el) => el.child(buttons));
   return v_flex().gap(1).children(pr.conflicts.map((f, i) => entry(t, `pr${pr.number}-cf-${i}`, null)
     .child(icon("file", t.dim, 13))
     .child(v_flex().flex_1().min_w(0).py(3).child(div().truncate().text_size(12.5).child(f.path))
       .when(f.lines.length > 0, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim)
-        .child(`Lines ${f.lines.map(([a, b]) => lineRange(a, b).slice(1)).join(", ")}`))))));
+        .child(`Lines ${f.lines.map(([a, b]) => lineRange(a, b).slice(1)).join(", ")}`))))))
+    .when(Boolean(buttons), (el) => el.child(buttons));
 }
 
 // A row's head: icon, label, what's on the right, a chevron when it opens something.
