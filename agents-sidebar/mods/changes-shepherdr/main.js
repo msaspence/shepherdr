@@ -314,6 +314,7 @@ export function expandButtons({ s, e, up, down }) {
 }
 
 // A text selection's ends, first to last: [{ i, c }, { i, c }].
+const WORD = /[\w$]/;
 const ordered = ({ a, b }) => (a.i < b.i || (a.i === b.i && a.c <= b.c) ? [a, b] : [b, a]);
 
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
@@ -940,7 +941,14 @@ class Changes {
       const p = this.textAt(e), ts = this.tsel;
       const keep = p && e.modifiers.shift && ts?.mode === this.mode && ts.side === p.side;
       this.tsel = keep ? { ...ts, b: p } : p && { mode: this.mode, side: p.side, a: p, b: p };
-      this.selecting = Boolean(p);
+      // Double-click selects the word under the pointer, triple-click the line.
+      const n = e.click_count ?? 1, row = p && this.layout.rows[p.i], s = (p?.side ? row?.[p.side] : row)?.text ?? "";
+      if (p && n >= 2) {
+        let a = n >= 3 ? 0 : Math.min(p.c, s.length), b = n >= 3 ? s.length : a;
+        if (n === 2) { while (a > 0 && WORD.test(s[a - 1])) a--; while (b < s.length && WORD.test(s[b])) b++; }
+        this.tsel = { mode: this.mode, side: p.side, a: { i: p.i, c: a }, b: { i: p.i, c: b } };
+      }
+      this.selecting = Boolean(p) && n < 2;
       if (p) (this.focus ??= cx.focus_handle()).focus(); // for Cmd+C; only here, so a press in a comment's field keeps it
       cx.notify();
       return;
