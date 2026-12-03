@@ -1027,11 +1027,19 @@ const reviewItem = (pr, r) => ({ id: `comment:${r.url}`, kind: "pr-comment", lab
 const changesItem = (pr) => ({ id: `changes:${pr.url}`, label: `Requested changes on #${pr.number}`, url: pr.url,
   prompt: `Changes were requested on PR #${pr.number} (${pr.url}). Read its reviews and unresolved threads (gh pr view ${pr.url} --comments) and address them; if you think one is wrong, say why with the evidence. Report what you did.` });
 // Each group { key, icon, label, item } or { key, icon, label, children: [{ id, icon, label, sub?, item }] }.
+// CodeRabbit is reviewing again (its check is running, or its summary comment has its "review in progress" block):
+// its standing review is about to be replaced, so Repairs leaves it out.
+const isRabbit = (login) => /^coderabbit/i.test(login ?? "");
+const rabbitReviewing = (pr) => pr.checks.some((ch) => /coderabbit/i.test(ch.name) && ch.state === "running")
+  || pr.threads.some((th) => !th.path && isRabbit(th.comments[0]?.login) && th.comments[0].body.includes("review in progress by coderabbit.ai"));
 function repairList(t, pr, s) {
   const c = C(t), out = [];
-  if (s.changesRequested) {
+  const reviewing = rabbitReviewing(pr);
+  const requested = pr.reviews.filter((r) => r.state === "CHANGES_REQUESTED" && !(reviewing && isRabbit(r.login)));
+  // Only CodeRabbit asked, and it's reviewing again: nothing to list yet.
+  if (s.changesRequested && !(reviewing && !requested.length && pr.reviews.some((r) => r.state === "CHANGES_REQUESTED"))) {
     const seen = new Set();
-    const children = pr.reviews.filter((r) => r.state === "CHANGES_REQUESTED").flatMap((r) => {
+    const children = requested.flatMap((r) => {
       const open = r.threads.filter((th) => !th.resolved && threadRoot(th));
       if (!open.length) return r.url ? [{ id: `comment:${r.url}`, icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r) }] : [];
       return open.map((th) => {
@@ -1053,7 +1061,7 @@ const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state 
 
 // A checkbox: on, off, or "some" (a group with some of its items ticked).
 const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3)
-  .cursor_pointer().border_1().border_color(on ? t.accent : t.input).when(Boolean(on), (el) => el.bg(t.accent))
+  .cursor_pointer().border_1().border_color(on ? t.foreground : t.input).when(Boolean(on), (el) => el.bg(t.foreground))
   .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
   .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.background) : on ? icon("check", t.background, 11) : div()));
 
@@ -1099,7 +1107,7 @@ function repairsView(ctx, summary) {
   } : null;
   return v_flex().flex_none().gap(2).children(rows)
     .child(h_flex().px(4).pt(8).child(button(t, "repairs-fix", h_flex().gap(6).items_center()
-      .child(icon("wrench", t.solid_foreground, 12)).child(picked.length ? `Fix ${picked.length}` : "Fix"), true, fix)));
+      .child(icon("wrench", t.foreground, 12)).child("Fix"), false, fix)));
 }
 const repairs = {
   title: () => "Repairs",

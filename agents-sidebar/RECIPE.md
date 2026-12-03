@@ -179,9 +179,11 @@ The panel scans `mods/*/mod.json` for tab mods when it opens, so a newly install
 **github-pr-repairs** (`mods/github-pr-repairs`, tab "Repairs" with a count of problems, and a Summary section under
 "Repairs" shown only when there's something to fix): a mod only so it gets its own tab; its rows come from github-pr's
 registration (`repairs`). For each open PR, with a checkbox on the left of each (all ticked to start, kept per panel):
-Requested changes (its unresolved review threads, or a review's text when it has none; collapsed list), Merge
-conflicts, and Failing checks (the failed checks; collapsed list). A group's checkbox ticks or unticks all its items
-(a dash when some are). A Fix button under them queues the ticked items in the agent's chat (the PR tab's own Fix
+Requested changes (its unresolved review threads, or a review's text when it has none; collapsed list; CodeRabbit's
+review is left out while it reviews again: its "CodeRabbit" check running, or its summary comment holding its
+"review in progress by coderabbit.ai" block), Merge
+conflicts, and Failing checks (the failed checks; collapsed list). Checkboxes are the theme's foreground when ticked. A group's checkbox ticks or unticks all its
+items (a dash when some are). An outline Fix button (wrench, no count) under them queues the ticked items in the agent's chat (the PR tab's own Fix
 prompts) and marks the last `submit`, so the chat sends them at once.
 
 **github-pr** (`mods/github-pr`, tab "Pull Request", "Pull Requests" with none or more than one): the agent's branch's open pull request, from `gh pr list --head`
