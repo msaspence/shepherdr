@@ -523,11 +523,13 @@ class Changes {
 
   // Scroll handles go with the mod whose handler made them: a jump's (goto, revealComment) are made in github-pr's or
   // the chat's click, so reloading that mod releases them. A released one is dropped; the next pointer move over the
-  // diff (mouseMove) makes new ones.
+  // diff (mouseMove) makes new ones. The text fields (the filter, the comment draft) go the same way when the mod that
+  // made them reloads; they're made again on next use (a draft's unsent text is lost).
   dropReleased() {
-    for (const k of ["scroll", "xscroll"]) {
-      try { this[k]?.offset(); } catch (e) { if (/releas/i.test(String(e?.message ?? e))) this[k] = null; else throw e; }
+    for (const [k, probe] of [["scroll", "offset"], ["xscroll", "offset"], ["input", "value"], ["draft", "value"]]) {
+      try { this[k]?.[probe](); } catch (e) { if (/releas/i.test(String(e?.message ?? e))) this[k] = null; else throw e; }
     }
+    if (!this.input) this.typing = false;
   }
 
   render(cx, width) {
