@@ -1198,11 +1198,16 @@ function repairsView(ctx, summary) {
   };
   // Sends these leaves now; sent by hand counts as sent, so Auto fix doesn't send them again.
   const send = (pr, xs) => { markSent(ctx.agent.terminal, xs.map((x) => [sentKey(pr, x.id), pr.sha])); sendRepairs(tab, xs.map((x) => x.item)); };
-  // A row's spanner (ghost, at its right end): fixes just that row, ticked or not.
-  const spanner = (id, pr, xs) => (tab ? stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
-    .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Fix this")
-    .on_click((_e, cx) => { cx.stop_propagation(); send(pr, xs); cx.notify(); })
-    .child(svg(I("wrench")).size(14))) : div());
+  // A row's spanner (ghost, at its right end): fixes just that row, ticked or not. Disabled (dimmed, no click)
+  // while it's in progress: every item sent and the agent working on it or its push's checks running.
+  const spanner = (id, pr, xs) => {
+    if (!tab) return div();
+    const busy = xs.every((x) => ["working", "pushed"].includes(sentState(term, pr, x.id, sent)));
+    const el = div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5).child(svg(I("wrench")).size(14));
+    return stop(busy ? el.text_color(t.dim).opacity(0.5).tooltip("In progress")
+      : el.cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Fix this")
+        .on_click((_e, cx) => { cx.stop_propagation(); send(pr, xs); cx.notify(); }));
+  };
   const many = groups.length > 1;
   const rows = groups.map(({ pr, list }) => v_flex().gap(2)
     .when(many, (el) => el.child(div().px(4).pt(4).text_size(12).text_color(t.dim).child(`#${pr.number} ${pr.title}`)))
