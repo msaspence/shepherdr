@@ -1143,7 +1143,7 @@ function repairsView(ctx, summary) {
       const ids = leaves(g).map((x) => x.id), n = ids.filter((id) => !off.has(id)).length;
       const on = n === ids.length ? true : n ? "some" : false;
       // Expanded to start in the tab, collapsed in the Summary; each remembers its own.
-      const k = `${pr.number}-${g.key}`, ek = `${summary ? "summary" : "tab"}:${k}`, open = summary ? exp[ek] === true : exp[ek] !== false;
+      const k = `${pr.number}-${g.key}`, ek = `${summary ? "summary" : "tab"}:${k}`, open = Boolean(g.children) && (summary ? exp[ek] === true : exp[ek] !== false);
       return v_flex()
         .child(h_flex().id(`repair-${k}`).h(30).px(4).gap(8).items_center().rounded(6)
           .when(Boolean(g.children), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { exp[ek] = !open; cx.notify(); }))
