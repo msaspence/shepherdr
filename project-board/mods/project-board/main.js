@@ -583,6 +583,9 @@ export default class ProjectBoard extends View {
       scrollToEnd: () => this.sideScroll.scroll_to_item(2), // the spacer after the page
       created: (k, cx) => this.draftCreated(key, k, cx) };
     return v_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
+      // Its fields and buttons get presses first; the cards and notes under it don't (they'd select, and take the keyboard).
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
       .child(v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
         // Lined up with the page's text, which is inset 4px; the right side clears the close button.
         .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
@@ -599,7 +602,7 @@ export default class ProjectBoard extends View {
 
   // Shows a card in the side panel (from an event handler: a draft's text fields are made here).
   openSide(key, cx) {
-    if (isDraft(key)) openDraft(key);
+    if (isDraft(key)) openDraft(key, cx);
     this.side = { key, state: {} };
     cx.notify();
   }
@@ -660,6 +663,8 @@ export default class ProjectBoard extends View {
       })
       // A press on the empty board starts a selection box.
       .on_mouse_down("left", (e, cx) => {
+        // A press in the side panel reaches the board too: leave it (and its fields' focus) to the panel.
+        if (this.overSide(e)) return;
         const at = e.local_position ?? { x: 0, y: 0 };
         // The text or sticky tool: a note where the board was pressed; then back to selecting.
         if (this.tool === "card") {
@@ -737,6 +742,7 @@ export default class ProjectBoard extends View {
       .children(
         cards.filter((task) => cardOn(task.key)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
+          ...(task.draft ? [this.draftOutline(t, task, pos[task.key])] : []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
         ])
       )
@@ -825,7 +831,7 @@ export default class ProjectBoard extends View {
     this.selected = new Set([...(m.add ? this.selected : []), ...(tiny ? [] : hit)]);
   }
 
-  // A press that never moved is a click: it selects just that card. A drag leaves the selection alone.
+  // A press that never moved is a click: it selects just that card. A drag ends with nothing selected.
   drop(cx) {
     if (!this.drag) return;
     const { key, group, moved: didMove } = this.drag;
@@ -836,6 +842,7 @@ export default class ProjectBoard extends View {
       return cx.notify();
     }
     const keys = [key, ...Object.keys(group)];
+    this.selected = new Set(); // a drag's cards aren't left selected
     const saved = { ...(shared(POS_KEY) ?? {}) };
     const notes = { ...(shared(NOTES_KEY) ?? {}) };
     for (const k of keys) {
@@ -892,8 +899,9 @@ export default class ProjectBoard extends View {
       .rounded(u(10))
       .bg(t.background)
       .border(1)
-      .border_color(dragging || selected ? t.accent : t.border)
-      .when(!dragging && !selected, (el) => el.hover((s) => s.border_color(t.input)))
+      // A draft's outline is draftOutline's dashes, drawn over this border.
+      .border_color(task.draft ? t.background : dragging || selected ? t.accent : t.border)
+      .when(!dragging && !selected && !task.draft, (el) => el.hover((s) => s.border_color(t.input)))
       .on_hover((hovered, cx) => {
         this.hovered = hovered ? task.key : this.hovered === task.key ? null : this.hovered;
         cx.notify();
@@ -974,7 +982,8 @@ export default class ProjectBoard extends View {
       this.selected.has(key) ? this.selected.delete(key) : this.selected.add(key);
       return cx.notify();
     }
-    // Dragging an unselected card moves just it; a selected one carries the selection along.
+    // Dragging an unselected card selects just it (the rest are deselected); a selected one carries the selection along.
+    if (!this.selected.has(key)) this.selected = new Set([key]);
     const z = this.view.z;
     const world = this.positions();
     const group = {};
@@ -1222,6 +1231,21 @@ export default class ProjectBoard extends View {
       .child(
         div().absolute().size_full().flex().items_center().justify_center().text_size(u(11)).text_color(color).child(icon)
       );
+  }
+
+  // A draft card's dashed outline, over its border. GPUI's border_dashed has 2px dashes (dotted, at 1px), so
+  // it's a path, as the arrows are: hover and selection color it as they do a card's border.
+  draftOutline(t, task, p) {
+    const z = this.view.z;
+    const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
+    const color = dragging || this.selected.has(task.key) ? t.accent : this.hovered === task.key ? t.muted : t.input;
+    const r = 10 * z, x = p.x + 0.5, y = p.y + 0.5, w = CARD_W * z - 1, h = this.height(task.key) * z - 1;
+    const path = PathBuilder.stroke(Math.max(1, z)).dash_array([6 * z, 4 * z])
+      .move_to(x + r, y).line_to(x + w - r, y).arc_to(r, r, 0, false, true, x + w, y + r)
+      .line_to(x + w, y + h - r).arc_to(r, r, 0, false, true, x + w - r, y + h)
+      .line_to(x + r, y + h).arc_to(r, r, 0, false, true, x, y + h - r)
+      .line_to(x, y + r).arc_to(r, r, 0, false, true, x + r, y).build();
+    return div().absolute().inset_0().child(window.paint_path(path, color));
   }
 
   // Orthogonal elbow: leaves the blocker's facing side, turns at the midpoint, enters the blocked card.

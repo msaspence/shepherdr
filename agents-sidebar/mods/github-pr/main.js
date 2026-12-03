@@ -1225,7 +1225,7 @@ function repairsView(ctx, summary) {
           .when(Boolean(g.children), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(String(g.children.length)))
             .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12)))
           .child(spanner(`repair-fix-${k}`, pr, leaves(g))))
-        .when(open, (el) => el.child(v_flex().pl(22).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center().rounded(6)
+        .when(open, (el) => el.child(v_flex().pl(12).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center().rounded(6)
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => goTo(ctx, pr, x.go, cx))
           .child(markOr(`repair-st-${k}-${i}`, pr, [x], checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id)))))
           .child(x.icon)

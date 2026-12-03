@@ -506,13 +506,15 @@ export default class HerdrChat extends View {
     setShared("chat.started", { ...keep(started), [me.pane]: provider });
   }
 
-  // An unsent chat you've left closes, so New agent's chats don't pile up as hidden tabs (New agent reuses one
+  // An unsent chat you've left for another tab in its space closes (switching spaces doesn't count), so New agent's chats don't pile up as hidden tabs (New agent reuses one
   // still open). Typed text survives as the draft while held (renderChat); with a host up, or attachments, it stays.
   closeIfLeft(me, shown) {
     if (shown) return void (this.wasShown = true);
     if (!this.wasShown || !me || !this.unsent() || this.launching || this.pendingSends.length) return;
     if (this.composer.chips.length || (!this.conn.hold && this.composer.value.trim())) return;
-    const tabs = spaces().find((sp) => sp.tabs.some((t) => t.id === me.tab))?.tabs ?? [];
+    const space = spaces().find((sp) => sp.tabs.some((t) => t.id === me.tab));
+    if (!space?.active) return; // another space shown: coming back should find it still open
+    const tabs = space.tabs;
     if (tabs.filter((t) => !t.settled).length < 2) return; // the space's last tab: closing it closes the space
     this.wasShown = false;
     run("tab.close", { id: me.tab, confirmed: true });
