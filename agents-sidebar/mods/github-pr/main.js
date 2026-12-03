@@ -6,7 +6,7 @@
 // (props["context-panel"] = "load"), which only needs this module to run and register.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
-import { checking, closeOverlay, hc, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
+import { agents, checking, closeOverlay, hc, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
 import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
@@ -1078,9 +1078,16 @@ function sendRepairs(tab, items) {
 // a comment or review once.
 const SENT = "agents-sidebar.repairs-sent";
 const sentKey = (pr, id) => (/^(check|conflicts):/.test(id) ? `${id}@${pr.sha}` : id);
-function markSent(terminal, keys) {
-  const all = shared(SENT) ?? {};
-  setShared(SENT, { ...all, [terminal]: [...new Set([...(all[terminal] ?? []), ...keys])].slice(-300) });
+// Per terminal, key -> the PR's head commit when it was sent (to tell a fix pushed since); a list before that was kept.
+function sentOf(terminal) {
+  const v = (shared(SENT) ?? {})[terminal];
+  return Array.isArray(v) ? Object.fromEntries(v.map((k) => [k, null])) : v ?? {};
+}
+// pairs: [[key, sha]].
+function markSent(terminal, pairs) {
+  const next = { ...sentOf(terminal) };
+  for (const [k, sha] of pairs) { delete next[k]; next[k] = sha; } // re-added last, so the trim drops the oldest
+  setShared(SENT, { ...(shared(SENT) ?? {}), [terminal]: Object.fromEntries(Object.entries(next).slice(-300)) });
 }
 // Auto fix (the Repairs prefs' `auto`, per agent): sends everything Repairs lists to the agent's chat as soon as
 // it shows (ticks are only for Fix), with a hold item asking the agent not to push until every check on the PR's
@@ -1100,19 +1107,37 @@ function autoFixAll(cx) {
     const ctx = { cx, t: theme(), cwd: p.cwd, branch: p.branch ?? null, agent: { terminal: p.terminal, tab: p.tab } };
     const e = load(ctx);
     if (!(e?.at > 1)) continue; // at 1: last run's answer from disk, not fresh
-    const sent = new Set((shared(SENT) ?? {})[p.terminal] ?? []), items = [], keys = [];
+    const sent = sentOf(p.terminal), items = [], keys = [];
     for (const { pr, list } of repairGroups(ctx.t, ctx)) {
       if (!pr.sha) continue;
-      const fresh = list.flatMap(leaves).filter((x) => !sent.has(sentKey(pr, x.id)));
+      const fresh = list.flatMap(leaves).filter((x) => !(sentKey(pr, x.id) in sent));
       if (!fresh.length) continue;
       items.push(...fresh.map((x) => x.item), holdItem(pr));
-      keys.push(...fresh.map((x) => sentKey(pr, x.id)));
+      keys.push(...fresh.map((x) => [sentKey(pr, x.id), pr.sha]));
     }
     if (!items.length) continue;
     markSent(p.terminal, keys);
     sendRepairs(p.tab, items);
   }
 }
+
+// A sent repair's state, from the agent and the PR: "working" (the agent's on it), "pushed" (the PR's head has moved
+// since it was sent and its checks are running), "fixed" (the agent's stopped and hasn't pushed); null once a push's
+// results are in, or when not sent.
+function sentState(terminal, pr, id, sent) {
+  const k = sentKey(pr, id);
+  if (!(k in sent)) return null;
+  if (agents().find((a) => a.address === terminal)?.status === "working") return "working";
+  if (sent[k] && pr.sha && pr.sha !== sent[k]) return pr.checks.some((ch) => ch.state === "running") || rabbitReviewing(pr) ? "pushed" : null;
+  return "fixed";
+}
+// Its mark, in the checkbox's place: a yellow spinner, the blue running one, or the sidebar's idle ring.
+const sentMark = (t, st) => st === "working"
+  ? div().size(14).flex_none().flex().items_center().justify_center().child(svg("mods/workspace-chrome/spinner.svg").size(12)
+    .text_color(C(t).gold).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 }))
+  : st === "pushed" ? running(t)
+  : div().size(14).flex_none().flex().items_center().justify_center().child(div().size(11).rounded_full().border(1.6).border_color(t.idle ?? t.dim));
+const SENT_TIP = { working: "Sent: the agent is working on it", fixed: "Sent: fixed, not pushed yet", pushed: "Fix pushed: waiting for checks" };
 
 // The footer: Fix, then the Auto fix checkbox.
 function repairsFooter(ctx, fix) {
@@ -1138,9 +1163,16 @@ function repairsView(ctx, summary) {
   }
   const off = (state.off ??= new Set()), exp = (state.exp ??= {});
   const toggle = (ids, on) => (cx) => { for (const id of ids) on ? off.delete(id) : off.add(id); cx.notify(); };
-  const tab = chatTab(ctx.agent?.terminal);
+  const tab = chatTab(ctx.agent?.terminal), term = ctx.agent?.terminal, sent = term ? sentOf(term) : {};
+  // A sent row's mark (a group's when all its items are sent: the busiest of theirs), else its checkbox.
+  const RANKS = { working: 3, pushed: 2, fixed: 1 };
+  const markOr = (id, pr, xs, box) => {
+    const sts = xs.map((x) => sentState(term, pr, x.id, sent));
+    const st = sts.every(Boolean) && sts.reduce((a, b) => (RANKS[b] > RANKS[a] ? b : a));
+    return st ? div().id(id).flex_none().tooltip(SENT_TIP[st]).child(sentMark(t, st)) : box;
+  };
   // Sends these leaves now; sent by hand counts as sent, so Auto fix doesn't send them again.
-  const send = (pr, xs) => { markSent(ctx.agent.terminal, xs.map((x) => sentKey(pr, x.id))); sendRepairs(tab, xs.map((x) => x.item)); };
+  const send = (pr, xs) => { markSent(ctx.agent.terminal, xs.map((x) => [sentKey(pr, x.id), pr.sha])); sendRepairs(tab, xs.map((x) => x.item)); };
   // A row's spanner (ghost, at its right end): fixes just that row, ticked or not.
   const spanner = (id, pr, xs) => (tab ? stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
     .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Fix this")
@@ -1157,13 +1189,13 @@ function repairsView(ctx, summary) {
       return v_flex()
         .child(h_flex().id(`repair-${k}`).h(30).px(4).gap(8).items_center().rounded(6)
           .when(Boolean(g.children), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { exp[ek] = !open; cx.notify(); }))
-          .child(checkbox(t, `repair-cb-${k}`, on, toggle(ids, on !== true)))
+          .child(markOr(`repair-st-${k}`, pr, leaves(g), checkbox(t, `repair-cb-${k}`, on, toggle(ids, on !== true))))
           .child(g.icon).child(div().flex_1().min_w(0).truncate().child(g.label))
           .when(Boolean(g.children), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(String(g.children.length)))
             .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12)))
           .child(spanner(`repair-fix-${k}`, pr, leaves(g))))
         .when(open, (el) => el.child(v_flex().pl(22).children(g.children.map((x, i) => h_flex().id(`repair-${k}-${i}`).min_h(28).px(4).gap(8).items_center()
-          .child(checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id))))
+          .child(markOr(`repair-st-${k}-${i}`, pr, [x], checkbox(t, `repair-cb-${k}-${i}`, !off.has(x.id), toggle([x.id], off.has(x.id)))))
           .child(x.icon)
           .child(v_flex().flex_1().min_w(0).py(3).child(div().truncate().text_size(12.5).child(x.label))
             .when(Boolean(x.sub), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(x.sub))))
@@ -1171,7 +1203,7 @@ function repairsView(ctx, summary) {
     })));
   const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves).filter((x) => !off.has(x.id)).map((x) => ({ pr, x })));
   const fix = tab && picked.length ? (_e, cx) => {
-    markSent(ctx.agent.terminal, picked.map(({ pr, x }) => sentKey(pr, x.id)));
+    markSent(ctx.agent.terminal, picked.map(({ pr, x }) => [sentKey(pr, x.id), pr.sha]));
     sendRepairs(tab, picked.map(({ x }) => x.item));
     cx.notify();
   } : null;
