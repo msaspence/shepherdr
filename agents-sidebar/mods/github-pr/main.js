@@ -1118,7 +1118,9 @@ function autoFixAll(cx) {
 function repairsFooter(ctx, fix) {
   const { t, prefs } = ctx;
   return h_flex().px(4).pt(8).gap(10).items_center()
-    .child(button(t, "repairs-fix", h_flex().gap(6).items_center().child(icon("wrench", t.foreground, 12)).child("Fix Selected"), false, fix))
+    // Disabled (nothing ticked, nothing to repair, or no chat): dimmed, not just faded.
+    .child(button(t, "repairs-fix", h_flex().gap(6).items_center().text_color(fix ? t.foreground : t.dim)
+      .child(icon("wrench", fix ? t.foreground : t.dim, 12)).child("Fix Selected"), false, fix).when(!fix, (el) => el.opacity(1)))
     .child(h_flex().id("repairs-auto").gap(6).items_center().cursor_pointer().tooltip("Send new repairs to the agent as they come in; it pushes once the current commit's checks have all reported")
       .on_click((_e, cx) => { prefs.auto = !prefs.auto; cx.notify(); })
       .child(checkbox(t, "repairs-auto-cb", Boolean(prefs.auto), (cx) => { prefs.auto = !prefs.auto; cx.notify(); }))
