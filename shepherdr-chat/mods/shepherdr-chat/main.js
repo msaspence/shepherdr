@@ -494,6 +494,31 @@ export default class HerdrChat extends View {
   // agents sidebar lists only these until their agent shows, with the provider's icon: a chat that hasn't reported
   // yet gets no row to lose.
   // Entries for closed panes drop on the next write.
+  // Local edit: each chat's model and thinking level in shared "chat.models", its host's terminal -> {model, thinking}:
+  // a side chat (subagents-shepherdr) starts on its orchestrator's (matchOrchestrator). Hosts that are gone drop on the next write.
+  publishModel() {
+    const host = this.conn.hostTerminal()?.address, s = this.store.state;
+    if (!host || !s.model?.id) return;
+    const entry = { model: { provider: s.model.provider, id: s.model.id }, thinking: s.thinking ?? null };
+    const all = shared("chat.models") ?? {};
+    if (JSON.stringify(all[host]) === JSON.stringify(entry)) return;
+    const live = new Set(terminals().filter((t) => t.state === "live").map((t) => t.address));
+    setShared("chat.models", { ...Object.fromEntries(Object.entries(all).filter(([a]) => live.has(a))), [host]: entry });
+  }
+
+  // Local edit: a side chat takes its orchestrator's model and thinking level once, when it first connects (its host
+  // starts on Claude Code's defaults; the fork copies the conversation, not those). Later picks are the person's.
+  matchOrchestrator(cx) {
+    if (this.matched || this.conn.status !== "connected" || !this.store.loaded) return;
+    const main = this.subTerm()?.labels?.["shepherdr.side-of"];
+    const want = main && shared("chat.models")?.[main];
+    this.matched = true;
+    if (!want) return;
+    const s = this.store.state;
+    if (want.model && s.model?.id !== want.model.id) this.fire("set_model", { provider: want.model.provider, modelId: want.model.id }, cx);
+    if (want.thinking && s.thinking !== want.thinking) this.fire("set_thinking", { level: want.thinking }, cx);
+  }
+
   publishStarted() {
     const me = this.myPane(), started = shared("chat.started") ?? {}, provider = this.provider ?? DEFAULT_PROVIDER;
     if (!me) return;
@@ -636,7 +661,8 @@ export default class HerdrChat extends View {
     }
     if (!this.peekMode && !this.embedded && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
-    if (!this.peekMode && !this.embedded) { this.publishDir(); this.publishStarted(); }
+    if (!this.peekMode && !this.embedded) { this.publishDir(); this.publishStarted(); this.publishModel(); }
+    if (this.side) this.matchOrchestrator(cx);
     if (this.sub && !this.peekMode && !this.embedded) this.publishSub();
     if ((this.store.loaded || this.pendingSends.length) && !this.sub) this.renameTab();
     const me = this.myPane();
