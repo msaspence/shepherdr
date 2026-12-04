@@ -37,6 +37,8 @@ function rowBody(r, c) {
   if (r.kind === "group") return group(r, c);
   if (r.kind === "footer") return actions(null, r.footer, c);
   if (r.kind === "activity") return activity(c);
+  // Local edit: a message this agent sent with hc send (rows.js sendTo): the card a received one gets, headed "to".
+  if (r.sendTo) return report(r.item, r.sendTo, r.sendText, c, "to");
   // Local edit: a sub-agent's reply its host sent back to the parent (rows.js reportTo): the parent's card, mirrored.
   if (r.reportTo && r.item.kind === "assistant" && !r.item.streaming) return v_flex().gap(SPACE.slotGap)
     .child(report(r.item, r.reportTo, r.item.text, c, "to"))
@@ -112,9 +114,14 @@ function user(it, c) {
   const env = unwrapHc(it.text);
   const from = it.from ?? env.from;
   const raw = env.from ? env.text : it.text;
-  // An `hc send` report (external, or queued first). Local edit: without the host's "[Report from sub-agent …]" line,
-  // which is for the agent: the card's head says who it's from.
-  if (from) return report(it, from, raw.replace(/^\[Report from [^\]\n]*\]\n+/, ""), c);
+  // An `hc send` report (external, or queued first). Local edit: without the host's "[Report from …]" or
+  // "[Message from …]" line, which is for the agent: the card's head says who it's from.
+  if (from) return report(it, from, raw.replace(/^\[(Report|Message) from [^\n]*\]\n+/, ""), c);
+  // Local edit: hc's note that a terminal this agent started has exited ("t17 name exited (exit 0). Read: hc read t17",
+  // a failure with its last lines too): a notice line, not a message bubble. Its "Read:" hint is for the agent.
+  const exit = it.source === "external" && /^(t\w+(?: \S+)?) exited \(exit (-?\d+|signal \w+)\)/.exec(raw ?? "");
+  if (exit) return notice({ ...it, level: exit[2] === "0" ? "info" : "warning",
+    text: raw.replace(/\s*Read: hc read \S+\s*$/, "").replace(/\(exit 0\)\.?/, "").trim() }, c);
   // Comments and fix requests sent with it: chips under the text, as the composer showed them.
   const att = splitAttachments(raw);
   const text = att.text;
@@ -211,6 +218,8 @@ function report(it, from, text, c, dir = "from") {
         .child(icon(dir === "to" ? "arrow-up" : "corner-up-right", 12).text_color(t.dim))
         .child(div().flex_none().child(dir))
         .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(from))
+        .when(it.kind === "tool" && it.status === "error", (e) => e.child(div().flex_none().text_color(t.ansi1).child("not sent")))
+        .when(it.kind === "tool" && (it.status === "running" || it.status === "pending"), (e) => e.child(div().flex_none().text_color(t.dim).child("sending…")))
         .child(acts)
         .when(long, (e) => e.child(h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)
           .child(open ? "Fold" : plural(lines.length, "line")).child(icon(open ? "chevron-up" : "chevron-down", 11)))))

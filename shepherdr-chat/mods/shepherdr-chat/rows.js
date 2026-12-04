@@ -20,6 +20,19 @@ export function visible(it) {
 
 const WORK = new Set(["tool", "thinking"]);
 
+// Local edit: a Bash step that is just `hc send <terminal> <text>` (one agent messaging another): { to, text }, else
+// null. Its own row (`sendTo`), drawn as a card like a message received with hc send (cards.js), not a command.
+export function hcSend(it) {
+  if (it.kind !== "tool" || it.detail?.type !== "bash") return null;
+  const m = /^\s*hc\s+send\s+([\w./-]+)\s+([\s\S]+?)\s*$/.exec(it.detail.command ?? "");
+  if (!m) return null;
+  let text = m[2];
+  const q = /^(["'])([\s\S]*)\1$/.exec(text);
+  if (q) text = q[1] === '"' ? q[2].replace(/\\(["\\$`])/g, "$1") : q[2];
+  else if (/["'`$;&|<>]/.test(text)) return null; // more than one plain argument: leave it a command
+  return { to: m[1], text };
+}
+
 // Items a subagent's run produced (`parent`, protocol v3), by parent id, in
 // order. They're drawn inside the parent's agent card, never as rows.
 export function childrenOf(items) {
@@ -105,6 +118,12 @@ export function buildRows(items, state, reportsTo = null) {
     }
     if (it.kind === "assistant") (run ??= { assistants: [] }).assistants.push(it);
     if (!visible(it)) continue;
+    const send = hcSend(it);
+    if (send) {
+      flush();
+      rows.push({ id: it.id, kind: "item", item: it, sendTo: send.to, sendText: send.text });
+      continue;
+    }
     if (WORK.has(it.kind)) {
       (group ??= []).push(it);
       continue;
