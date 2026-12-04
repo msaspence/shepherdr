@@ -285,7 +285,7 @@ export function normalize(owner, repo, r) {
     if (rv.state === "PENDING") continue;
     const { login, avatar } = who(rv.author);
     const prev = byAuthor.get(login);
-    if (!prev || OPINION.has(rv.state) || !OPINION.has(prev.state)) byAuthor.set(login, { login, avatar, state: rv.state, url: rv.url, body: rv.body ?? "" });
+    if (!prev || OPINION.has(rv.state) || !OPINION.has(prev.state)) byAuthor.set(login, { id: rv.id, login, avatar, state: rv.state, url: rv.url, body: rv.body ?? "" });
   }
   for (const { requestedReviewer: q } of p.reviewRequests.nodes) {
     if (!q) continue;
@@ -463,6 +463,16 @@ export async function reply(prId, th, body) {
   invalidate();
   setShared(REV, Date.now());
   return { id: c.id, url: c.url, body: c.body ?? "", snippet: snippet(c.body), at: c.createdAt, login: c.author?.login ?? "ghost", avatar: c.author?.avatarUrl ?? null };
+}
+
+// Replaces a comment's or review's text on GitHub (as ticking a task box there does); the mutation follows its id.
+const EDIT = { PRRC: ["updatePullRequestReviewComment", "pullRequestReviewCommentId"], IC: ["updateIssueComment", "id"], PRR: ["updatePullRequestReview", "pullRequestReviewId"] };
+export async function editBody(id, body) {
+  const [name, key] = EDIT[id.split("_")[0]] ?? [];
+  if (!name) throw new Error("Can't edit this here");
+  await gh(["api", "graphql", "-f", `query=mutation($id:ID!,$body:String!){ ${name}(input:{${key}:$id,body:$body}){ clientMutationId } }`, "-f", `id=${id}`, "-f", `body=${body}`]);
+  invalidate();
+  setShared(REV, Date.now());
 }
 
 // Resolves a review thread on GitHub (on), or reopens it; th.resolved follows, and every panel fetches again.

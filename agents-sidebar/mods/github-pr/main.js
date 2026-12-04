@@ -7,7 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
 import { agents, checking, closeOverlay, hc, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
+import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -244,6 +244,56 @@ const where = (th) => `${th.path}${lineRange(th.start, th.line)}`;
 const mdBody = (body) => (body ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/(<picture>[\s\S]*?<\/picture>|<img[^>]*>)[ \t]*/g, "")
   .replace(/<\/?(details|dl|dd|dt)>/g, "").replace(/<summary>([\s\S]*?)<\/summary>/g, "$1\n").trim() || "_No text_";
 
+// A comment's text, its task boxes ticked or cleared with a click and saved to GitHub. TextView's own boxes take no
+// clicks, so each task line is drawn here, a checkbox and its text, between TextViews of the rest (a quoted box
+// leaves its quote). Boxes are numbered in the raw body. A box in a code block is drawn as one too.
+// `clicks` false: a virtual list's row, which can't register a handler (it throws, and the whole list goes blank):
+// TextView draws it all, boxes that take no clicks, and links open as TextView opens them.
+const TASK = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]/gm; // also in quotes (> - [ ])
+const TASK_LINE = /^((?:[ \t]*>)*)([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\][ \t]*(.*)$/gm;
+// Ticks being saved or just saved, by comment id: { from, to, saving }. A comment shows `to` while GitHub's copy is
+// still `from` (until the fetch after saving brings the new text, or someone else's), so a tick shows at once in every
+// copy of the comment (some views draw a copy of a review).
+const ticks = new Map();
+function bodyOf(c) {
+  const e = ticks.get(c.id);
+  if (e && (c.body ?? "") !== e.from && !e.saving) ticks.delete(c.id);
+  return ticks.get(c.id)?.to ?? c.body ?? "";
+}
+function toggleTask(c, k, cx) {
+  if (!c.id || c.pending || ticks.get(c.id)?.saving) return;
+  let i = 0;
+  const from = c.body ?? "", to = bodyOf(c).replace(TASK, (m, pre, x) => (i++ === k ? `${pre}[${x === " " ? "x" : " "}]` : m));
+  ticks.set(c.id, { from, to, saving: true });
+  cx.notify();
+  cx.spawn(async (cx) => {
+    try { await editBody(c.id, to); ticks.get(c.id).saving = false; } catch { ticks.delete(c.id); }
+    cx.notify();
+  });
+}
+function commentMd(id, c, md = mdBody, clicks = true) {
+  const body = bodyOf(c), text = (key, src) => TextView.markdown(key, src).text_size(12.5);
+  if (!clicks || !body.match(TASK_LINE)) return text(id, md(body));
+  const t = theme(), blue = C(t).blue, parts = [];
+  let last = 0, n = 0;
+  for (const m of body.matchAll(TASK_LINE)) {
+    const chunk = body.slice(last, m.index), shown = md(chunk);
+    if (chunk.trim() && shown !== "_No text_") parts.push(text(`${id}-p${parts.length}`, shown));
+    const k = n++, on = m[3] !== " ";
+    parts.push(h_flex().gap(8).items_start().ml(Math.floor(m[2].replace(/\t/g, "  ").length / 2) * 16)
+      .child(div().id(`${id}-task-${k}`).flex_none().mt(2).size(15).rounded(4).border_1()
+        .border_color(on ? blue : t.muted).when(on, (el) => el.bg(blue)).flex().items_center().justify_center()
+        .when(!ticks.get(c.id)?.saving, (el) => el.cursor_pointer())
+        .on_click((_e, cx) => { cx.stop_propagation(); toggleTask(c, k, cx); })
+        .when(on, (el) => el.child(icon("check", t.background, 11))))
+      .child(div().flex_1().min_w(0).child(text(`${id}-t${k}`, md(m[4]) === "_No text_" ? " " : md(m[4])))));
+    last = m.index + m[0].length;
+  }
+  const rest = body.slice(last), shown = md(rest);
+  if (rest.trim() && shown !== "_No text_") parts.push(text(`${id}-p${parts.length}`, shown));
+  return v_flex().gap(6).children(parts);
+}
+
 // A review thread's state: Resolved or Unresolved, with its icon (a conversation comment has none).
 const resolvedTag = (t, th) => th.threadId && h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)
   .child(icon(th.resolved ? "circle-check" : "circle", th.resolved ? C(t).green : t.dim, 13))
@@ -272,7 +322,7 @@ function threadBody(t, th, id, reply = null, tag = true, link = reply) {
       .child(h_flex().gap(8).items_center()
         .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
         .child(agoLink(t, `at-${id}-${i}`, c)))
-      .child(div().child(TextView.markdown(`md-${id}-${i}`, mdBody(c.body)).text_size(12.5)))))
+      .child(div().child(commentMd(`md-${id}-${i}`, c)))))
     .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal, reply.agent)))
     // No reply row (no store to reply from): Fix on its own.
     .when(!reply && Boolean(chatState(link?.agent, link?.pr, th)), (el) => el.child(h_flex().pt(6)
@@ -466,7 +516,7 @@ function commentRow(t, c, hot = false) {
       .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
       .child(div().flex_none().text_size(11.5).text_color(hot ? t.foreground : t.dim).when(Boolean(c.url && !c.pending), (e) => e.cursor_pointer())
         .child(c.pending ? "Sending…" : c.at ? ago(c.at) : "")))
-    .child(TextView.markdown(`card-md-${c.id}`, mdBody(c.body)).text_size(12.5));
+    .child(commentMd(`card-md-${c.id}`, c, mdBody, false)); // a list's row (threadListItems)
 }
 
 // Whether a press at x, y (from its row's left and top) is on a comment row's time: after the card's padding, the
@@ -722,7 +772,7 @@ function reviewText(t, r, id) {
     .child(entry(t, `rt-${id}`, (_e, cx) => { cx.stop_propagation(); open ? openReviewText.delete(id) : openReviewText.add(id); cx.notify(); })
       .ml(-6).child(icon(open ? "chevron-down" : "chevron-right", t.dim, 12))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(open ? "Review summary" : snippet(r.body))))
-    .when(open, (el) => el.child(TextView.markdown(`md-${id}`, r.body).text_size(12.5)));
+    .when(open, (el) => el.child(commentMd(`md-${id}`, r, (b) => b)));
 }
 
 function reviewBody(t, r, id, inline = false, link = null) {
