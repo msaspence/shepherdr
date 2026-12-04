@@ -156,7 +156,8 @@ function sideMenu(ctx) {
   const m = st.sideMenu;
   const trigger = h_flex().id("side-start").h(30).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.border)
     .cursor_pointer().text_size(12.5).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
-    .child(div().flex_1().child(st.sideStarting ? "Starting side chat…" : "+ Start side chat"))
+    .child(st.sideStarting ? spinner(t.dim) : svg("mods/workspace-chrome/plus.svg").size(13).flex_none())
+    .child(div().flex_1().child(st.sideStarting ? "Starting side chat…" : "Start side chat"))
     .child(div().text_color(t.dim).child(m ? "▴" : "▾"));
   // As wide as the button: the list column less its padding.
   const list = v_flex().id("side-menu-list").w((ctx.listWidth ?? ctx.width ?? 340) - 28).max_h(420).overflow_y_scroll().gap(1).p(4).rounded(8)
