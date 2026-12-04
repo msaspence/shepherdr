@@ -143,6 +143,37 @@ function queue(tab, item) {
   setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []), item] });
 }
 
+// Local threads on PR comments: the person and the agent discuss a comment here, never on GitHub. PR_LOCAL: thread
+// id -> { path, start, end, text (the root comment's snippet), replies: [{ id, key, text, at, mine }] }. A reply goes
+// to the chat as a pr-comment item; the agent answers in <comment-reply id="pr-<thread id>">, which shepherdr-chat's
+// syncReplies adds to `replies`.
+const PR_LOCAL = "agents-sidebar.pr-local";
+const localReplies = (th) => shared(PR_LOCAL)?.[th.id]?.replies ?? [];
+const localPrompt = (pr, th, c, text) => [
+  `A reply in our local thread on ${c.login}'s comment on PR ${pr.number ? `#${pr.number} ` : ""}(${pr.url})${th.path ? ` on ${where(th)}` : ""}: ${c.url}`,
+  "This thread is only between us: don't post anything on GitHub. Fetch the comment if you need it.",
+  `Answer in your reply as <comment-reply id="pr-${th.id}">your answer</comment-reply>. My reply:`,
+  text,
+].join("\n");
+// False when the agent has no chat to queue it for.
+function replyLocally(agent, pr, th, text) {
+  const tab = chatTab(agent), c = threadRoot(th);
+  if (!tab || !c) return false;
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, all = shared(PR_LOCAL) ?? {};
+  setShared(PR_LOCAL, { ...all, [th.id]: { path: th.path, start: th.start ?? th.line, end: th.line, text: c.snippet,
+    replies: [...localReplies(th), { id, key: id, text, at: Date.now(), mine: true }] } });
+  queue(tab, { id: `local:${id}`, kind: "pr-comment", label: `Reply · ${c.login}${th.path ? ` on ${where(th)}` : ""}`,
+    url: c.url, prompt: localPrompt(pr, th, c, text) });
+  return true;
+}
+// A local reply in a thread, under the PR's comments: You or Agent, marked local.
+const localRow = (t, r, key) => v_flex().gap(4)
+  .child(h_flex().h(HEAD_H).gap(8).items_center()
+    .child(div().size(18).flex_none().flex().items_center().justify_center().child(icon("message", t.accent, 12)))
+    .child(div().min_w(0).truncate().font_semibold().child(r.mine ? "You" : "Agent"))
+    .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`local${r.at ? ` · ${ago(new Date(r.at).toISOString())}` : ""}`)))
+  .child(TextView.markdown(key, r.text || " ").text_size(12.5));
+
 // A button that queues `item` for the agent's chat; accent once it's queued.
 function queueButton(t, id, agent, item, name, tip, queuedTip) {
   const tab = chatTab(agent);
@@ -323,6 +354,7 @@ function threadBody(t, th, id, reply = null, tag = true, link = reply) {
         .child(avatar(t, c.avatar, c.login)).child(div().min_w(0).truncate().font_semibold().child(c.login))
         .child(agoLink(t, `at-${id}-${i}`, c)))
       .child(div().child(commentMd(`md-${id}-${i}`, c)))))
+    .children(localReplies(th).map((r) => localRow(t, r, `local-${id}-${r.key}`)))
     .when(Boolean(reply), (el) => el.child(replyArea(t, reply.store, reply.pr, th, id, reply.reveal, reply.agent)))
     // No reply row (no store to reply from): Fix on its own.
     .when(!reply && Boolean(chatState(link?.agent, link?.pr, th)), (el) => el.child(h_flex().pt(6)
@@ -334,7 +366,8 @@ const prRef = (pr) => ({ id: pr.id, url: pr.url, number: pr.number });
 
 // Replies being written, per thread id: { draft, sending, error }, in a store the caller keeps (the panel's state,
 // a popup, another mod's view). The text box is made on the Reply click: a render can't make one.
-export function startReply(store, pr, th, cx) {
+// local: the agent's terminal, for Reply locally (the local thread, through its chat); null: Reply on PR.
+export function startReply(store, pr, th, cx, local = null) {
   viewer(); // fetched now, so a reply sent soon shows under the person's name
   if (!store[th.id]) {
     const draft = TextareaState.new({ placeholder: "Reply…", rows: 2 });
@@ -343,6 +376,7 @@ export function startReply(store, pr, th, cx) {
     draft.on("change", (_e, cx) => cx.notify()); // a list row holding it sizes to its text (replyHeight)
     store[th.id] = { draft };
   }
+  store[th.id].local = local;
   store[th.id].draft.focus();
   cx.notify();
 }
@@ -357,6 +391,13 @@ export function cancelReply(store, th, cx) {
 export function sendReply(store, pr, th, cx) {
   const r = store[th.id], body = r?.draft.value().trim();
   if (!body) return;
+  if (r.local) {
+    if (!replyLocally(r.local, pr, th, body)) { r.error = "The agent has no chat to send it to"; cx.notify(); return; }
+    r.draft.release();
+    delete store[th.id];
+    cx.notify();
+    return;
+  }
   const me = viewer();
   const pending = { id: `pending-${Date.now()}`, body, snippet: snippet(body), at: new Date().toISOString(),
     login: me?.login ?? "You", avatar: me?.avatar ?? null, pending: true };
@@ -380,7 +421,8 @@ export function sendReply(store, pr, th, cx) {
 
 const replyField = (t, r) => Textarea.new(r.draft).w_full().px(8).py(6).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5);
 const replyHint = (t, r, th, extra = "") => div().flex_1().min_w(0).text_size(11.5).text_color(r.error ? t.blocked : t.dim)
-  .child(r.error ?? `${th.path ? "Replies in this review thread" : "Comments on the pull request"} · ⌘↩ to send${extra}`);
+  .child(r.error ?? (r.local ? `Just you and the agent, not on GitHub · goes with your next message · ⌘↩${extra}`
+    : `${th.path ? "Replies in this review thread" : "Comments on the pull request"} · ⌘↩ to send${extra}`));
 const button = (t, id, label, primary, onClick) => div().id(id).h(26).px(12).flex().flex_none().items_center().rounded(6).text_size(12.5)
   .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground)).when(!primary, (el) => el.border_1().border_color(t.border))
   .when(Boolean(onClick), (el) => hoverable(t, el, primary).on_click(onClick))
@@ -420,11 +462,13 @@ const chatButtons = (t, id, agent, pr, th) => {
 function replyArea(t, store, pr, th, id, reveal, agent = null) {
   const r = store[th.id];
   const err = resolveErrors.get(th.id);
+  const replyBtn = (name, label, key, local) => act(t, name, label, actW(label)).id(`${key}-${id}`)
+    .on_mouse_down("left", (e) => { pressedAt = e.bounds?.y ?? null; })
+    .on_click((_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx, local); });
   if (!r) return v_flex().pt(6).gap(4)
-    .child(h_flex().gap(6).items_center()
-      .child(act(t, "message", "Reply", actW("Reply")).id(`reply-${id}`)
-        .on_mouse_down("left", (e) => { pressedAt = e.bounds?.y ?? null; })
-        .on_click((_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx); }))
+    .child(h_flex().gap(6).items_center().flex_wrap()
+      .child(replyBtn("github", "Reply on PR", "reply", null))
+      .when(Boolean(chatState(agent, pr, th)), (el) => el.child(replyBtn("message", "Reply locally", "reply-local", agent)))
       .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th))).id(`resolve-${id}`)
         .on_click((_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })))
       .children(chatButtons(t, `chat-${id}`, agent, pr, th)))
@@ -433,7 +477,7 @@ function replyArea(t, store, pr, th, id, reveal, agent = null) {
     .child(replyField(t, r))
     .child(h_flex().gap(6).items_center().child(replyHint(t, r, th))
       .child(button(t, `reply-cancel-${id}`, "Cancel", false, r.sending ? null : (_e, cx) => cancelReply(store, th, cx)))
-      .child(button(t, `reply-send-${id}`, r.sending ? "Sending…" : "Reply", true, r.sending ? null : (_e, cx) => sendReply(store, pr, th, cx)))));
+      .child(button(t, `reply-send-${id}`, sendLabel(r), true, r.sending ? null : (_e, cx) => sendReply(store, pr, th, cx)))));
 }
 
 // A thread in another mod's measured list (a diff, a file), whose rows can't have handlers: items { key, el(t),
@@ -448,11 +492,11 @@ const CARD_PAD = 10, CARD_INNER = 12;
 // The reply form's buttons, as wide as their labels (12px text, 8px a side), like changes-shepherdr's comment form; the
 // same widths place their clicks.
 const btnW = (label) => Math.ceil(label.length * 6.4) + 18;
-const sendLabel = (r) => (r.sending ? "Sending…" : "Reply");
+const sendLabel = (r) => (r.sending ? "Sending…" : r.local ? "Reply locally" : "Reply on PR");
 // The reply box's height in a list row, from its text at the card's width (2 to 8 lines, as its auto-grow): a list
 // needs a row's height before drawing it, so the row says it (item.h) and the box takes exactly that.
 const REPLY_LINE = 22;
-const REPLY_GAP = 16; // under a thread's comments: above its Reply / Resolve buttons, or above the reply box in their place
+const REPLY_GAP = 8; // under a thread's comments: above its Reply / Resolve buttons, or above the reply box in their place
 function replyHeight(r, w) {
   const room = Math.max(80, w - 2 * (CARD_PAD + CARD_INNER) - 16);
   const lines = (r.draft.value() || "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 6.8) / room)), 0);
@@ -473,23 +517,24 @@ export function threadListItems(store, pr, th, { w = 640, ml = 0, agent = null }
     // `at`: where the pointer is in this row ({ x, y }), when the list says (rows can't hover by themselves).
     el: (t, at) => slice(t, i ? "mid" : "top", div().when(i > 0, (e) => e.pt(10)).child(commentRow(t, c, Boolean(at && agoAt(c, at.x, at.y, i ? 10 : 15))))),
     click: (cx, x, y) => { if (agoAt(c, x, y, i ? 10 : 15)) cx.open_url(c.url); } }));
+  // The local thread's replies, after GitHub's comments (drawn only: list rows take no handlers).
+  for (const lr of localReplies(th)) items.push({ key: `l${th.id}-${lr.key}`, el: (t) => slice(t, "mid", div().pt(10).child(localRow(t, lr, `card-local-${lr.key}`))) });
+  // The buttons, left to right, each [icon, label, onClick (null: dimmed), chat-styled].
+  const state = chatState(agent, pr, th);
+  const acts = [["github", "Reply on PR", (cx) => startReply(store, pr, th, cx)],
+    ...(state ? [["message", "Reply locally", (cx) => startReply(store, pr, th, cx, agent)]] : []),
+    ...(th.threadId ? [["check", resolveLabel(th), (cx) => toggleResolved(th, cx)]] : []),
+    ...(state ? chatActs(state).map(([submit, label, name]) => [name, label, state === "send" ? (cx) => sendToChat(agent, pr, th, cx, submit) : null, true]) : [])];
   if (!r) items.push({ key: `a${th.id}`,
     el: (t) => slice(t, "bottom", v_flex().pt(REPLY_GAP).gap(4)
-      .child(h_flex().gap(6).items_center().child(act(t, "message", "Reply", actW("Reply")))
-        .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th)))))
-        .children(chatState(agent, pr, th) ? chatActs(chatState(agent, pr, th)).map((b) => chatAct(t, chatState(agent, pr, th), b)) : []))
+      .child(h_flex().gap(6).items_center().children(acts.map(([name, label, go, chat]) =>
+        act(t, name, label, actW(label), chat ? { iconColor: t.foreground, off: !go } : {}))))
       .when(resolveErrors.has(th.id), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(resolveErrors.get(th.id))))),
     click: (cx, x) => {
-      const at = x - left;
-      const rw = actW("Reply"), sw = th.threadId ? actW(resolveLabel(th)) + 6 : 0, cx0 = rw + 6 + sw;
-      if (at >= 0 && at <= rw) startReply(store, pr, th, cx);
-      else if (sw && at > rw + 6 && at <= rw + sw) toggleResolved(th, cx);
-      else if (chatState(agent, pr, th) === "send") {
-        let x0 = cx0;
-        for (const [submit, label] of chatActs("send")) {
-          if (at > x0 && at <= x0 + actW(label)) { sendToChat(agent, pr, th, cx, submit); break; }
-          x0 += actW(label) + 6;
-        }
+      let x0 = left;
+      for (const [, label, go] of acts) {
+        if (x >= x0 && x <= x0 + actW(label)) { go?.(cx); break; }
+        x0 += actW(label) + 6;
       }
     } });
   else items.push({ key: `w${th.id}`, h: REPLY_GAP + replyHeight(r, w), el: (t) => slice(t, "mid", div().pt(REPLY_GAP).child(replyField(t, r).h(replyHeight(r, w)))) },
