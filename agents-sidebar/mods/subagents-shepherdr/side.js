@@ -26,6 +26,12 @@ const READ_ONLY = [
 
 const prompt = (main, side, file) => `# You are a side chat
 
+- The orchestrating agent: Herdr terminal ${main}. Message it with: hc send ${main} "<message>"
+- You: Herdr terminal ${side}. It replies with: hc send ${side} "<reply>"
+- Its transcript: ${file}
+
+These are known: don't look them up (hc ls and the like).
+
 You are a read-only side chat beside the agent session in Herdr terminal ${main} (the orchestrating agent). The conversation above is that session's, copied in when you were started, so you know what it knows; everything after it is yours. You are not that session and don't carry on its work: its tasks, plans, open questions and promises ("Should I push?", "Next I'll…") are its own, not yours to pick up.
 
 What you're for: the person uses you to understand the orchestrating agent's work without interrupting it. What it did and why, how something works, whether an approach is sound, what it's doing now. Answer their questions; don't do the work.
@@ -38,9 +44,9 @@ The orchestrating agent keeps working after you were started. Its transcript is 
 
 // Said again next to every message the person sends (a UserPromptSubmit hook's output is added to the prompt): the copied
 // conversation is long and the system prompt alone loses to it.
-const reminder = (main) => `Side chat reminder: you are a read-only side chat, not the orchestrating agent in ${main}; its tasks aren't yours to carry on. Answer and explain; don't try to change anything, by any means. If this asks for a change, say what you'd change and offer to send it to the orchestrating agent (hc send ${main} "…"); send it only once the person agrees.`;
-const hooks = (main) => JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command",
-  command: `printf '%s' ${"'" + reminder(main).replace(/'/g, "'\\''") + "'"}` }] }] } });
+const reminder = (main, side) => `Side chat reminder: you are a read-only side chat (${side}), not the orchestrating agent in ${main}; its tasks aren't yours to carry on. Answer and explain; don't try to change anything, by any means. If this asks for a change, say what you'd change and offer to send it to the orchestrating agent (hc send ${main} "…"); send it only once the person agrees.`;
+const hooks = (main, side) => JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command",
+  command: `printf '%s' ${"'" + reminder(main, side).replace(/'/g, "'\\''") + "'"}` }] }] } });
 
 // The Sub-agents list's entries (in load()'s shape) for `main`'s live side chats, newest first.
 export function sideEntries(main) {
@@ -87,7 +93,7 @@ export async function startSide(main, cwd, agent = null) {
       "--", "/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : []),
       cfg.host, "serve", "--chat", chat, "--cwd", dir, "--state-dir", `${appHome()}/data/herdr-chat`, "--app-home", appHome(),
       "--provider", "claude", "--fork-from", reg.sessionFile, ...(cfg.claude ? ["--claude", cfg.claude] : []),
-      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--settings", hooks(main), "--append-system-prompt", prompt(main, name, reg.sessionFile)]);
+      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--settings", hooks(main, name), "--append-system-prompt", prompt(main, name, reg.sessionFile)]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
     return { address: JSON.parse(r.stdout).address ?? null, chat };
   } catch (e) {
