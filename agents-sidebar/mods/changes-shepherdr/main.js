@@ -65,19 +65,22 @@ async function baseBranch(root, branch, def) {
   const log = await tryGit(root, ["reflog", "show", "--format=%gs", `refs/heads/${branch}`]);
   const made = /^branch: Created from (.+)$/.exec(log?.split("\n").pop() ?? "")?.[1];
   if (made && made !== "HEAD" && !/^[0-9a-f]{7,40}$/.test(made)) return made;
-  const head = await tryGit(root, ["rev-parse", "HEAD"]);
+  const [head, defBase, refList] = await Promise.all([
+    tryGit(root, ["rev-parse", "HEAD"]),
+    def && tryGit(root, ["merge-base", "HEAD", def]),
+    tryGit(root, ["for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname:short)", "refs/heads"]),
+  ]);
   // No commits of its own yet (the default branch contains HEAD): its base is the default branch, not
   // whichever other branch happens to sit nearest.
-  if (def && (await tryGit(root, ["merge-base", "HEAD", def])) === head) return def;
-  const refs = (await tryGit(root, ["for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname:short)", "refs/heads"]))
-    ?.split("\n").filter((b) => b && b !== branch && b !== def) ?? [];
-  let best = null, bestN = Infinity;
-  for (const b of def ? [def, ...refs] : refs) {
+  if (def && defBase === head) return def;
+  const refs = refList?.split("\n").filter((b) => b && b !== branch && b !== def) ?? [];
+  // Each candidate's distance at once (one after another, 30 branches took over a second).
+  const counts = await Promise.all((def ? [def, ...refs] : refs).map(async (b) => {
     const mb = await tryGit(root, ["merge-base", "HEAD", b]);
-    if (!mb || mb === head) continue;
-    const n = Number(await tryGit(root, ["rev-list", "--count", `${mb}..HEAD`]));
-    if (n < bestN) { best = b; bestN = n; }
-  }
+    return !mb || mb === head ? Infinity : Number(await tryGit(root, ["rev-list", "--count", `${mb}..HEAD`]));
+  }));
+  let best = null, bestN = Infinity;
+  (def ? [def, ...refs] : refs).forEach((b, i) => { if (counts[i] < bestN) { best = b; bestN = counts[i]; } });
   return best ?? def;
 }
 
@@ -531,8 +534,10 @@ class Changes {
           this.refs = { def, base: await baseBranch(root, branch, def) };
         }
         const { def, base } = this.refs;
-        const commits = await commitsOf(root, base);
-        this.options = [
+        // The commits (for the scope menu) are read alongside the scope's files; awaited first only for a commit's scope.
+        const commitsP = commitsOf(root, base);
+        const commitOpts = (cs) => cs.map((c) => ({ id: `commit:${c.hash}`, group: "commits", a: c.parent, b: c.hash, short: c.short, label: c.subject }));
+        const fixed = [
           { id: "unstaged", label: "Unstaged" },
           { id: "staged", label: "Staged" },
           ...(def && def !== base ? [{ id: "default", ref: def, label: `Against default (${def})` }] : []),
@@ -542,9 +547,9 @@ class Changes {
           ...(globalThis.contextPanel?.["github-pr"]?.cachedPrs?.(agent.cwd, branch, agent.terminal) ?? []).map((pr) => ({
             id: `pr:${pr.url}`, group: "prs", pr, short: `#${pr.number}`,
             label: pr.state === "OPEN" ? pr.title : `${pr.title} (${pr.state.toLowerCase()})` })),
-          ...commits.map((c) => ({ id: `commit:${c.hash}`, group: "commits", a: c.parent, b: c.hash, short: c.short, label: c.subject })),
         ];
-        const opt = this.options.find((o) => o.id === this.scope);
+        const opt = fixed.find((o) => o.id === this.scope) ?? commitOpts(await commitsP).find((o) => o.id === this.scope);
+        if (!opt) throw new Error("This scope is gone");
         // A PR's files come from its patch; every other scope is `git diff a b`.
         let tree, a, b, key, patch;
         if (opt.pr) {
@@ -561,12 +566,13 @@ class Changes {
             this.key = key;
           }
         }
+        this.options = [...fixed, ...commitOpts(await commitsP)];
         this.error = null;
         if (!this.files.some((f) => f.path === this.sel)) this.sel = this.shown()[0]?.path ?? null;
         const diffKey = `${key} ${this.sel}`;
         // The range just read: a pick (below) diffs one file against it, without reading the scope again.
         this.last = { root, a, b, key, patch };
-        if (this.sel && this.diffKey !== diffKey) await this.showFile(this.last, this.sel);
+        if (this.sel && this.diffKey !== diffKey) { cx.notify(); await this.showFile(this.last, this.sel); } // the files show while the diff loads
         if (!this.sel) this.setDiff(null, []);
       } catch (e) {
         this.error = String(e?.message ?? e); this.files = []; this.key = null; this.last = null; this.setDiff(null, []);
@@ -1170,9 +1176,15 @@ class Changes {
     // so the item a quarter of the view above the line goes to the top.
     if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) {
       let at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
+      const lineAt = at;
       for (let above = (this.scroll.viewport_size().height || (this.h ?? 0) - 40) / 4; at > 0 && above >= sizes[at - 1]; ) above -= sizes[--at];
       if (at >= 0) this.scroll.scroll_to_item(at);
-      this.gotoLine = null;
+      // Cards and threads not yet measured (a new file's) stand at a row's height; measured a frame later they grow and
+      // push the line down out of view. So the jump is made again each render until every height above it is known
+      // (a few renders at most: one that never settles gives up rather than holding the list).
+      const guessed = lineAt >= 0 && items.slice(0, lineAt + 1).some((it) => it.i == null && it.h == null && (it.mk ? measured[it.mk] : measured[it.key]) == null);
+      this.gotoTries = (this.gotoTries ?? 0) + 1;
+      if (!guessed || this.gotoTries > 8) { this.gotoLine = null; this.gotoTries = 0; }
     }
     const byKey = new Map(items.map((it) => [it.key, it]));
     const listEl = v_virtual_list(id, items.length, sizes, (i) => items[i].key, (range) => items.slice(range.start, range.end)
