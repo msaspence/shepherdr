@@ -22,16 +22,33 @@ const LAST = "agents-sidebar.context-panel-last-agent";
 const HOST = "agents-sidebar.context-panel-host";
 const uiAll = () => shared(UI) ?? shared(OLD_SIZES) ?? {};
 const spaceOf = (tab) => spaces().find((s) => s.tabs.some((x) => x.id === tab))?.id;
-// An agent's UI: its own, else a copy of the last active agent's in its space.
+// The tab mods' prefs last changed in any agent: mod -> { key: value }. A new agent takes these over its copy, so
+// a choice like Auto fix carries to new agents whichever agent was focused last.
+const DEFAULTS = "agents-sidebar.context-panel-defaults";
+// An agent's UI: its own, else a copy of the last active agent's in its space with DEFAULTS over its mods' prefs.
 const uiOf = (term, tab) => {
   const all = uiAll();
-  return JSON.parse(JSON.stringify((term && all[term]) || all[(shared(LAST) ?? {})[spaceOf(tab)]] || {}));
+  if (term && all[term]) return JSON.parse(JSON.stringify(all[term]));
+  const ui = JSON.parse(JSON.stringify(all[(shared(LAST) ?? {})[spaceOf(tab)]] || {}));
+  for (const [mod, prefs] of Object.entries(shared(DEFAULTS) ?? {})) ui.mods = { ...ui.mods, [mod]: { ...ui.mods?.[mod], ...prefs } };
+  return ui;
 };
 function saveUi(term, ui) {
   if (!term) return;
   const all = uiAll();
   const next = { ...all[term], ...ui };
-  if (JSON.stringify(next) !== JSON.stringify(all[term])) setShared(UI, { ...all, [term]: next });
+  if (JSON.stringify(next) === JSON.stringify(all[term])) return;
+  // Prefs changed in an agent already saved (not its first save, a copy) become the defaults.
+  if (all[term] && ui.mods) {
+    const defs = shared(DEFAULTS) ?? {};
+    let changed = false;
+    for (const [mod, prefs] of Object.entries(ui.mods)) for (const [k, v] of Object.entries(prefs ?? {})) {
+      if (JSON.stringify(v) === JSON.stringify(all[term].mods?.[mod]?.[k]) || JSON.stringify(v) === JSON.stringify(defs[mod]?.[k])) continue;
+      defs[mod] = { ...defs[mod], [k]: v }; changed = true;
+    }
+    if (changed) setShared(DEFAULTS, { ...defs });
+  }
+  setShared(UI, { ...uiAll(), [term]: next });
 }
 // The focused agent becomes its space's last active one. One seen for the first time takes that agent's UI,
 // including its panel being open. Every copy calls this as it renders (the title bar toggle re-renders on focus).

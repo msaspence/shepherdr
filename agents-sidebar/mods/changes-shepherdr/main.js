@@ -459,7 +459,7 @@ const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 
 // handlers last, so the search box's input is made on its first click.
 class Changes {
   // sizes: measured sizes, kept in the panel's state for this mod (an element reports only when its size changes,
-  // so a reloaded module wouldn't hear them again). prefs: this agent's choices (ctx.prefs): scope, mode, tree.
+  // so a reloaded module wouldn't hear them again). prefs: this agent's choices (ctx.prefs): scope, mode, tree, nav.
   constructor(tab, sizes, prefs) {
     this.tab = tab; this.sz = sizes; this.prefs = prefs;
     this.closed = new Set(); // the tree's closed folders (prefs.tree: the list is a tree)
@@ -856,9 +856,11 @@ class Changes {
   listColumn(t) {
     const files = v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, null));
     const list = this.navComments();
+    // The panel's height in prefs.nav, so a new agent starts with it as the last one left it.
     return v_resizable(`changes-comments-split-${this.tab}`).size_full()
+      .on_resize((sizes, cx) => { const h = Math.round(sizes[1]); if (h !== this.prefs.nav) { this.prefs.nav = h; cx.notify(); } })
       .child(resizable_panel().size_range(100).child(files))
-      .child(resizable_panel().size(NAV_H).size_range(NAV_H).child(this.commentPanel(t, list)));
+      .child(resizable_panel().size(this.prefs.nav ?? NAV_H).size_range(NAV_H).child(this.commentPanel(t, list)));
   }
 
   // The comments' count (or which one was last jumped to) with previous / next, then the comments, a click on one
