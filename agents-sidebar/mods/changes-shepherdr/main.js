@@ -8,9 +8,10 @@
 // The last turn: the badge hook (the panel calls it on every render) snapshots the working tree when the agent starts
 // working, so turns are only seen while the agent's panel is open. Until a turn changes something, it shows the
 // last turn that did.
+// A Markdown file can be previewed: its unified diff with each line drawn as Markdown, wrapping.
 // Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
 import { View, div, list, svg } from "gpui-kit";
-import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
+import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { langOf, tokenize } from "./syntax.js";
 import { actionHit, cardAction, updateComment, cardHeight, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments,
   formHeights, formHit, lineSpan, resolvedToggle, submitComment } from "./comments.js";
@@ -126,6 +127,8 @@ export function parsePatch(text) {
   return files;
 }
 
+const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; };
+
 // A pull request's files, from GitHub (so a PR from another repo works too), fetched again after PR_POLL.
 const PR_POLL = 30000;
 const patches = new Map(); // PR url -> { at, files }
@@ -135,9 +138,7 @@ async function prPatch(url) {
   const r = await exec("gh", ["pr", "diff", url, "--color", "never"], { cwd: home(), timeout: 60000 });
   if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || "Couldn't load the pull request's diff");
   // sig: the patch's text, hashed, so fetching an unchanged PR again keeps its diff (and its scroll) as it was.
-  let sig = 0;
-  for (let i = 0; i < r.stdout.length; i++) sig = (sig * 31 + r.stdout.charCodeAt(i)) | 0;
-  const next = { at: Date.now(), sig, files: parsePatch(r.stdout) };
+  const next = { at: Date.now(), sig: hash(r.stdout), files: parsePatch(r.stdout) };
   patches.set(url, next);
   return next;
 }
@@ -222,6 +223,47 @@ export function highlight(rows, lang) {
     r.tokens = out.tokens;
     if (r.kind !== "+") old = out.open;
     if (r.kind !== "-") next = out.open;
+  }
+  return rows;
+}
+
+export const isMarkdown = (path) => /\.(md|markdown)$/i.test(path ?? "");
+
+// The preview's code fences: r.fence is "mark" on a ``` or ~~~ line that opens or closes one, "code" between. Old and
+// new lines are two streams, as in highlight; a hunk starts both closed.
+export function markFences(rows) {
+  let old = null, next = null; // each stream's open fence marker
+  for (const r of rows) {
+    if (r.kind === "@") { old = next = null; continue; }
+    if (!r.kind) continue;
+    const open = r.kind === "-" ? old : next, m = /^\s*(`{3,}|~{3,})/.exec(r.text);
+    const closes = open && m && m[1][0] === open[0] && m[1].length >= open.length && r.text.trim() === m[1];
+    r.fence = closes || (!open && m) ? "mark" : open ? "code" : null;
+    const now = closes ? null : open ?? m?.[1] ?? null;
+    if (r.kind !== "+") old = now;
+    if (r.kind !== "-") next = now;
+  }
+  return rows;
+}
+
+// The preview's tables: each run of lines starting with | (outside fences, in the order shown, removed and added lines
+// alike) gets r.table, its cells padded to their column's widest so the pipes line up in monospace. A separator
+// row's cells are dashes, keeping their colons.
+export function markTables(rows) {
+  const cells = (s) => s.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
+  const sep = (c) => /^:?-+:?$/.test(c);
+  const isRow = (r) => r.kind && r.kind !== "@" && !r.fence && /^\s*\|/.test(r.text);
+  for (let i = 0; i < rows.length;) {
+    if (!isRow(rows[i])) { i++; continue; }
+    let j = i;
+    while (j < rows.length && isRow(rows[j])) j++;
+    const run = rows.slice(i, j).map((r) => cells(r.text)), w = [];
+    for (const cs of run) cs.forEach((c, k) => { if (!sep(c)) w[k] = Math.max(w[k] ?? 3, c.length); });
+    run.forEach((cs, n) => {
+      rows[i + n].table = `| ${cs.map((c, k) => !sep(c) ? c.padEnd(w[k] ?? 3)
+        : (c[0] === ":" ? ":" : "-") + "-".repeat(Math.max(1, (w[k] ?? 3) - 2)) + (c.endsWith(":") ? ":" : "-")).join(" | ")} |`;
+    });
+    i = j;
   }
   return rows;
 }
@@ -339,7 +381,8 @@ class Changes {
     return !this.options.length || has(s) ? s : has("base") ? "base" : this.options[0].id;
   }
   set scope(v) { this.prefs.scopePick = v; }
-  get mode() { return this.prefs.mode ?? "unified"; } // or "split"
+  // "unified" or "split"; "preview" for a Markdown file while prefs.preview is on (unified rows, drawn as Markdown).
+  get mode() { return this.prefs.preview && isMarkdown(this.diffPath) ? "preview" : this.prefs.mode ?? "unified"; }
   set mode(v) { this.prefs.mode = v; }
 
   // Puts the keyboard in the search box; its input is made the first time (in an event handler or a key command).
@@ -487,6 +530,7 @@ class Changes {
   buildRows() {
     const path = this.diffPath;
     this.rows = highlight(expandRows(diffRows(this.diffLines), this.diffText, this.revealed.ranges), path && langOf(path));
+    if (isMarkdown(path)) markTables(markFences(this.rows));
     this.pairs = null;
     this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
     this.gutterChars = Math.max(3, String(Math.max(0, ...this.rows.map((r) => r.number ?? r.old ?? 0))).length);
@@ -680,6 +724,13 @@ class Changes {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => { this.mode = sideBySide ? "unified" : "split"; cx.notify(); })
       .child(svg(ICON(sideBySide ? "rows" : "columns")).size(14));
+    const preview = this.mode === "preview";
+    const previewBtn = div().id("changes-preview").size(24).flex_none().flex().items_center().justify_center()
+      .rounded(6).cursor_pointer().tooltip(preview ? "Show the source" : "Preview the Markdown")
+      .when(preview, (e) => e.bg(t.selected).text_color(t.foreground)).when(!preview, (e) => e.text_color(t.muted))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { this.prefs.preview = !preview; this.tsel = null; cx.notify(); })
+      .child(svg(ICON("eye")).size(14));
     const bar = h_flex().h(40).flex_none().px(10).gap(8).items_center().border_b_1().border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(12).child(file?.path ?? ""))
       .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
@@ -692,7 +743,8 @@ class Changes {
       .when(Boolean(file && this.root && file.status !== "D"), (el) => el.child(div().id("changes-vscode").size(24).flex_none().flex().items_center()
         .justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open in VS Code at the first change")
         .on_click(() => this.openInVSCode(file.path)).child(svg(ICON("vscode")).size(14))))
-      .child(modeBtn);
+      .when(isMarkdown(file?.path), (el) => el.child(previewBtn))
+      .when(!preview, (el) => el.child(modeBtn));
     if (!file) return v_flex().flex_1().min_h(0).child(bar)
       .child(div().p(12).text_size(12).text_color(t.dim).child(this.files.length ? "Select a file to see its changes" : ""));
 
@@ -757,8 +809,32 @@ class Changes {
     const split = (r, i) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left", i)).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right", i));
 
+    // Preview: each line as Markdown on its own, in the app's font, wrapping (so its height is measured: mdKey). A fence's
+    // lines are code, as they are; a table's rows are monospace, padded (markTables) and unwrapped so their pipes line
+    // up; a line's indent becomes padding (four spaces would make it a code block).
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const mdText = (r, i, idp) => {
+      if (r.fence) return div().w_full().px(8).bg(t.raised).font_family(mono).text_size(size)
+        .text_color(r.fence === "mark" ? t.dim : t.foreground).child(r.text);
+      if (r.table != null) return div().w_full().overflow_hidden().whitespace_nowrap().font_family(mono).text_size(size)
+        .text_color(/^\|[\s:|-]+\|$/.test(r.table) ? t.dim : t.foreground).child(r.table);
+      const text = r.text.trimStart();
+      return !text ? div() : div().pl((r.text.length - text.length) * 6).child(TextView.markdown(`${idp}-${i}`, text).text_size(13));
+    };
+    // `h`: its measured height, in the list. The change bar and the number's box fill the row (h_full), which needs a
+    // definite height; the measured copy (h null) takes its text's.
+    const previewRow = (r, i, h = null, idp = "changes-md") => r.kind === "@" || r.kind === "" ? hunk(r)
+      : tint(h_flex().w_full().min_h(height).when(h != null, (e) => e.h(h).overflow_hidden()).items_stretch().gap(7).pl(2),
+        r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind)
+        // Centred, as in unified: a wrapped line is one source line, so its number stands for the whole block.
+        .child(num(r.number ?? r.old, r.number != null ? "new" : "old", i))
+        .child(div().flex_1().min_w(0).py(3).pr(12).font_family(settings().ui_font ?? "Geist").child(mdText(r, i, idp)))
+        .when(Boolean(inPick(r.number != null ? "new" : "old", r.number ?? r.old)), (e) => e.bg(t.accent + "26"));
+    // A preview row's height, by what's drawn (blank lines and hunks are one line high): null for those.
+    const mdKey = (r) => this.mode === "preview" && r.kind && r.kind !== "@" && r.text.trim() ? `md:${hash(`${r.fence}|${r.table ?? r.text}`)}` : null;
+
     const rows = this.mode === "split" ? (this.pairs ??= splitRows(this.rows)) : this.rows;
-    const draw = this.mode === "split" ? split : unified;
+    const draw = this.mode === "split" ? split : this.mode === "preview" ? previewRow : unified;
     const id = `changes-diff-${this.mode}-${this.diffKey}`; // a new file starts at its top
     // The PR's review threads on this file, each under the line it's on (github-pr's cards; a click opens a reply
     // under one). A PR scope shows that PR's; the others, the agent's branch PRs'. With any, rows are measured (list).
@@ -813,13 +889,17 @@ class Changes {
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
     const extraItem = (key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) });
     const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
-      : [{ key: String(it.i), i: it.i, click: rows[it.i].gap && ((cx, x) => this.expandAt(rows[it.i].gap, x, cx)) }, ...after(it.i).map(extraItem)]))];
+      : [{ key: String(it.i), i: it.i, mk: mdKey(rows[it.i]), el: () => previewRow(rows[it.i], it.i, null, "changes-md-measure"),
+        click: rows[it.i].gap && ((cx, x) => this.expandAt(rows[it.i].gap, x, cx)) }, ...after(it.i).map(extraItem)]))];
     // Measured heights, by key, for this width (a new width measures again).
     if (this.measured?.w !== W) this.measured = { w: W, h: {} };
     const measured = this.measured.h;
     // A reply's field (github-pr's "w" row) is measured once: drawn twice, its text box would have two places to type.
-    this.unmeasured = items.filter((it) => it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
-    const sizes = items.map((it) => (it.i != null ? height : it.h ?? measured[it.key] ?? height));
+    // A preview line is measured once per text (mk), however many lines share it.
+    const mks = new Set();
+    this.unmeasured = items.filter((it) => it.mk ? measured[it.mk] == null && !mks.has(it.mk) && mks.add(it.mk)
+      : it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
+    const sizes = items.map((it) => (it.mk ? measured[it.mk] ?? height : it.i != null ? height : it.h ?? measured[it.key] ?? height));
     this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0 };
     if (this.scroll && this.scrolledKey !== this.diffKey) { this.scrolledKey = this.diffKey; this.scroll.scroll_to_item(0); } // a new file starts at its top
     if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) { // a jump: its line, in the middle
@@ -829,7 +909,7 @@ class Changes {
     }
     const byKey = new Map(items.map((it) => [it.key, it]));
     const listEl = v_virtual_list(id, items.length, sizes, (i) => items[i].key, (range) => items.slice(range.start, range.end)
-      .map((it) => (it.i != null ? draw(rows[it.i], it.i) : it.el(t, this.pointer?.key === it.key ? this.pointer : null)))).size_full()
+      .map((it, k) => (it.i != null ? draw(rows[it.i], it.i, sizes[range.start + k]) : it.el(t, this.pointer?.key === it.key ? this.pointer : null)))).size_full()
       .on_item_click((key, cx) => this.itemClick(byKey.get(key), cx))
       .when(Boolean(this.scroll), (e) => e.track_scroll(this.scroll));
     return this.diffBody(t, bar, listEl, id, size, gutter);
@@ -944,6 +1024,7 @@ class Changes {
     this.press = { x: e.local_position?.x, y: e.local_position?.y, w: e.bounds?.width ?? 0, shift: e.modifiers.shift }; // for itemClick
     const h = this.hitAt(e), path = this.layout?.path;
     if (!h) { // on a line's text: a selection starts (Shift+press stretches the current one)
+      if (this.mode === "preview") return; // proportional text: columns don't map to characters
       const p = this.textAt(e), ts = this.tsel;
       const keep = p && e.modifiers.shift && ts?.mode === this.mode && ts.side === p.side;
       this.tsel = keep ? { ...ts, b: p } : p && { mode: this.mode, side: p.side, a: p, b: p };
@@ -1023,7 +1104,7 @@ class Changes {
     const body = listEl;
     // Unified: a sideways wheel (or Shift+wheel) moves the lines' text, as far as the longest line needs.
     const sideways = (e, cx) => {
-      if (this.mode === "split") return;
+      if (this.mode !== "unified") return; // side by side truncates, the preview wraps
       const dx = e.delta?.x || (e.modifiers?.shift ? e.delta?.y : 0) || 0;
       const max = Math.max(0, this.longest * charWidth(size) + gutter + 24 - (this.bodyW || 0));
       const next = Math.min(max, Math.max(0, (this.sx ?? 0) - dx));
@@ -1055,9 +1136,12 @@ class Changes {
   measurer() {
     const t = theme(), zoom = Number(settings().zoom) || 1, m = this.measured;
     return v_flex().absolute().top(0).left(0).w(this.bodyW || 320).opacity(0)
-      .children(this.unmeasured.map((it) => div().id(`measure-${it.key}`).w_full()
-        .on_size_change((sz, cx) => { const h = sz.height / zoom; if (m && m.h[it.key] !== h) { m.h[it.key] = h; cx.notify(); } })
-        .child(it.el(t))));
+      .children(this.unmeasured.map((it) => {
+        const k = it.mk ?? it.key; // a preview line's by its text
+        return div().id(`measure-${k}`).w_full()
+          .on_size_change((sz, cx) => { const h = sz.height / zoom; if (m && m.h[k] !== h) { m.h[k] = h; cx.notify(); } })
+          .child(it.el(t));
+      }));
   }
 }
 
@@ -1154,6 +1238,14 @@ export function check() {
     throw new Error(`splitRows: ${JSON.stringify(pairs)}`);
   if (lineOf(pairs[2], "old", "split") !== 11 || lineOf(pairs[3], "old", "split") !== null || lineOf(pairs[3], "new", "split") !== 12)
     throw new Error("lineOf: split");
+  // A fence opened on the new side only: the old side's next line isn't code; ~~~ doesn't close ```.
+  const fr = markFences(diffRows(["@@ -1,4 +1,6 @@", " # T", "+```js", "+x", "-y", "+~~~", "+```", " z"]));
+  if (fr.map((r) => r.fence ?? "-").join() !== "-,-,mark,code,-,code,mark,-" || !isMarkdown("a/README.md") || isMarkdown("a.mdx"))
+    throw new Error(`markFences: ${fr.map((r) => r.fence)}`);
+  // A changed cell widens its column on every row, the removed one too; a separator keeps its colons.
+  const tb = markTables(diffRows(["@@ -1,4 +1,4 @@", " | A | Bee |", " |:-|:-:|", "-| x | y |", "+| longer | y \\| z |", " text"]));
+  const tbs = tb.map((r) => r.table ?? "-").join("\n");
+  if (tbs !== "-\n| A      | Bee    |\n| :----- | :----: |\n| x      | y      |\n| longer | y \\| z |\n-") throw new Error(`markTables:\n${tbs}`);
   // rows: @@, a, b(-), B(+), C(+), d. From "a" col 0 back to "B" col 1 skips nothing; split's right side skips "b".
   const sel = (mode, side, a, b, rs) => Changes.prototype.selText.call({ mode, layout: { rows: rs }, tsel: { mode, side, a, b } });
   if (sel("unified", null, { i: 3, c: 1 }, { i: 0, c: 0 }, rows) !== "a\nb\nB") throw new Error("selText: unified");
