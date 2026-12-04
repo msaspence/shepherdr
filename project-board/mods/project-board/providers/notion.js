@@ -93,7 +93,7 @@ export default {
     return json.results.map((d) => ({ id: d.id, name: d.title?.map((t) => t.plain_text).join("") || "Untitled", unusable: missing(d.properties) }));
   },
 
-  async load({ config, onBoard }) {
+  async load({ config, onBoard, added = [] }) {
     const { projects, assignee } = config;
     if (!projects?.length || !assignee) throw new Error('the space\'s config needs "projects" and "assignee"');
     const token = await readToken(config);
@@ -113,8 +113,18 @@ export default {
       if (!json.has_more) break;
       cursor = json.next_cursor;
     }
-    // Done and Released tasks stay until removed from the board by hand, but only ones already on it.
-    return pages.filter((p) => !["Done", "Released"].includes(p.properties.Status.status?.name) || onBoard.has(keyOf(p))).map(toTask);
+    // Tasks added by hand, whatever their status or assignee, fetched by ID. One query per database for all of them
+    // (Notion allows 100 filters in an "or": chunk if a board ever adds more).
+    const have = new Set(pages.map(keyOf));
+    const extra = added.filter((k) => !have.has(k));
+    if (extra.length) for (const dataSource of projects) {
+      const or = extra.map((k) => ({ property: "ID", unique_id: { equals: Number(k.split("-")[1]) } }));
+      // A database without an ID property fails the filter; it has none of them.
+      const json = await notion(token, `data_sources/${dataSource}/query`, { page_size: 100, filter: { or } }).catch(() => null);
+      pages.push(...(json?.results ?? []).filter((p) => extra.includes(keyOf(p)) && !have.has(keyOf(p)) && have.add(keyOf(p))));
+    }
+    // Done and Released tasks stay until removed from the board by hand, but only ones already on it (or added).
+    return pages.filter((p) => !["Done", "Released"].includes(p.properties.Status.status?.name) || onBoard.has(keyOf(p)) || added.includes(keyOf(p))).map(toTask);
   },
 
   // For the attach dialog: with no text, your Queued tasks; with text, every task whose title contains it,

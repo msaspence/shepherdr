@@ -4,8 +4,8 @@ import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
-import { ATTACHED, AttachDialog, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
-import { addDraft, chatDraft, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
+import { DRAFTS, addDraft, chatDraft, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -55,6 +55,9 @@ function removeFromBoard(keys) {
   for (const k of keys) delete pos[k];
   setShared(POS_KEY, pos);
   keys = keys.filter((k) => !isDraft(k));
+  const added = shared(ADDED_KEY) ?? {};
+  if (Object.values(added).some((ks) => ks.some((k) => keys.includes(k))))
+    setShared(ADDED_KEY, Object.fromEntries(Object.entries(added).map(([s, ks]) => [s, ks.filter((k) => !keys.includes(k))])));
   if (keys.length) setShared(REMOVED_KEY, { ...(shared(REMOVED_KEY) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
 }
 
@@ -86,7 +89,7 @@ export default class ProjectBoard extends View {
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
     // The palette's mod.open: an overlay with no variant; the active space's settings (or its setup).
     if (props()?.overlay && !props()?.variant) return (this.setup = new Setup()).init(cx);
-    if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
+    if (["attach", "add"].includes(props()?.variant)) return (this.setup = new AttachDialog()).init(cx);
     if (props()?.variant === "card") return (this.cardMenu = props().keys);
     if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);
     // Carry over card positions, view and sessions saved while this mod was called notion-board.
@@ -172,7 +175,7 @@ export default class ProjectBoard extends View {
         // Set before loading, so a failed load shows its error rather than the setup call.
         if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
-        const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(shared(POS_KEY) ?? {})) }) : [];
+        const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(shared(POS_KEY) ?? {})), added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
         if (space?.id !== this.space || this.loading !== started) return; // switched space, or given up on
         // Tasks that left the query (status or assignee changed) lose their spot, so if they come back they appear at
         // the spawn point rather than where they used to sit. Only catches leaves seen while the app runs: one that
@@ -708,6 +711,7 @@ export default class ProjectBoard extends View {
   draftCreated(draft, key, cx) {
     const pos = { ...(shared(POS_KEY) ?? {}) };
     if (key && pos[draft]) pos[key] = pos[draft];
+    if (key) addToBoard(shared(DRAFTS)?.[draft]?.space ?? this.space, key); // shown even if it doesn't match the board's query (and reloads it)
     delete pos[draft];
     setShared(POS_KEY, pos);
     this.side = key ? { key, state: {} } : null;
@@ -885,6 +889,10 @@ export default class ProjectBoard extends View {
             this.cardButton(t, (n) => n * 1.2, "card-tool",
               svg("mods/project-board/icons/plus.svg").size(13).text_color(this.tool === "card" ? t.accent : t.foreground),
               (cx) => { this.tool = "card"; this.focus.focus(); cx.notify(); })
+          )
+          .child(
+            this.cardButton(t, (n) => n * 1.2, "add-task", svg("mods/project-board/icons/search.svg").size(15).text_color(t.foreground), () =>
+              openOverlay({ mod: "project-board", kind: "dialog", width: 480, height: 520, props: { variant: "add", space: this.space } }))
           )
           .child(
             this.cardButton(t, (n) => n * 1.2, "settings", svg("mods/workspace-chrome/settings.svg").size(16).text_color(t.foreground), () =>

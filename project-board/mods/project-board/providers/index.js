@@ -8,7 +8,8 @@
 //   description one line under its name in the setup dialog
 //   setupHint   shown under the error when nothing has loaded yet
 //   load({ config, onBoard })  resolves to the tasks to show (throws on failure); config: the space's entry in
-//               spaces.json; onBoard: Set of task keys already on the board
+//               spaces.json; onBoard: Set of task keys already on the board; added: task keys added by hand
+//               (the board's search, or created from a draft), shown whatever their status or assignee
 //   open(task)  opens the task in its app
 //   disconnect(config)  optional: forgets what connect stored (the space's settings are removed after)
 //   connect({ space })  signs in (OAuth in the browser, say); resolves to the config so far, which it may store
