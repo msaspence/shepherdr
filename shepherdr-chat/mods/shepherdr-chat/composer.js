@@ -16,7 +16,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { alpha, attachmentChip, commentWhere, fileChip, fixBlock, icon, thumbnail } from "./util.js";
+import { alpha, attachmentChip, COMMENT_NOTE, commentLine, commentWhere, fileChip, fixBlock, icon, thumbnail } from "./util.js";
 import { follow } from "./menus.js";
 import { keyHint } from "./shortcuts.js";
 import { PLATFORM } from "./platform.js";
@@ -80,9 +80,9 @@ export const FILE_COMMENTS = "agents-sidebar.file-comments"; // absolute path ->
 export { commentWhere };
 export function withComments(text, comments) {
   if (!comments?.length) return text;
-  const code = comments.filter((c) => !c.prompt).map((c) => `- ${commentWhere(c)}: ${c.text}`);
+  const code = comments.filter((c) => !c.prompt).map(commentLine);
   return [text.trim() && text, ...comments.filter((c) => c.prompt).map(fixBlock),
-    code.length && `Comments on the code:\n${code.join("\n")}`].filter(Boolean).join("\n\n");
+    code.length && `Comments on the code (${COMMENT_NOTE}):\n${code.join("\n")}`].filter(Boolean).join("\n\n");
 }
 
 // An image chip's thumbnail: a fixed box, so the composer keeps its height while the image loads.

@@ -65,6 +65,7 @@ export default class FilesWithComments extends Files {
     const p = this.picked;
     this.picked = extend && p?.file === this.file ? { ...p, b } : { file: this.file, a, b };
     if (this.editing) { this.editing = null; this.draft?.set_value(""); } // a new pick leaves the comment being edited
+    this.replying = null; // and the thread being replied to
     this.draft ??= ch.commentDraft("Comment on these lines", (text, cx) => this.send(text, cx), (cx) => cx.notify());
     this.draft.focus();
     cx.notify();
@@ -77,15 +78,31 @@ export default class FilesWithComments extends Files {
     this.draft.set_value(c.text);
   }
 
+  // A sent comment's Reply: the form on its lines, under it; Reply adds to its thread.
+  reply(c, cx) {
+    this.pick(c.start, c.end, false, cx);
+    this.replying = c.id;
+  }
+
+  sendLabel() {
+    return this.editing ? "Save" : this.replying ? "Reply" : "Send to chat";
+  }
+
   send(text, cx, submit = false) {
     const { file, a, b } = this.picked;
     if (this.editing) { comments().updateComment(`${this.root}/${file}`, this.editing, text); this.endPick(cx); return; }
+    if (this.replying) {
+      const abs = `${this.root}/${file}`, c = comments().fileComments(abs).find((x) => x.id === this.replying);
+      if (c) comments().replyComment(this.tab, abs, this.agent()?.cwd, c, text);
+      this.endPick(cx);
+      return;
+    }
     comments().submitComment(this.tab, `${this.root}/${file}`, this.agent()?.cwd, { start: Math.min(a, b), end: Math.max(a, b), old: false, text }, submit);
     this.endPick(cx);
   }
 
   endPick(cx) {
-    this.picked = null; this.editing = null;
+    this.picked = null; this.editing = null; this.replying = null;
     this.draft?.set_value("");
     cx.notify();
   }
@@ -119,25 +136,32 @@ export default class FilesWithComments extends Files {
     const t = theme(), size = Number(settings().font_size) || 12, height = Math.ceil(size * 1.8);
     const ch = comments(), gh = globalThis.contextPanel?.["github-pr"], store = (this.replies ??= {});
     const W = this.bodyW || 320;
-    const shown = ch?.fileComments?.(abs, { shown: true }) ?? [];
+    const shown = ch?.fileComments?.(abs) ?? []; // resolved ones too: drawn collapsed
     const end = pk && Math.max(pk.a, pk.b);
     const where = pk && `${this.file.split("/").pop()}:${ch.lineSpan(Math.min(pk.a, pk.b), end)}`;
     const pressX = () => (this.press?.x ?? -1) / (Number(settings().zoom) || 1);
     const formClick = (cx) => {
-      const hit = ch.formHit(pressX(), W, this.editing ? "Save" : "Send to chat");
+      const hit = ch.formHit(pressX(), W, this.sendLabel());
       if (hit === "send" || hit === "fix") { const text = this.draft.value().trim(); if (text) this.send(text, cx, hit === "fix"); }
       else if (hit === "cancel") this.endPick(cx);
     };
     const items = this.items(this.code.value(), found).flatMap((it) => {
       if (it.th) return gh ? gh.threadListItems(store, it.pr, it.th, { w: W, agent: this.agent()?.terminal }) : [];
-      const after = shown.filter((c) => !c.old && c.end === it.n && !(pk && c.id === this.editing)).map((c) => ({ key: `c${c.id}`, el: () => ch.commentCard(t, c, { w: W }),
+      // A reply's form closes its comment's card (comments.js `joined`), right under it.
+      const joined = Boolean(pk && this.replying);
+      const after = shown.filter((c) => !c.old && c.end === it.n && !(pk && c.id === this.editing)).map((c) => ({ key: `c${c.id}`, id: c.id,
+        el: () => ch.commentCard(t, c, { w: W, open: joined && c.id === this.replying }),
         click: (cx) => {
           const which = ch.actionHit(c, pressX(), W);
           if (which === "edit") this.edit(c, cx);
+          else if (which === "reply") this.reply(c, cx);
           else if (which) { ch.cardAction(abs, c, which); cx.notify(); }
         } }));
-      if (it.n === end && this.draft) after.push({ key: "form", el: () => ch.commentForm(t, { where, input: this.draft, w: W }) },
-        { key: "form-btns", el: () => ch.commentFormButtons(t, { where, input: this.draft, w: W, send: this.editing ? "Save" : "Send to chat" }), click: formClick });
+      if (it.n === end && this.draft) {
+        const at = joined ? after.findIndex((x) => x.id === this.replying) : -1;
+        after.splice(at < 0 ? after.length : at + 1, 0, { key: "form", el: () => ch.commentForm(t, { where, input: this.draft, w: W, joined: at >= 0 }) },
+          { key: "form-btns", el: () => ch.commentFormButtons(t, { where: at >= 0 ? "" : where, input: this.draft, w: W, send: this.sendLabel(), joined: at >= 0 }), click: formClick });
+      }
       return [it, ...after];
     });
     const byKey = new Map(items.map((it) => [it.key, it]));

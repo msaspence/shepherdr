@@ -53,7 +53,7 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
-import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, tildePath, typedText, unwrapHc } from "./util.js";
+import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, splitReplies, tildePath, typedText, unwrapHc } from "./util.js";
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -586,10 +586,39 @@ export default class HerdrChat extends View {
   }
 
   // The same comments as kept on their files (changes-shepherdr's comments.js): `sent` once a prompt took them (their
-  // cards then offer Resolve), or gone when a chip is dropped before that.
+  // cards then offer Resolve), or gone when a chip is dropped before that. Replies on their threads go the same way.
   fileComments(ids, change) {
-    const all = shared(FILE_COMMENTS) ?? {};
-    setShared(FILE_COMMENTS, Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs, change(list, new Set(ids))])));
+    const all = shared(FILE_COMMENTS) ?? {}, set = new Set(ids);
+    setShared(FILE_COMMENTS, Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs,
+      change(list, set).map((c) => (c.replies?.some((r) => set.has(r.id)) ? { ...c, replies: change(c.replies, set) } : c))])));
+  }
+
+  // The agent's <comment-reply> tags (util.js splitReplies) onto their comments' threads, as `replies` [{ key, text, at }]
+  // (Changes draws them under the comment). `key` (the answer and the tag's place in it) keeps a replayed history from
+  // adding one twice.
+  syncReplies() {
+    const all = shared(FILE_COMMENTS) ?? {}, add = new Map();
+    for (const it of this.store.items) {
+      if (it.kind !== "assistant" || it.streaming || !it.text?.includes("<comment-reply")) continue;
+      splitReplies(it.text).forEach((p, j) => p.reply && add.set(`${it.id}:${j}`, { ...p.reply, at: it.ts ?? Date.now() }));
+    }
+    let changed = false;
+    const next = Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs, list.map((c) => {
+      const mine = [...add].filter(([k, r]) => r.id === c.id && !c.replies?.some((x) => x.key === k));
+      if (!mine.length) return c;
+      changed = true;
+      return { ...c, replies: [...(c.replies ?? []), ...mine.map(([key, r]) => ({ key, text: r.text, at: r.at }))] };
+    })]));
+    if (changed) setShared(FILE_COMMENTS, next);
+  }
+
+  // A code comment by id, from its file (for a reply's card): its absolute path as `path`.
+  commentOf(id) {
+    for (const [abs, list] of Object.entries(shared(FILE_COMMENTS) ?? {})) {
+      const c = list.find((x) => x.id === id);
+      if (c) return { ...c, path: abs };
+    }
+    return null;
   }
 
   hostPane() {
@@ -1125,6 +1154,7 @@ export default class HerdrChat extends View {
       this.full.clear();
       this.afterState(cx);
       this.syncCode(cx);
+      this.syncReplies();
       this.remember(rec.state ?? {});
     } else if (rec.t === "patch") {
       if (!this.store.patch(rec)) {
@@ -1135,6 +1165,7 @@ export default class HerdrChat extends View {
       if (rec.state) this.afterState(cx);
       if (rec.state) this.remember(rec.state);
       if (rec.upsert?.some((it) => it.kind === "assistant" && it.blocks)) this.syncCode(cx);
+      if (rec.upsert?.some((it) => it.kind === "assistant" && !it.streaming && it.text?.includes("<comment-reply"))) this.syncReplies();
     } else if (rec.t === "toast") {
       notify({ title: this.providerName(), body: rec.text, level: rec.level === "warning" ? "warning" : rec.level === "error" ? "error" : "info" });
       this.log(`toast ${rec.level}: ${rec.text}`);
@@ -2801,6 +2832,7 @@ export default class HerdrChat extends View {
       openFile: (p, line, cx) => this.openFile(p, line, cx), editResend: (it, cx) => this.editResend(it, cx),
       rewindTo: this.sub ? null : (it, cx) => this.rewindTo(it, cx), rewindArmed: this.rewindArmed ?? null, // local edit
       revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
+      commentOf: (id) => this.commentOf(id),
       setHover: (id, on, cx) => this.setHover(id, on, cx), svgHover: this.svgHover ?? null,
       setSvgHover: (key, on, cx) => this.setSvgHover(key, on, cx), groupOpen: (id) => this.groups.get(id),
       groupAnim: (id) => this.groupAnims.get(id) ?? null, groupMeasured: (id, h, cx) => this.groupMeasured(id, h, cx),

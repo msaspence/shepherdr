@@ -13,8 +13,8 @@
 import { View, div, list, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, v_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { langOf, tokenize } from "./syntax.js";
-import { actionHit, cardAction, updateComment, cardHeight, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments,
-  formHeights, formHit, lineSpan, resolvedToggle, showResolved, submitComment, toggleShowResolved } from "./comments.js";
+import { actionHit, cardAction, updateComment, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments,
+  formHeights, formHit, formTextProbe, lineSpan, replyComment, resolvedToggle, showResolved, submitComment, toggleShowResolved } from "./comments.js";
 import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
 const MOD = "changes-shepherdr";
@@ -1073,26 +1073,40 @@ class Changes {
       : `${fp.path.split("/").pop()}:${lineSpan(Math.min(fp.a, fp.b), Math.max(fp.a, fp.b))}${fp.side === "old" ? " (before the change)" : ""}`);
     // Unified scrolls sideways: the form and cards keep to what's on screen (the body's width, from its left edge).
     const ml = 0, W = this.bodyW || 320; // the diff no longer scrolls as a whole: only its text moves sideways
-    const form = () => commentForm(t, { where, input: this.draft, w: W, ml, bar: true });
-    const formBtns = () => commentFormButtons(t, { where, input: this.draft, w: W, ml, bar: true, send: this.editing ? "Save" : "Send to chat" });
+    // A reply's form closes its comment's card (comments.js `joined`): no "where", the card says it.
+    const joined = Boolean(fp && this.replying);
+    // The form's text, measured off the list (measurer; rows can't take handlers), by its text: it sizes the textarea
+    // and the row. New text keeps the last measured height until it's measured (a frame), else the height would jump
+    // to the guess from its length and back; before the first, that guess.
+    const formKey = fp && `form-text:${this.draft.value()}`;
+    if (formKey && this.measured?.h?.[formKey] != null) this.formTextH = this.measured.h[formKey];
+    const textH = formKey ? this.formTextH ?? null : null;
+    const form = () => commentForm(t, { where, input: this.draft, w: W, ml, bar: true, joined, textH });
+    const formBtns = () => commentFormButtons(t, { where: joined ? "" : where, input: this.draft, w: W, ml, bar: true, send: this.sendLabel(), joined });
     // The file's kept comments (comments.js), each under its last line: a removed line's number for one on the file
     // before the change, else the new one (unified also finds an old-side one on a context line).
     const abs = `${this.root}/${file.path}`;
     const cardsAt = new Map();
-    for (const c of fileComments(abs, { shown: true })) {
+    for (const c of fileComments(abs)) {
       if (c.id === this.editing && fp) continue; // the form stands in for it
       const at = c.start == null ? -1 : rows.findIndex((r) => lineOf(r, c.old ? "old" : "new", this.mode) === c.end || (this.mode !== "split" && c.old && r.kind === " " && r.old === c.end));
       if (c.start == null || at >= 0) cardsAt.set(at, [...(cardsAt.get(at) ?? []), c]);
     }
-    const after = (i) => [...(cardsAt.get(i) ?? []).map((c) => `c:${c.id}`), ...(i === formAt ? ["form", "form-btns"] : [])];
+    // The form: under the comment it replies to, else after the line's comments.
+    const after = (i) => {
+      const cards = cardsAt.get(i) ?? [], into = i === formAt && joined && cards.some((c) => c.id === this.replying);
+      return [...cards.flatMap((c) => [`c:${c.id}`, ...(into && c.id === this.replying ? ["form", "form-btns"] : [])]),
+        ...(i === formAt && !into ? ["form", "form-btns"] : [])];
+    };
     const byId = new Map(fileComments(abs).map((c) => [c.id, c]));
-    const extra = (key) => key === "form" ? form() : key === "form-btns" ? formBtns() : commentCard(t, byId.get(key.slice(2)), { w: W, ml, bar: true });
-    const extraClick = (key, cx) => {
+    const extra = (key) => key === "form" ? form() : key === "form-btns" ? formBtns() : commentCard(t, byId.get(key.slice(2)), { w: W, ml, bar: true, open: joined && key === `c:${this.replying}` });
+    const extraClick = (key, cx, y) => {
       const x = (this.press?.x ?? -1) / (Number(settings().zoom) || 1);
       if (key === "form-btns") return this.formClick(x, W, cx);
       const c = key.startsWith("c:") && byId.get(key.slice(2));
-      const which = c && actionHit(c, x, W);
+      const which = c && actionHit(c, x, W, y, this.measured?.h[key] ?? this.measured?.was?.[key]);
       if (which === "edit") this.editComment(file.path, c, cx);
+      else if (which === "reply") this.replyTo(file.path, c, cx);
       else if (which) { cardAction(abs, c, which); cx.notify(); }
     };
     // The PR's review threads on this file, each under the line it's on (github-pr's cards; a click opens a reply
@@ -1109,10 +1123,11 @@ class Changes {
     const barred = (it) => ({ ...it, click: it.click && ((cx, x, y) => it.click(cx, x - 5, y)),
       el: (t, at) => h_flex().w_full().items_stretch().child(div().w(3).ml(2).flex_none().bg(t.accent))
         .child(div().flex_1().min_w(0).child(it.el(t, at && { x: at.x - 5, y: at.y }))) });
-    const fh = formHeights(this.draft, W);
-    const extraH = (key) => (key === "form" ? fh.top : key === "form-btns" ? fh.buttons : cardHeight(byId.get(key.slice(2)), W));
+    const fh = formHeights(this.draft, W, joined, textH);
+    // A comment's card has no set height: it's measured, like a PR thread.
+    const extraH = (key) => (key === "form" ? fh.top : key === "form-btns" ? fh.buttons : undefined);
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
-    const extraItem = (key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) });
+    const extraItem = (key) => ({ key, el: () => extra(key), click: (cx, _x, y) => extraClick(key, cx, y), h: extraH(key) });
     const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
       : [{ key: String(it.i), i: it.i, mk: mdKey(rows[it.i]), el: () => mdRow(rows[it.i], it.i, null, "changes-md-measure"),
         click: rows[it.i].gap && ((cx, x) => this.expandAt(rows[it.i].gap, x, cx)) }, ...after(it.i).map(extraItem)]))];
@@ -1125,6 +1140,7 @@ class Changes {
     const mks = new Set();
     this.unmeasured = items.filter((it) => it.mk ? measured[it.mk] == null && !mks.has(it.mk) && mks.add(it.mk)
       : it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
+    if (formKey && measured[formKey] == null) this.unmeasured.push({ mk: formKey, el: () => formTextProbe(this.draft, W, true) });
     for (const it of items) { // and each preview row's first line (lineKey), each half's side by side
       const row = it.mk && rows[it.i];
       for (const [r, sd] of !row ? [] : row.kind === "pair" ? [[row.left, "l"], [row.right, "r"]] : [[row, ""]]) {
@@ -1349,6 +1365,7 @@ class Changes {
   openForm(cx) {
     this.formPk = { ...this.picked };
     if (this.editing) { this.editing = null; this.draft?.set_value(""); } // a new pick leaves the comment being edited
+    this.replying = null; // and the thread being replied to
     this.draft ??= commentDraft("Leave a comment", (text, cx) => this.sendForm(text, cx), (cx) => cx.notify());
     this.draft.focus();
     cx.notify();
@@ -1362,10 +1379,27 @@ class Changes {
     this.draft.set_value(c.text);
   }
 
+  // A sent comment's Reply: the form on its lines, under it; Reply adds to its thread (comments.js replyComment).
+  replyTo(path, c, cx) {
+    this.picked = c.start == null ? { path, file: true } : { path, side: c.old ? "old" : "new", a: c.start, b: c.end };
+    this.openForm(cx);
+    this.replying = c.id;
+  }
+
+  sendLabel() {
+    return this.editing ? "Save" : this.replying ? "Reply" : "Send to chat";
+  }
+
   // `submit`: Fix, the chat sends it now.
   sendForm(text, cx, submit = false) {
     const { path, side, a, b, file } = this.formPk;
     if (this.editing) { updateComment(`${this.root}/${path}`, this.editing, text); this.endPick(cx); return; }
+    if (this.replying) {
+      const abs = `${this.root}/${path}`, c = fileComments(abs).find((x) => x.id === this.replying);
+      if (c) replyComment(this.tab, abs, this.agent()?.cwd, c, text);
+      this.endPick(cx);
+      return;
+    }
     submitComment(this.tab, `${this.root}/${path}`, this.agent()?.cwd,
       file ? { start: null, end: null, old: false, text } : { start: Math.min(a, b), end: Math.max(a, b), old: side === "old", text }, submit);
     this.endPick(cx);
@@ -1373,13 +1407,13 @@ class Changes {
 
   // A press on the form's row: Send to chat, Fix or Cancel, found by x (comments.js formHit).
   formClick(x, w, cx) {
-    const hit = formHit(x, w, this.editing ? "Save" : "Send to chat");
+    const hit = formHit(x, w, this.sendLabel());
     if (hit === "send" || hit === "fix") { const text = this.draft?.value().trim(); if (text && this.formPk) this.sendForm(text, cx, hit === "fix"); }
     else if (hit === "cancel") this.endPick(cx);
   }
 
   endPick(cx) {
-    this.picked = null; this.dragging = false; this.formPk = null; this.editing = null;
+    this.picked = null; this.dragging = false; this.formPk = null; this.editing = null; this.replying = null; this.formTextH = null;
     this.draft?.set_value("");
     cx.notify();
   }
@@ -1472,7 +1506,7 @@ function revealComment(tab, c) {
   // Lays itself out: the panel gives it the whole tab body, unscrolled.
   fill: true,
   langOf, tokenize, // the Files tab's (files.js) syntax colors for a file with PR comments
-  actionHit, cardAction, updateComment, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, formHit, lineSpan,
+  actionHit, cardAction, updateComment, replyComment, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, formHit, lineSpan,
   resolvedToggle, submitComment, // the Files tab's comments (files.js)
   badge: (ctx) => { trackTurn(ctx); return null; },
   // The panel's key commands: "find" (⌘K) shows this tab with the keyboard in its search box.

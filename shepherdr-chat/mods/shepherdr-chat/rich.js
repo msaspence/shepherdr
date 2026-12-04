@@ -7,7 +7,7 @@
 import { div, image } from "gpui-kit";
 import { appHome, openOverlay } from "herdr";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { MOD, alpha, codeLine, homeRel, icon, plural, hov, spinner } from "./util.js";
+import { MOD, alpha, codeLine, homeRel, icon, plural, hov, spinner, splitReplies } from "./util.js";
 import { SPACE } from "./space.js";
 
 export const CODE_CAP = 30; // lines shown before "Show all N lines"
@@ -96,9 +96,44 @@ export function blocks(it, c) {
     let el;
     if (b.type === "code") el = (!b.open && c.codeView?.(key)) || codeCard(key, b.lang, b.code ?? "", b.lines, b.open, c);
     else if (b.type === "mermaid") el = mermaid(key, b, c);
-    else el = c.codeView?.(key) || markdown(`md-${it.id}-${i}`, b.text);
+    // A block with comment replies skips its retained view (codeview.js draws plain markdown): replied() draws the cards.
+    else el = (!(b.text ?? "").includes("comment-reply") && c.codeView?.(key)) || replied(`md-${it.id}-${i}`, b.text ?? "", c);
     return div().pt(gap).child(el);
   }));
+}
+
+// Markdown with the agent's <comment-reply> tags (util.js splitReplies) drawn as comment cards.
+function replied(id, text, c) {
+  if (!text.includes("comment-reply>") && !text.includes("<comment-reply")) return markdown(id, text);
+  return v_flex().min_w(0).gap(SPACE.block).children(splitReplies(text).map((p, j) =>
+    p.reply ? replyCard(`${id}-r${j}`, p.reply, c) : markdown(`${id}-${j}`, p.text.trim())));
+}
+
+// A reply to a code comment, as Changes draws the comment (changes-shepherdr's comments.js commentCard): its lines and
+// text, then the reply under it as its thread. A click on the head shows the comment in Changes.
+function replyCard(key, r, c) {
+  const t = c.t, cm = c.commentOf?.(r.id);
+  // Your replies on its thread that this answers: the ones just before it (all of yours at the end, while it streams).
+  const thread = cm?.replies ?? [];
+  let i = thread.findIndex((x) => !x.mine && x.text === r.text), j;
+  if (i < 0) i = thread.length;
+  for (j = i; j > 0 && thread[j - 1].mine; j--);
+  const asked = thread.slice(j, i);
+  const entry = (who, text, body) => v_flex().mt(4).pt(8).gap(2).border_t_1().border_color(t.border)
+    .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).child(icon("corner-down-right", 11)).child(who))
+    .child(div().text_color(t.foreground).child(body ?? text));
+  const lines = cm && (cm.start == null ? "Whole file"
+    : `${cm.end !== cm.start ? "Lines" : "Line"} ${cm.start === cm.end ? cm.start : `${cm.start}-${cm.end}`}${cm.old ? " (before the change)" : ""}`);
+  return v_flex().min_w(0).px(12).pt(8).pb(12).gap(4).rounded(8).border_1().border_color(t.border).bg(t.chrome ?? t.surface)
+    .text_size(12.5).line_height("20px")
+    .child(h_flex().id(`${key}-head`).h(24).gap(8).items_center().text_size(11.5)
+      .when(Boolean(cm && c.revealComment), (e) => e.cursor_pointer().tooltip("Show in Changes").on_click(() => c.revealComment(cm)))
+      .child(icon("message-square", 12).text_color(cm?.resolved ? t.dim : t.accent))
+      .child(div().flex_none().text_color(t.muted).child(cm ? cm.path.split("/").pop() : "Comment"))
+      .when(Boolean(lines), (e) => e.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(lines))))
+    .when(Boolean(cm), (e) => e.child(div().text_color(cm.resolved ? t.dim : t.foreground).child(cm.text)))
+    .children(asked.map((x) => entry("You", x.text, null)))
+    .child(entry("Reply", r.text, prose(key, r.text || " ")));
 }
 
 function plainLines(code) {

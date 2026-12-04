@@ -197,6 +197,31 @@ export const fixBlock = (f) => f.kind === "pr-comment"
   ? `<pr-comment on="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</pr-comment>`
   : `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
 
+// A code comment as the agent gets it: where, its id (for its reply), its text. A reply on a comment's thread
+// (`replyTo`, changes-shepherdr's replyComment) carries the comment's id and "(reply)".
+export const commentLine = (c) => {
+  const id = c.replyTo ?? c.id;
+  return `- ${commentWhere(c)}${id ? ` {#${id}}` : ""}${c.replyTo ? " (reply)" : ""}: ${c.text}`;
+};
+// Sent in the comments' header, so the agent answers each on the comment (Changes shows it as the comment's thread).
+export const COMMENT_NOTE = 'answer each one on the comment itself: in your reply, <comment-reply id="…">what you did or your answer</comment-reply> per comment';
+
+// An answer's text split around its <comment-reply id="…"> tags: [{ text } | { reply: { id, text } }]. An unclosed
+// tag (still streaming) runs to the end. A closing tag with no opening (a reply the host split across blocks, at a
+// code fence in it) is dropped.
+export function splitReplies(text = "") {
+  const out = [], re = /<comment-reply id="([\w-]+)">\n?([\s\S]*?)(?:\n?<\/comment-reply>|$)/g;
+  const plain = (s) => out.push({ text: s.replace(/<\/comment-reply>/g, "") });
+  let at = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > at) plain(text.slice(at, m.index));
+    out.push({ reply: { id: m[1], text: m[2].trim() } });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) plain(text.slice(at));
+  return out.filter((p) => p.reply || p.text.trim());
+}
+
 // A sent message's own text, and the attachments withComments put after it.
 export function splitAttachments(text = "") {
   const fixes = [], comments = [];
@@ -204,14 +229,15 @@ export function splitAttachments(text = "") {
     fixes.push({ ...(tag === "pr-comment" && { kind: "pr-comment" }), label: unattr(label), url: url ? unattr(url) : null, prompt });
     return "";
   });
-  const m = /(?:^|\n\n)Comments on the code:\n(- [\s\S]*)$/.exec(rest);
+  // The header may carry the reply instruction (COMMENT_NOTE) in brackets; each comment may carry its id ({#id}).
+  const m = /(?:^|\n\n)Comments on the code(?: \([^\n]*\))?:\n(- [\s\S]*)$/.exec(rest);
   if (m) {
     rest = rest.slice(0, m.index);
     for (const line of m[1].split("\n")) {
-      const c = /^- (.+?):(\d+)(?:-(\d+))?( \(before the change\))?: ([\s\S]*)$/.exec(line);
-      const f = !c && /^- (.+?) \(whole file\): ([\s\S]*)$/.exec(line);
-      if (c) comments.push({ path: c[1], start: +c[2], end: +(c[3] ?? c[2]), old: Boolean(c[4]), text: c[5] });
-      else if (f) comments.push({ path: f[1], start: null, end: null, old: false, text: f[2] });
+      const c = /^- (.+?):(\d+)(?:-(\d+))?( \(before the change\))?(?: \{#([\w-]+)\})?( \(reply\))?: ([\s\S]*)$/.exec(line);
+      const f = !c && /^- (.+?) \(whole file\)(?: \{#([\w-]+)\})?( \(reply\))?: ([\s\S]*)$/.exec(line);
+      if (c) comments.push({ id: c[5] ?? null, reply: Boolean(c[6]), path: c[1], start: +c[2], end: +(c[3] ?? c[2]), old: Boolean(c[4]), text: c[7] });
+      else if (f) comments.push({ id: f[2] ?? null, reply: Boolean(f[3]), path: f[1], start: null, end: null, old: false, text: f[4] });
       else if (comments.length) comments[comments.length - 1].text += `\n${line}`; // a comment's later lines
     }
   }
@@ -241,7 +267,7 @@ export function attachmentChip(id, t, a, { onClick, onRemove, open } = {}) {
     .when(Boolean(onClick), (el) => el.cursor_pointer().map((h) => hov(h, id, (s) => s.border_color(t.accent))).on_click(onClick))
     // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
     .child(icon(fix && !prc ? "wrench" : "message-square", 12))
-    .child(div().flex_none().text_color(t.accent).child(prc ? "PR comment" : fix ? "Fix" : commentWhere(a).split("/").pop()))
+    .child(div().flex_none().text_color(t.accent).child(prc ? "PR comment" : fix ? "Fix" : `${a.reply || a.replyTo ? "Reply · " : ""}${commentWhere(a).split("/").pop()}`))
     .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
     .when(open != null, (el) => el.child(icon(open ? "chevron-up" : "chevron-down", 10)))
     .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).map((h) => hov(h, `${id}-x`, (s) => s.text_color(t.foreground).bg(t.hover)))
