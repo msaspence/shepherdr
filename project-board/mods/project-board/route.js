@@ -1,0 +1,132 @@
+// Orthogonal arrow routing around cards. Points and rects are board units ({ x, y } and { x, y, w, h }).
+
+// Whether a polyline keeps out of every rect (grown by `pad`).
+export function clear(points, rects, pad = 4) {
+  for (let i = 1; i < points.length; i++) {
+    const [p, q] = [points[i - 1], points[i]];
+    const x0 = Math.min(p.x, q.x), x1 = Math.max(p.x, q.x), y0 = Math.min(p.y, q.y), y1 = Math.max(p.y, q.y);
+    if (rects.some((r) => x0 < r.x + r.w + pad && x1 > r.x - pad && y0 < r.y + r.h + pad && y1 > r.y - pad)) return false;
+  }
+  return true;
+}
+
+// The path from card A to card B around the rects, on the grid of their padded edges: fewest bends, then shortest.
+// It leaves A and enters B by whichever sides make that route, of those whose stubs are free. Null when boxed in.
+// Dijkstra over every grid crossing: fine for the few dozen cards near an arrow, a sparser visibility graph if boards get huge.
+const MOVES = [[1, 0], [-1, 0], [0, 1], [0, -1]]; // right, left, down, up
+// Each side's midpoint and the way out of the card through it.
+const sides = (r) => [
+  { x: r.x + r.w, y: r.y + r.h / 2, d: 0 }, { x: r.x, y: r.y + r.h / 2, d: 1 },
+  { x: r.x + r.w / 2, y: r.y + r.h, d: 2 }, { x: r.x + r.w / 2, y: r.y, d: 3 },
+];
+export function route(A, B, rects, pad = 16, bend = 60) {
+  const boxes = [A, B, ...rects].map((r) => ({ x0: r.x - pad, y0: r.y - pad, x1: r.x + r.w + pad, y1: r.y + r.h + pad }));
+  const blocked = (x, y) => boxes.some((o) => x > o.x0 && x < o.x1 && y > o.y0 && y < o.y1);
+  const stub = (p) => ({ ...p, sx: p.x + MOVES[p.d][0] * pad, sy: p.y + MOVES[p.d][1] * pad });
+  const outs = sides(A).map(stub).filter((p) => !blocked(p.sx, p.sy));
+  // Entering B through a side heads the other way to leaving it.
+  const ins = sides(B).map(stub).filter((p) => !blocked(p.sx, p.sy)).map((p) => ({ ...p, d: p.d ^ 1 }));
+  if (!outs.length || !ins.length) return null;
+  const axis = (v) => [...new Set(v)].sort((p, q) => p - q);
+  // Halfway between the cards (the middle of their gap, or of their overlap): where a turn looks best.
+  const mx = (Math.max(A.x, B.x) + Math.min(A.x + A.w, B.x + B.w)) / 2;
+  const my = (Math.max(A.y, B.y) + Math.min(A.y + A.h, B.y + B.h)) / 2;
+  const xs = axis([mx, ...[...outs, ...ins].map((p) => p.sx), ...boxes.flatMap((o) => [o.x0, o.x1])]);
+  const ys = axis([my, ...[...outs, ...ins].map((p) => p.sy), ...boxes.flatMap((o) => [o.y0, o.y1])]);
+  // A turn costs `bend`, plus a little for its distance from halfway, so equal routes turn in the middle.
+  const turn = (i, j, nd) => bend + 0.01 * (nd < 2 ? Math.abs(ys[j] - my) : Math.abs(xs[i] - mx));
+  const X = xs.length, N = X * ys.length * 4;
+  const id = (i, j, d) => (j * X + i) * 4 + d;
+  const at = (p) => id(xs.indexOf(p.sx), ys.indexOf(p.sy), p.d);
+  const dist = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1);
+  const heap = [];
+  const push = (c, n) => {
+    heap.push([c, n]);
+    for (let k = heap.length - 1; k > 0;) {
+      const p = (k - 1) >> 1;
+      if (heap[p][0] <= heap[k][0]) break;
+      [heap[p], heap[k]] = [heap[k], heap[p]];
+      k = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let k = 0; ;) {
+        const l = 2 * k + 1, r = l + 1;
+        let m = k;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === k) break;
+        [heap[m], heap[k]] = [heap[k], heap[m]];
+        k = m;
+      }
+    }
+    return top;
+  };
+  for (const p of outs) { dist[at(p)] = 0; push(0, at(p)); }
+  const goal = new Map(ins.map((p) => [at(p), p]));
+  const stubs = new Set(ins.map((p) => at(p) >> 2));
+  let end = -1;
+  while (heap.length) {
+    const [c, n] = pop();
+    if (c > dist[n]) continue;
+    if (goal.has(n)) { end = n; break; }
+    const d = n % 4, cell = n >> 2, i = cell % X, j = (cell - i) / X;
+    for (let nd = 0; nd < 4; nd++) {
+      if ((nd ^ 1) === d) continue; // no doubling back
+      // Turning in place at one of B's stubs, to head into B.
+      if (stubs.has(cell) && nd !== d) {
+        const m = id(i, j, nd);
+        if (goal.has(m) && c + bend < dist[m]) { dist[m] = c + bend; prev[m] = n; push(c + bend, m); }
+      }
+      const ni = i + MOVES[nd][0], nj = j + MOVES[nd][1];
+      if (ni < 0 || nj < 0 || ni >= X || nj >= ys.length) continue;
+      if (blocked((xs[i] + xs[ni]) / 2, (ys[j] + ys[nj]) / 2)) continue;
+      const m = id(ni, nj, nd), cost = c + Math.abs(xs[ni] - xs[i]) + Math.abs(ys[nj] - ys[j]) + (nd === d ? 0 : turn(i, j, nd));
+      if (cost < dist[m]) { dist[m] = cost; prev[m] = n; push(cost, m); }
+    }
+  }
+  if (end < 0) return null;
+  const t = goal.get(end);
+  const pts = [t];
+  let first = end;
+  for (let n = end; n >= 0; n = prev[n]) {
+    const cell = n >> 2, i = cell % X;
+    pts.push({ x: xs[i], y: ys[(cell - i) / X] });
+    first = n;
+  }
+  pts.push(outs.find((p) => at(p) === first));
+  pts.reverse();
+  // Only the corners: repeats out first, then points a line runs straight through.
+  const xy = pts.map(({ x, y }) => ({ x, y })).filter((p, k, all) => k === 0 || p.x !== all[k - 1].x || p.y !== all[k - 1].y);
+  const out = [];
+  for (const p of xy) {
+    const [q, r] = out.slice(-2).reverse();
+    if (q && r && ((r.x === q.x && q.x === p.x) || (r.y === q.y && q.y === p.y))) out.pop();
+    out.push(p);
+  }
+  return out;
+}
+
+// node route.js: a card between two others gets gone around, and a neighbour hugging a side is left by another.
+if (typeof process !== "undefined" && import.meta.url === `file://${process.argv?.[1]}`) {
+  const card = (x, y) => ({ x, y, w: 100, h: 60 });
+  const wall = [{ x: 200, y: -100, w: 100, h: 300 }];
+  const p = route(card(-100, 20), card(500, 20), wall);
+  if (!p || !clear(p, wall, 15)) throw new Error(`route is wrong: ${JSON.stringify(p)}`);
+  // A blocks C, its left neighbour 24 away; B is below-left: out of A's bottom, one bend, into B's right.
+  const q = route(card(0, 0), card(-300, 300), [card(-124, 0)]);
+  if (!q || q.length !== 3 || q[0].y !== 60 || q[2].x !== -200) throw new Error(`route is wrong: ${JSON.stringify(q)}`);
+  if (route(card(0, 0), card(300, 0), []).length !== 2) throw new Error("a straight route has bends");
+  if (route(card(0, 0), card(10, 300), []).length !== 4) throw new Error("a card below isn't joined bottom to top");
+  const z = route(card(0, 0), card(400, 40), []);
+  if (z.length !== 4 || z[1].x !== 250) throw new Error(`a Z route doesn't turn halfway: ${JSON.stringify(z)}`);
+  // Every route stays orthogonal, wherever B sits on a snapped grid around A.
+  for (let x = -600; x <= 600; x += 40) for (let y = -400; y <= 400; y += 40) {
+    const r = route(card(0, 0), card(x, y), [card(200, 100), card(-150, -200)]);
+    if (r?.some((p, k) => k && p.x !== r[k - 1].x && p.y !== r[k - 1].y)) throw new Error(`diagonal at ${x},${y}: ${JSON.stringify(r)}`);
+  }
+  console.log("ok", JSON.stringify(q));
+}
