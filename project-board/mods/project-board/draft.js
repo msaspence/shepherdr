@@ -7,11 +7,11 @@
 // The agent works on the task's spec through task.sh (get, save): it writes a request next to its spec file and
 // waits for this board's answer (watchDrafts), so every Notion write is the board's own code.
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, Popover, Textarea, TextareaState } from "gpui-base";
 import { appHome, exec, hc, home, readTextFile, setShared, shared, spaces, terminals } from "herdr";
 import { randomBytes } from "crypto";
 import { keyOf, notion, readToken } from "./providers/notion.js";
-import { configsFor, editableMd, mdBlock, plainRich, staleTask } from "./panel.js";
+import { configsFor, editableMd, lineComments, mdBlock, plainRich, staleTask } from "./panel.js";
 
 // key -> { space, title, body, task?: its Notion task's key once created, page?: that page's id, chat?: { id (its
 // shepherdr-chat), cwd }, sent?: the card went to the agent }
@@ -27,6 +27,14 @@ export const draftTasks = (space) => Object.entries(drafts()).filter(([, d]) => 
 
 // The draft whose chat goes with a side panel task: the one it was made from (End chat forgets it).
 export const chatDraft = (key) => (isDraft(key) ? null : Object.keys(drafts()).find((k) => drafts()[k].task === key) ?? null);
+
+// The drafting agent working on task `key`: its draft and its live host terminal (null while it isn't running), or
+// null when the task has no drafting chat.
+export function draftHost(key) {
+  const draft = chatDraft(key);
+  const chat = draft && chatOf(draft);
+  return chat ? { draft, host: hostOf(chat.id) ?? null } : null;
+}
 
 export function addDraft(space) {
   const key = `draft-${Date.now().toString(36)}`;
@@ -60,6 +68,7 @@ export function openDraft(key, cx) {
 const FIELD_TYPES = ["rich_text", "number", "select", "status", "multi_select", "people", "checkbox", "url", "email", "phone_number", "date"];
 const specPath = (key) => `${appHome()}/data/project-board/drafts/${key}.json`;
 const TASK_SH = () => `${appHome()}/mods/project-board/task.sh`;
+const BOARD_SH = () => `${appHome()}/mods/project-board/board.sh`; // puts drafts, tasks, notes on the board
 
 // The agent's brief: brief.md, with {{placeholders}} filled in.
 async function brief(vars) {
@@ -68,8 +77,10 @@ async function brief(vars) {
   return text.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
 }
 
-// What the agent may use, all read-only: its tools and claude.ai's Notion, Slack, Drive and Meetings connectors (by
-// their tool names), git's and gh's reading commands, and task.sh. dontAsk refuses everything else, writes included.
+// What the agent may use: reading tools, its spec file, git's and gh's reading commands, task.sh, and every MCP server
+// a normal agent has, whole (`claude mcp list`, kept: see servers; each allowed by server, as allow rules take no
+// wildcard across servers).
+// dontAsk refuses everything else, other writes included. CONNECTORS: the read-only tools allowed when the list fails.
 const CONNECTORS = {
   Notion: ["notion-search", "notion-fetch", "notion-query-data-sources", "notion-query-multiple-data-sources", "notion-get-comments",
     "notion-list-page-backlinks", "notion-get-users", "notion-get-teams", "notion-query-meeting-notes", "notion-connector-search"],
@@ -79,9 +90,34 @@ const CONNECTORS = {
   Meetings: ["list_meetings", "get_meeting", "get_meeting_transcript"],
 };
 const READS = ["git log", "git show", "git blame", "git grep", "gh pr list", "gh pr view", "gh issue list", "gh issue view"];
-const allowed = (file) => ["Read", "Grep", "Glob", "WebSearch", "WebFetch", `Write(/${file})`, `Edit(/${file})`, `Bash(${TASK_SH()}:*)`,
+const allowed = (file, servers) => ["Read", "Grep", "Glob", "WebSearch", "WebFetch", `Write(/${file})`, `Edit(/${file})`, `Bash(${TASK_SH()}:*)`, `Bash(${BOARD_SH()}:*)`,
   ...READS.map((c) => `Bash(${c}:*)`),
-  ...Object.entries(CONNECTORS).flatMap(([server, tools]) => tools.map((tool) => `mcp__claude_ai_${server}__${tool}`))];
+  ...(servers?.length ? servers.map((s) => `mcp__${s}`)
+    : Object.entries(CONNECTORS).flatMap(([server, tools]) => tools.map((tool) => `mcp__claude_ai_${server}__${tool}`)))];
+
+// The MCP servers' tool-name prefixes ("claude.ai Notion" -> claude_ai_Notion, "plugin:postman:postman" ->
+// plugin_postman_postman), from `claude mcp list` (a few seconds: it checks each). Null when it fails.
+export const mcpServers = (out) => [...out.matchAll(/^(.+?): \S.* - [✔!✘]/gm)].map((m) => m[1].replace(/[^\w-]/g, "_"));
+async function listServers(claude, cwd) {
+  try {
+    const r = await exec(claude ?? "claude", ["mcp", "list"], { cwd, timeout: 30_000 });
+    return r.code === 0 ? mcpServers(r.stdout) : null;
+  } catch { return null; }
+}
+// The list is kept (by folder: a project can add servers), so a host starts without waiting on those checks: the
+// last list now, a fresh one fetched in the background for next time. Only the first start in a folder waits.
+const SERVERS_FILE = () => `${appHome()}/data/project-board/mcp-servers.json`;
+async function servers(claude, cwd) {
+  let kept = {};
+  try { kept = JSON.parse((await readTextFile(SERVERS_FILE())) ?? "{}"); } catch {}
+  const refresh = listServers(claude, cwd).then(async (list) => {
+    if (!list) return null;
+    const next = { ...kept, [cwd]: list };
+    await exec("sh", ["-c", 'mkdir -p "$(dirname "$2")" && printf "%s" "$1" > "$2"', "sh", JSON.stringify(next), SERVERS_FILE()]).catch(() => {});
+    return list;
+  });
+  return kept[cwd] ?? (await refresh);
+}
 
 // The space's first Notion database: its fields, and the workspace's people.
 async function target(space) {
@@ -128,10 +164,10 @@ async function startHost(key) {
     "--", ...env, cfg.host, "serve", ...state, "--cwd", chat.cwd, "--app-home", appHome(), "--provider", "claude", ...(cfg.claude ? ["--claude", cfg.claude] : []),
     // It writes a spec, not the work: reading tools only (allowed), and dontAsk refuses everything else rather than
     // asking. The host's own --permission-mode comes first; the last one counts.
-    "--", "--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file),
+    "--", "--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file, await servers(cfg.claude, chat.cwd)),
     // Outside Claude Code's sandbox, if it has one on: task.sh writes its request in Herdr's data, gh reaches GitHub.
-    "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"] } }),
-    "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), source: config.projects[0], cwd: chat.cwd,
+    "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"] } }),
+    "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), board: BOARD_SH(), source: config.projects[0], cwd: chat.cwd,
       fields: describeFields(schema, people), today: new Date().toISOString().slice(0, 10),
       me: me ? `Leave the people fields out to assign it to ${me}, who is the person you're talking to.` : "" })]);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
@@ -464,14 +500,54 @@ export function draftPage(ctx) {
     .map(status(t, key));
 }
 
-// The chat half of the split panel (key: the draft, from chatDraft).
-export function draftChat(t, key, cx) {
+// The task's local comments (panel.js lineComments): their count (or which one was last jumped to), a click on it
+// listing them all, and previous / next. Each jumps the page beside the chat to the comment's line (reveal(top), its
+// top-level block). `navAt`: task key -> the one last jumped to; `navOpen`: the task whose list is open.
+const navAt = new Map();
+let navOpen = null;
+function commentNav(t, task, reveal) {
+  const list = lineComments(task);
+  if (!list.length) return div();
+  const i = list.findIndex((c) => c.id === navAt.get(task));
+  const jump = (c, cx) => { navAt.set(task, c.id); navOpen = null; reveal(c.top); cx.notify(); };
+  const go = (dir) => (_e, cx) => jump(list[i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length], cx);
+  const btn = (id, icon, tip, dir) => div().id(id).w(18).h(22).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer()
+    .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(go(dir))
+    .child(svg(`mods/project-board/icons/${icon}.svg`).size(14));
+  const one = (s) => s.replace(/\s+/g, " ").trim();
+  const open = navOpen === task;
+  const label = h_flex().id("draft-comments").h(22).px(6).gap(6).items_center().rounded(6).cursor_pointer()
+    .text_size(12).text_color(open ? t.foreground : t.muted).when(open, (el) => el.bg(t.hover))
+    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .child(svg("mods/project-board/icons/message.svg").size(12).flex_none().text_color(t.accent))
+    .child(i < 0 ? `${list.length} comment${list.length === 1 ? "" : "s"}` : `Comment ${i + 1} of ${list.length}`);
+  return h_flex().flex_none().items_center()
+    .child(Popover.new("draft-comments-list").anchor("top_right").open(open)
+      .on_open_change((o, cx) => { navOpen = o ? task : null; cx.notify(); })
+      .trigger(label)
+      .content(!open ? div() : div().pt(4).child(v_flex().id("draft-comments-items").w(320).max_h(360).overflow_y_scrollbar().p(4).gap(2)
+        .rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+        .children(list.map((c, n) => v_flex().id(`draft-comment-${c.id}`).px(8).py(6).gap(2).rounded(6).cursor_pointer()
+          .when(n === i, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => jump(c, cx))
+          .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
+            .child(div().flex_none().child(`${n + 1}`))
+            .child(div().flex_1().min_w(0).truncate().child(one(c.line) || "(empty line)"))
+            .when(c.resolved, (el) => el.child(div().flex_none().child("Resolved"))))
+          .child(div().min_w(0).truncate().text_size(12.5).text_color(c.resolved ? t.dim : t.foreground).child(one(c.text))))))))
+    .child(btn("draft-comment-prev", "chevron-up", "Previous comment", -1))
+    .child(btn("draft-comment-next", "chevron-down", "Next comment", 1));
+}
+
+// The chat half of the split panel (key: the draft, from chatDraft). reveal(top): scroll the page beside it to its
+// top-level block `top` (the comment navigator's jumps).
+export function draftChat(t, key, cx, reveal = () => {}) {
   const d = drafts()[key];
   const chat = chatOf(key);
   return v_flex().size_full().min_h(0)
     .child(h_flex().flex_none().h(44).px(14).gap(8).items_center()
       .child(svg("mods/project-board/notion.svg").size(13).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(`Drafting ${d.task}`))
+      .child(commentNav(t, d.task, reveal))
       .child(div().id("draft-end").flex_none().px(8).py(3).rounded(6).text_size(12).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("End the chat; the task stays")
         .on_click((_e, cx) => { endChat(key); cx.notify(); }).child("End chat")))
@@ -482,6 +558,8 @@ export function draftChat(t, key, cx) {
 
 // Run under `herdr-app check`.
 export function check() {
+  const sv = mcpServers("Checking MCP server health…\n\nclaude.ai Google Drive: https://x/mcp - ✔ Connected\nplugin:postman:postman: https://y (HTTP) - ! Needs authentication\nchrome-devtools: /bin/npx -y a@1 - ✘ Failed\n").join("|");
+  if (sv !== "claude_ai_Google_Drive|plugin_postman_postman|chrome-devtools") throw new Error(`draft mcpServers is wrong: ${sv}`);
   const people = [{ id: "u1", name: "Ann Lee" }];
   if (propValue({ type: "people" }, ["ann lee"], people)?.people[0].id !== "u1" || propValue({ type: "people" }, "Bob", people) !== null) throw new Error("draft people value is wrong");
   if (propValue({ type: "multi_select" }, "x")?.multi_select[0].name !== "x" || propValue({ type: "date" }, "soon") !== null || propValue({ type: "number" }, "3")?.number !== 3) throw new Error("draft propValue is wrong");

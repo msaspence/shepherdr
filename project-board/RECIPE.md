@@ -63,7 +63,12 @@ save. Title, text, number, url, date, select, status, multi-select, people and c
 relations, files, rollups and formulas aren't. Empty properties are hidden behind **+ Add property**. Page text is edited per block as Markdown (bold, italic, strike,
 code, links); a block Markdown can't hold losslessly (mentions, colors) is shown but left to Notion. A block
 edited to empty is deleted; **Add text** appends one (`# `, `- `, `1. `, `[] `, `> ` set its type). Dates pick from a
-month calendar. The page's comments are listed under its text, oldest first, with one box under them that continues the
+month calendar. While an agent works the task (the panel's own agent, or on the board an attached one or one with
+the ID in its tab, pane or branch), a hovered line of text shows a bubble in its left gutter: a local comment on that line, never posted
+to Notion. Its form and cards are the Changes tab's own (changes-shepherdr's `comments.js`, lent on `globalThis.contextPanel`):
+Send to chat or Fix, then edit or delete until the chat sends it, Reply and Resolve after. It's queued in the agent's
+chat (a drafting chat's too) as a task comment and kept in shared `project-board.task-local`; the agent answers in `<comment-reply id="task-<id>">`,
+which shepherdr-chat adds to the thread. The page's comments are listed under its text, oldest first, with one box under them that continues the
 latest thread, posted under your name (needs the Notion connection's comment capabilities; comments on blocks
 aren't shown).
 
@@ -81,8 +86,10 @@ The chat is a full shepherdr-chat, its view embedded as subagents-shepherdr embe
 `chat-<checksum>/`, git-ignored). Its host is shepherdr-chat's, started with `hc run --no-parent` and no pane, labelled
 `herdr-chat.role=draft` (so shepherdr-chat's orphan sweep leaves it be) and `project-board.draft=<key>`, so it isn't in
 the agents list. Claude Code runs in the space's folder in `dontAsk` mode: everything not allowed is refused, writes included. It's
-allowed Read, Grep, Glob, WebSearch, WebFetch, git's and gh's reading commands, claude.ai's Notion, Slack, Google Drive
-and Meetings connectors' reading tools (`CONNECTORS` in `draft.js`, by tool name), Write/Edit of its spec file and
+allowed Read, Grep, Glob, WebSearch, WebFetch, git's and gh's reading commands, every MCP server a normal agent has, whole
+(`claude mcp list`, which takes seconds as it checks each, so the last list is kept per folder in
+`data/project-board/mcp-servers.json` and refreshed in the background as a host starts; each allowed by server name; if that fails, the connectors' reading tools in
+`CONNECTORS`), Write/Edit of its spec file and
 `task.sh` (the last and gh outside Claude Code's sandbox, via `--settings`). Its brief is `brief.md`, `{{placeholders}}`
 filled in. It's built on GitHub's Spec Kit (specify, clarify), Kiro's requirements phase and BMAD's product owner agent:
 gather from every source first, classify (bug, feature, improvement, refactor, spike), draft the whole spec with no TBDs
@@ -98,6 +105,15 @@ properties it couldn't set, and has the page on the right fetched again. The age
 spec meets its bar and the person agrees, then sets the queued one. The chat stays with the task: opening its card
 splits the panel again. **End chat** ends the host and forgets the draft (the task stays). A host that's gone (Herdr
 restarted) starts again on the same chat, resuming its session. Drafts are kept in shared `project-board.drafts`.
+
+## Agents' board tool
+
+`board.sh` lets any agent put things on its space's board (else the only space with one): `draft "<title>"
+"<description>"`, `add <ID>`, `sticky "<text>"`, `text "<text>"`, each with an optional `--near <ID>` (else by the
+spawn marker), in the free spot nearest. It writes `data/project-board/requests/<id>.go`; a running board view takes
+it (renaming it, so only one does), does it and answers in `<id>.result`. A task added keeps any spot it already has
+(positions are by task). Drafting agents are allowed it and told of it in `brief.md`; it runs outside Claude Code's
+sandbox, which can't write Herdr's data.
 
 ## State
 

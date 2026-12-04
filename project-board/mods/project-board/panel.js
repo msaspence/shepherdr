@@ -723,12 +723,165 @@ function picture(cx, url) {
 
 // The marker column, including a 4px inset that matches the text boxes' padding so a bullet lines up with paragraph text.
 const MARKER_W = 16;
+const GUTTER_W = 28; // the comment bubble's column, left of the line, and its gap
 const HEADING = { heading_1: 18, heading_2: 16, heading_3: 14.5 };
 // Markdown that renders differently from its own text.
 const MARKUP = /[*_`~[\]<>\\]|https?:\/\//;
 
+// ---- Local comments on lines ----
+// A comment on a line of the task's text for the agent working on it, never posted to Notion: queued in its chat
+// (shepherdr-chat's chat.comments, key -> [item]) as a task-comment, and kept in shared TASK_LOCAL (id -> { task,
+// block, text (the line), resolved, replies: [{ id, key, text, at, mine }] }, the first reply the comment itself).
+// The agent answers in <comment-reply id="task-<id>">, which shepherdr-chat's syncReplies adds to `replies`.
+// Drawn with the Changes tab's own comment card and form (changes-shepherdr's comments.js, which it lends on
+// globalThis.contextPanel): their buttons are drawn, not wired, so a press is placed by x (actionHit, formHit).
+const TASK_LOCAL = "project-board.task-local";
+const CHAT_QUEUE = "chat.comments";
+const DRAFTS = "project-board.drafts"; // draft.js's: it imports this file, so it isn't imported back
+const SEND = "Send to chat";
+const changes = () => globalThis.contextPanel?.["changes-shepherdr"]; // null while that mod isn't loaded
+let lineDraft = null; // the open form: { block, replying (thread id), editing (thread id), state }
+const lineW = new Map(); // block id -> its comments' width, measured (the card and its hits need it)
+let pressX = -1; // the last press on a card or form, from its left
+
+// The chat queue key of the agent working on task `key`: the context panel's own agent; on the board's side panel,
+// the task's drafting chat ("chat:<id>", as shepherdr-chat keys an embedded chat's queue), else a live agent attached
+// to it, else one in the board's space with the ID in its tab, pane or branch name. Null: none.
+function agentTab(ctx, key) {
+  if (!ctx.task) return ctx.agent?.tab ?? ctx.tab ?? null;
+  const draft = Object.values(shared(DRAFTS) ?? {}).find((d) => d.task === key && d.chat?.id);
+  if (draft) return `chat:${draft.chat.id}`;
+  const all = spaces(), attached = shared(ATTACHED) ?? {};
+  const settled = new Set(all.flatMap((s) => s.tabs).filter((tb) => tb.settled).map((tb) => tb.id));
+  const tabs = all.find((s) => s.id === ctx.space)?.tabs ?? [];
+  const live = panes().filter((p) => !settled.has(p.tab));
+  const named = (p) => [tabs.find((tb) => tb.id === p.tab)?.name, p.name, p.title, p.branch].some((n) => TASK_ID.exec(n ?? "")?.[1].toUpperCase() === key);
+  return (live.find((p) => attached[p.terminal] === key) ?? live.find((p) => attached[p.terminal] == null && named(p)))?.tab ?? null;
+}
+
+const threadsAll = () => shared(TASK_LOCAL) ?? {};
+const setThread = (id, th) => { const { [id]: _old, ...rest } = threadsAll(); setShared(TASK_LOCAL, th ? { ...rest, [id]: th } : rest); };
+const lineThreadsOf = (key, block) => Object.entries(threadsAll()).filter(([, th]) => th.task === key && th.block === block);
+const queued = (tab, rid) => (shared(CHAT_QUEUE)?.[tab] ?? []).some((q) => q.id === `task-local:${rid}`);
+const unqueue = (rids) => {
+  const ids = new Set(rids.map((r) => `task-local:${r}`));
+  setShared(CHAT_QUEUE, Object.fromEntries(Object.entries(shared(CHAT_QUEUE) ?? {}).map(([k, l]) => [k, l.filter((q) => !ids.has(q.id))])));
+};
+
+// A thread as comments.js draws a comment: the first reply its text, sent once the chat took it from the queue.
+function asComment(id, th, tab) {
+  const [first, ...rest] = th.replies;
+  return { id, label: "Local comment", text: first?.text ?? "", at: first?.at, sent: !queued(tab, first?.id), resolved: Boolean(th.resolved),
+    replies: rest.map((r) => ({ ...r, sent: !r.mine || !queued(tab, r.id) })) };
+}
+
+function openLineDraft(block, cx, { replying = null, editing = null, text = "" } = {}) {
+  const ch = changes();
+  if (!ch) return;
+  const send = (text, cx) => lineDraft?.send?.(text, cx);
+  if (!lineDraft?.state) lineDraft = { state: ch.commentDraft("Comment for the agent (stays out of Notion)", send, (cx) => cx.notify()) };
+  Object.assign(lineDraft, { block, replying, editing });
+  lineDraft.state.set_value(text);
+  lineDraft.state.focus();
+  cx.notify();
+}
+function closeLineDraft(cx) {
+  if (!lineDraft) return;
+  lineDraft.state.set_value("");
+  Object.assign(lineDraft, { block: null, replying: null, editing: null });
+  cx?.notify();
+}
+
+const linePrompt = (e, th, id, text, reply) => [
+  `${reply ? "A reply in our local thread on" : "A local comment on"} a line of task ${e.key} (${e.task.url}):`,
+  th.text.split("\n").map((l) => `> ${l}`).join("\n"),
+  "This is only between us: don't post it to Notion. Change the task only if it asks you to.",
+  `Answer in your reply as <comment-reply id="task-${id}">your answer</comment-reply>. My ${reply ? "reply" : "comment"}:`,
+  text,
+].join("\n");
+
+// The form's text: a new thread on the line, a reply on one (both queued in the agent's chat; `submit`: Fix, sent
+// at once), or an unsent comment's new text.
+function sendLine(e, b, tab, text, cx, submit = false) {
+  const { replying, editing } = lineDraft;
+  const all = threadsAll();
+  if (editing && all[editing]) {
+    const th = all[editing], first = th.replies[0];
+    setThread(editing, { ...th, replies: [{ ...first, text }, ...th.replies.slice(1)] });
+    const prompt = linePrompt(e, th, editing, text, false);
+    setShared(CHAT_QUEUE, Object.fromEntries(Object.entries(shared(CHAT_QUEUE) ?? {}).map(([k, l]) => [k,
+      l.map((q) => (q.id === `task-local:${first.id}` ? { ...q, prompt } : q))])));
+    return closeLineDraft(cx);
+  }
+  const reply = Boolean(replying && all[replying]);
+  const id = reply ? replying : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const th = all[id] ?? { task: e.key, block: b.id, text: plain(b[b.type]?.rich_text), replies: [] };
+  const rid = `${id}-${th.replies.length}`;
+  setThread(id, { ...th, replies: [...th.replies, { id: rid, key: rid, text, at: Date.now(), mine: true }] });
+  const q = shared(CHAT_QUEUE) ?? {};
+  setShared(CHAT_QUEUE, { ...q, [tab]: [...(q[tab] ?? []), { id: `task-local:${rid}`, kind: "task-comment",
+    label: `${e.key}: ${th.text.replace(/\s+/g, " ").slice(0, 60)}`, url: e.task.url, prompt: linePrompt(e, th, id, text, reply),
+    ...(submit ? { submit: true } : {}) }] });
+  closeLineDraft(cx);
+}
+
+// A line's threads as Changes draws comments, and the form (a reply's joined under its card).
+// The task's local comments in page order, for the drafting chat's navigator: [{ id, top, text, line, resolved }], `top` the index of its
+// line's top-level block (what the board's side panel can scroll to, ctx.flat).
+export function lineComments(key) {
+  const blocks = entries.get(key)?.blocks;
+  if (!blocks) return [];
+  const threads = Object.entries(threadsAll()).filter(([, th]) => th.task === key);
+  const out = [];
+  const walk = (list, top) => list.forEach((b, i) => {
+    for (const [id, th] of threads) if (th.block === b.id) out.push({ id, top: top ?? i, text: th.replies[0]?.text ?? "", line: th.text, resolved: Boolean(th.resolved) });
+    if (b.children) walk(b.children, top ?? i);
+  });
+  walk(blocks, null);
+  return out;
+}
+
+function lineThreads(ctx, e, b, tab) {
+  const { t } = ctx, ch = changes();
+  if (!ch) return null;
+  const threads = lineThreadsOf(e.key, b.id);
+  const mine = lineDraft?.block === b.id;
+  if (!threads.length && !mine) return null;
+  const W = lineW.get(b.id) ?? 320;
+  const zoom = Number(settings()?.zoom) || 1;
+  const pressed = (el, id, onClick) => el.id(id).on_mouse_down("left", (ev) => { pressX = (ev.local_position?.x ?? -1) / zoom; })
+    .on_click((_e, cx) => onClick(cx));
+  const sendLabel = lineDraft?.editing ? "Save" : lineDraft?.replying ? "Reply" : SEND;
+  if (mine) lineDraft.send = (text, cx) => sendLine(e, b, tab, text, cx);
+  const form = (joined) => [
+    ch.commentForm(t, { input: lineDraft.state, w: W, joined }),
+    pressed(div(), `line-form-${b.id}`, (cx) => {
+      const hit = ch.formHit(pressX, W, sendLabel), text = lineDraft.state.value().trim();
+      if (hit === "cancel") closeLineDraft(cx);
+      else if ((hit === "send" || hit === "fix") && text) sendLine(e, b, tab, text, cx, hit === "fix");
+    }).child(ch.commentFormButtons(t, { where: joined ? "" : "Local: not posted to Notion", input: lineDraft.state, w: W, send: sendLabel, joined })),
+  ];
+  const items = threads.filter(([id]) => !(mine && lineDraft.editing === id)).flatMap(([id, th]) => {
+    const c = asComment(id, th, tab), open = mine && lineDraft.replying === id;
+    const card = pressed(div(), `line-card-${id}`, (cx) => {
+      const which = ch.actionHit(c, pressX, W);
+      if (which === "edit") openLineDraft(b.id, cx, { editing: id, text: c.text });
+      else if (which === "reply") openLineDraft(b.id, cx, { replying: id });
+      else if (which === "remove") { unqueue(th.replies.map((r) => r.id)); setThread(id, null); cx.notify(); }
+      else if (which === "resolve") { setThread(id, { ...th, resolved: !th.resolved }); cx.notify(); }
+      else if (which === "toggle") { ch.cardAction(null, c, "toggle"); cx.notify(); }
+    }).child(ch.commentCard(t, c, { w: W, open }));
+    return open ? [card, ...form(true)] : [card];
+  });
+  if (mine && !lineDraft.replying) items.push(...form(false));
+  return v_flex().w_full().on_size_change((sz, cx) => {
+    const w = Math.floor(sz.width / zoom);
+    if (w !== lineW.get(b.id)) { lineW.set(b.id, w); cx.notify(); }
+  }).children(items);
+}
+
 function blockView(ctx, e, b, number) {
-  const { t } = ctx;
+  const { t, state } = ctx;
   const body = b[b.type] ?? {};
   let content;
   if (TEXT_BLOCKS.includes(b.type)) {
@@ -766,23 +919,40 @@ function blockView(ctx, e, b, number) {
       }).child(checkbox(t, body.checked))
     : b.type === "callout" && body.icon?.emoji ? div().flex_none().pt(4).child(body.icon.emoji)
     : null;
+  // A local comment for the task's agent: a bubble in the line's left gutter while it's hovered (or it has comments).
+  const tab = TEXT_BLOCKS.includes(b.type) && !b.id.startsWith("new-") && changes() ? agentTab(ctx, e.key) : null;
+  const threads = tab ? lineThreadsOf(e.key, b.id).length : 0;
+  const bubble = tab && div().id(`line-comment-${b.id}`).size(GUTTER_W - 6).mt(3).flex_none().flex().items_center().justify_center().rounded(5)
+    .when(state.hoverLine === b.id || threads > 0, (el) => el.cursor_pointer().text_color(threads ? t.accent : t.muted)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Comment for the agent (not posted to Notion)")
+      .on_click((_e, cx) => { cx.stop_propagation(); openLineDraft(b.id, cx); })
+      .child(svg(`mods/${MOD}/icons/message.svg`).size(13)));
   return v_flex().gap(2)
     .child(h_flex().gap(6).items_start()
-      .when(b.type === "quote", (el) => el.border_l(2).border_color(t.input).pl(8))
-      .when(b.type === "callout", (el) => el.p(8).rounded(6).bg(t.raised))
-      .when(Boolean(marker), (el) => el.child(marker))
-      .when(b.type === "to_do" && body.checked, (el) => el.opacity(0.6))
-      .child(content))
+      .when(Boolean(tab), (el) => el.id(`line-${b.id}`).on_hover((h, cx) => {
+        if (h) state.hoverLine = b.id; else if (state.hoverLine === b.id) state.hoverLine = null;
+        cx.notify();
+      }))
+      .when(Boolean(tab), (el) => el.child(bubble))
+      // The line itself, beside the gutter (so a quote's border and a checked to-do's dimming leave the bubble be).
+      .child(h_flex().flex_1().min_w(0).gap(6).items_start()
+        .when(b.type === "quote", (el) => el.border_l(2).border_color(t.input).pl(8))
+        .when(b.type === "callout", (el) => el.p(8).rounded(6).bg(t.raised))
+        .when(Boolean(marker), (el) => el.child(marker))
+        .when(b.type === "to_do" && body.checked, (el) => el.opacity(0.6))
+        .child(content)))
+    .when(Boolean(tab), (el) => el.child(div().pl(GUTTER_W).child(lineThreads(ctx, e, b, tab) ?? div())))
     .when(Boolean(b.children?.length), (el) => el.child(div().pl(MARKER_W + 6).child(blocksView(ctx, e, b.children))));
 }
 
-function blocksView(ctx, e, list) {
+function blockViews(ctx, e, list) {
   let n = 0;
-  return v_flex().gap(4).children(list.map((b) => {
+  return list.map((b) => {
     n = b.type === "numbered_list_item" ? n + 1 : 0;
     return blockView(ctx, e, b, n);
-  }));
+  });
 }
+const blocksView = (ctx, e, list) => v_flex().gap(4).children(blockViews(ctx, e, list));
 
 // Narrow, one column; split, the title and properties on the left, the description and comments on the right.
 function page(ctx, e) {
@@ -792,6 +962,19 @@ function page(ctx, e) {
     .child(editableText(ctx, e, "block-new", "", div().text_color(t.dim).child("Add text (# heading, - list, [] to-do)"), true,
       (v, cx) => addBlock(e, v, cx)))
     .child(comments(ctx, e));
+  // ctx.flat (the board's side panel): a list of parts, each top-level block its own, for its scroll area to reveal
+  // one (scroll_to_item only reaches its direct children): the head, the blocks, then the rest.
+  if (ctx.flat) return [
+    v_flex().gap(14).px(4).pb(14).child(title(ctx, e))
+      .when(Boolean(e.error), (el) => el.child(msg(t, e.error, t.blocked)))
+      .child(properties(ctx, e)).child(div().h(1).bg(t.border)),
+    ...blockViews(ctx, e, e.blocks).map((el) => div().px(4).pb(4).child(el)),
+    v_flex().gap(14).px(4).pt(10).pb(20)
+      .child(editableText(ctx, e, "block-new", "", div().text_color(t.dim).child("Add text (# heading, - list, [] to-do)"), true,
+        (v, cx) => addBlock(e, v, cx)))
+      .child(comments(ctx, e))
+      .when(e.saving > 0 || e.busy, (el) => el.child(spinning(t, e.saving ? "Saving…" : "Refreshing…"))),
+  ];
   const split = ctx.split && ctx.detail("page", body);
   return v_flex().gap(14).px(4).pb(20)
     .child(title(ctx, e))
@@ -1113,7 +1296,7 @@ const register = {
     if (!e) return spinning(t, `Loading ${f.key}…`);
     if (e.missing) return v_flex().child(msg(t, `${f.key} isn't in any project board's databases`)).child(actions(ctx, true));
     if (!e.page) return v_flex().child(msg(t, e.error ?? "Couldn't load the task", t.blocked)).child(actions(ctx, true));
-    return v_flex().child(page(ctx, e)).child(actions(ctx, true));
+    return ctx.flat ? [...page(ctx, e), actions(ctx, true)] : v_flex().child(page(ctx, e)).child(actions(ctx, true));
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;

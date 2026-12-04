@@ -2,11 +2,12 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
+import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
-import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
-import { DRAFTS, addDraft, chatDraft, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
+import { DRAFTS, addDraft, chatDraft, draftHost, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -39,7 +40,8 @@ const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 2.5;
 const TASK_ID = /\b([A-Z]{2}-\d+)\b/i;
 const GREEN = "#3fb950";
-const CACHE = "mods/project-board/.cache"; // hidden, so downloads don't hot-reload the mod
+const CACHE = "mods/project-board/.cache";
+const REQUESTS = () => `${appHome()}/data/project-board/requests`; // board.sh's: <id>.go in, <id>.result out // hidden, so downloads don't hot-reload the mod
 
 // Where an icon url is cached: the url's last part (names could collide across hosts; hash the url if a provider ever mixes them).
 const iconFile = (url) => `icons/${url.split("/").pop()}`;
@@ -157,6 +159,7 @@ export default class ProjectBoard extends View {
     // ...and reloads when a setup dialog saves.
     cx.timer.every(1_000, (cx) => (spaces().find((s) => s.active)?.id !== this.space || shared(REV_KEY) !== this.rev) && this.load(cx));
     cx.timer.every(5_000, (cx) => this.readLinks(cx));
+    cx.timer.every(1_000, (cx) => this.watchRequests(cx));
     cx.timer.every(10_000, (cx) => this.rememberSessions(cx));
     this.loadChecks(cx);
     cx.timer.every(30_000, (cx) => this.loadChecks(cx));
@@ -430,28 +433,110 @@ export default class ProjectBoard extends View {
     return shared(SPAWN_KEY)?.[this.space] ?? { x: 40 + CARD_W / 2, y: 40 + NEW_CARD_H / 2 };
   }
 
+  // The board rectangles of a space's cards and notes, and its spawn marker: what a new card mustn't overlap.
+  rectsOf(space) {
+    const saved = shared(POS_KEY) ?? {};
+    const tasks = space === this.space ? this.cards() : [...(globalThis.projectBoardKept.spaces[space]?.tasks ?? []), ...draftTasks(space)];
+    const rects = tasks.filter((t) => saved[t.key]).map((t) => ({ ...saved[t.key], w: CARD_W, h: this.heights[t.key] ?? NEW_CARD_H }));
+    for (const [k, n] of Object.entries(shared(NOTES_KEY) ?? {})) if (n.space === space) rects.push({ x: n.x, y: n.y, w: this.width(k), h: this.height(k) });
+    const s = shared(SPAWN_KEY)?.[space] ?? this.spawnPoint();
+    rects.push({ x: s.x - SPAWN_R, y: s.y - SPAWN_R, w: 2 * SPAWN_R, h: 2 * SPAWN_R });
+    return rects;
+  }
+
+  // The top left of the free w x h spot nearest `center` (board units) that overlaps none of `rects`.
+  freeSpot(rects, center, w, h) {
+    const hits = (x, y) => rects.some((r) => x < r.x + r.w + GAP && r.x < x + w + GAP && y < r.y + r.h + GAP && r.y < y + h + GAP);
+    const [x0, y0] = [center.x - w / 2, center.y - h / 2];
+    // Nowhere free near it: under everything.
+    const [dx, dy] = spawnOffsets().find(([dx, dy]) => !hits(x0 + dx, y0 + dy)) ?? [0, Math.max(...rects.map((r) => r.y + r.h)) + GAP - y0];
+    return { x: Math.round(x0 + dx), y: Math.round(y0 + dy) };
+  }
+
   // Cards without a position go, highest ranked first, in the free spot nearest the spawn point that overlaps no
   // card, note or the marker itself (so they ring it rather than cover it).
   placeNewCards() {
     const saved = { ...(shared(POS_KEY) ?? {}) };
     const fresh = this.tasks.filter((t) => !saved[t.key]);
     if (!fresh.length) return;
-    const shown = new Set(this.cards().map((t) => t.key));
-    const rects = Object.entries(saved)
-      .filter(([k]) => shown.has(k))
-      .map(([k, p]) => ({ ...p, w: CARD_W, h: this.heights[k] ?? NEW_CARD_H }));
-    for (const [k, n] of Object.entries(this.notes())) rects.push({ x: n.x, y: n.y, w: this.width(k), h: this.height(k) });
-    const s = this.spawnPoint();
-    rects.push({ x: s.x - SPAWN_R, y: s.y - SPAWN_R, w: 2 * SPAWN_R, h: 2 * SPAWN_R });
-    const hits = (x, y) => rects.some((r) => x < r.x + r.w + GAP && r.x < x + CARD_W + GAP && y < r.y + r.h + GAP && r.y < y + NEW_CARD_H + GAP);
-    const [x0, y0] = [s.x - CARD_W / 2, s.y - NEW_CARD_H / 2];
+    const rects = this.rectsOf(this.space);
     for (const task of fresh) {
-      // Nowhere free near the spawn point: under everything.
-      const [dx, dy] = spawnOffsets().find(([dx, dy]) => !hits(x0 + dx, y0 + dy)) ?? [0, Math.max(...rects.map((r) => r.y + r.h)) + GAP - y0];
-      saved[task.key] = { x: Math.round(x0 + dx), y: Math.round(y0 + dy) };
+      saved[task.key] = this.freeSpot(rects, this.spawnPoint(), CARD_W, NEW_CARD_H);
       rects.push({ ...saved[task.key], w: CARD_W, h: NEW_CARD_H });
     }
     setShared(POS_KEY, saved);
+  }
+
+  // board.sh's requests, from agents: each taken by renaming it (so a second board view leaves it), done, and
+  // answered in <id>.result.
+  watchRequests(cx) {
+    if (this.requesting) return;
+    this.requesting = true;
+    cx.spawn(async (cx) => {
+      let ids = [];
+      try {
+        const r = await exec("sh", ["-c", 'cd "$1" 2>/dev/null || exit 0; for f in *.go; do [ -f "$f" ] && mv "$f" "${f%.go}.taken" 2>/dev/null && echo "${f%.go}"; done', "_", REQUESTS()]).catch(() => null);
+        ids = (r?.stdout ?? "").split("\n").filter(Boolean);
+        for (const id of ids) {
+          const file = `${REQUESTS()}/${id}`;
+          let out;
+          try {
+            out = await this.request(JSON.parse(await readTextFile(`${file}.taken`)));
+          } catch (e) {
+            out = `Error: ${e?.message ?? e}`;
+          }
+          await exec("sh", ["-c", 'printf "%s\\n" "$1" > "$2.result"; rm -f "$2.taken"', "_", out, file]);
+        }
+      } finally {
+        this.requesting = false;
+        // Only when something came in: a re-render every second costs a frame, a hitch while the side panel scrolls.
+        if (ids.length) cx.notify();
+      }
+    });
+  }
+
+  // One request: { cmd: draft | add | sticky | text, a, b, near, terminal }. Answers with what it did.
+  async request({ cmd, a, b, near, terminal }) {
+    // The agent's space (its pane's, a drafting host's draft's, else the one shown), if it has a board; else the
+    // only space that has one.
+    const host = terminals().find((x) => x.address === terminal);
+    const draft = host?.labels?.["project-board.draft"];
+    const tab = panes().find((p) => p.terminal === terminal)?.tab;
+    const own = agents().find((x) => x.address === terminal)?.space ?? shared(DRAFTS)?.[draft]?.space
+      ?? spaces().find((s) => s.tabs.some((tb) => tb.id === tab))?.id ?? spaces().find((s) => s.active)?.id;
+    const boards = Object.keys((await readConfig()).all);
+    const space = boards.includes(own) ? own : boards.length === 1 ? boards[0] : null;
+    if (!space) throw new Error("This agent's space has no project board (set one up from the Board tab)");
+    const pos = { ...(shared(POS_KEY) ?? {}) };
+    const nearKey = near && (TASK_ID.test(near) && !isNote(near) && !isDraft(near) ? near.toUpperCase() : near);
+    const at = nearKey && (pos[nearKey] ?? shared(NOTES_KEY)?.[nearKey]);
+    if (nearKey && !at) throw new Error(`${near} isn't on the board`);
+    const center = at ? { x: at.x + this.width(nearKey) / 2, y: at.y + this.height(nearKey) / 2 } : shared(SPAWN_KEY)?.[space] ?? this.spawnPoint();
+    const [w, h] = cmd === "sticky" ? [STICKY_W, STICKY_W] : cmd === "text" ? [NOTE_W, 60] : [CARD_W, NEW_CARD_H];
+    const spot = this.freeSpot(this.rectsOf(space), center, w, h);
+    if (cmd === "sticky" || cmd === "text") {
+      const key = `note-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+      setShared(NOTES_KEY, { ...(shared(NOTES_KEY) ?? {}), [key]: { space, ...spot, text: a, ...(cmd === "sticky" ? { sticky: true } : {}) } });
+      return `Added ${cmd === "sticky" ? "a sticky note" : "text"} (${key}).`;
+    }
+    if (cmd === "draft") {
+      const key = addDraft(space);
+      setShared(DRAFTS, { ...shared(DRAFTS), [key]: { ...shared(DRAFTS)[key], title: a, body: b ?? "" } });
+      setShared(POS_KEY, { ...pos, [key]: spot });
+      return `Added draft card ${key}. The person makes it a Notion task from the board.`;
+    }
+    if (cmd !== "add") throw new Error(`Unknown command ${cmd}`);
+    const key = a.toUpperCase();
+    if (!TASK_ID.test(key)) throw new Error(`${a} isn't a task ID (like OI-42)`);
+    const onBoard = (space === this.space ? this.cards() : globalThis.projectBoardKept.spaces[space]?.tasks ?? []).some((t) => t.key === key);
+    if (onBoard && pos[key]) return `${key} is already on the board.`;
+    let found = null;
+    for (const config of await configsFor(space)) if ((found = await notion.find(config, key))) break;
+    if (!found) throw new Error(`No task ${key} in the board's databases`);
+    // A spot it already has (positions are by task, not by space) stays.
+    if (!shared(POS_KEY)?.[key]) setShared(POS_KEY, { ...(shared(POS_KEY) ?? {}), [key]: spot });
+    addToBoard(space, key);
+    return `Added ${key} to the board.`;
   }
 
   // The spawn marker: drag it to where new cards should appear.
@@ -634,14 +719,14 @@ export default class ProjectBoard extends View {
       .when(Boolean(this.sideDrag), (el) => el.cursor_col_resize()
         .on_mouse_move((e, cx) => {
           const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
-          const w = Math.round(Math.min(W - 120, Math.max(this.sideDrag === "split" ? 640 : 320, W - e.local_position.x)));
-          if (this.sideDrag === "split") this.splitW = w; else this.sideW = w;
-          this.sideShown = w;
           if (this.sideDrag === "divider") {
             const w = this.sideShown ?? 1;
             this.splitRight = Math.min(w - 320, Math.max(320, W - e.local_position.x)) / w;
             return cx.notify();
           }
+          const w = Math.round(Math.min(W - 120, Math.max(this.sideDrag === "split" ? 640 : 320, W - e.local_position.x)));
+          if (this.sideDrag === "split") this.splitW = w; else this.sideW = w;
+          this.sideShown = w;
           cx.notify();
         })
         .on_mouse_up("left", (_e, cx) => {
@@ -668,18 +753,21 @@ export default class ProjectBoard extends View {
     } else this.sideShown = target;
     const w = Math.round(this.sideShown);
     const right = draft ? Math.round(Math.min(w - 320, Math.max(320, w * (this.splitRight ??= shared(SPLIT_RIGHT_KEY) ?? 0.45)))) : w;
-    const ctx = { t, cx, task: key, space: this.space, state, width: right, split: false, show: () => {},
-      scrollToEnd: () => this.sideScroll.scroll_to_item(2) }; // the spacer after the page
+    // flat: the task page comes as parts (its head, each top-level block, the rest), so the draft chat's comment
+    // navigator can reveal a block: part i is the scroll area's child 1 + i, after the key's line.
+    const ctx = { t, cx, task: key, space: this.space, state, width: right, split: false, flat: true, show: () => {},
+      scrollToEnd: () => this.sideScroll.scroll_to_item(1 + parts.length) }; // the spacer after the page
+    const parts = [].concat(isDraft(key) ? draftPage(ctx) : taskPage(ctx));
     const page = v_flex().id("side-body").h_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
       .map((el) => (draft ? el.w(right).flex_none() : el.size_full()))
       // Lined up with the page's text, which is inset 4px; the right side clears the close button.
       .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
-      .child(isDraft(key) ? draftPage(ctx) : taskPage(ctx)).child(div().h(8).flex_none());
+      .children(parts).child(div().h(8).flex_none());
     return h_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
       // Its fields and buttons get presses first; the cards and notes under it don't (they'd select, and take the keyboard).
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
-      .when(Boolean(draft), (el) => el.child(div().flex_1().min_w(0).h_full().child(draftChat(t, draft, cx)))
+      .when(Boolean(draft), (el) => el.child(div().flex_1().min_w(0).h_full().child(draftChat(t, draft, cx, (top) => this.sideScroll.scroll_to_item(2 + top))))
         // The divider: a 1px line, dragged by a wider strip over it (the move and release are the board's, as the edge's).
         .child(div().relative().w(1).h_full().flex_none().bg(this.sideDrag === "divider" ? t.accent : t.border)
           .child(div().id("side-divider").absolute().top(0).bottom(0).left(-3).w(7).cursor_col_resize()
@@ -848,6 +936,7 @@ export default class ProjectBoard extends View {
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
           ...(task.draft ? [this.draftOutline(t, task, pos[task.key])] : []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
+          ...(task.draft ? [] : [this.draftCorner(t, task, pos[task.key])].filter(Boolean)),
         ])
       )
       // After the cards, so notes stuck on a card sit over it.
@@ -992,7 +1081,7 @@ export default class ProjectBoard extends View {
       .child(div().text_size(12).text_color(t.muted).child(body));
   }
 
-  // Laid out like a kanban card: icon + title, ID, assignees; agent avatars hang off the bottom-right corner.
+  // Laid out like a kanban card: icon + title, ID, assignees; agent avatars hang off the bottom-right corner, its drafting agent's the top-right.
   card(t, task, p, workers) {
     const z = this.view.z;
     const u = (n) => n * z;
@@ -1296,6 +1385,30 @@ export default class ProjectBoard extends View {
       })
       .child(svg("mods/project-board/dotted-ring.svg").absolute().size_full().text_color(t.muted))
       .child(image("icons/claude.svg").size(u(12)));
+  }
+
+  // The task's drafting agent (draft.js), over the card's top-right corner as agentCorner is over the bottom-right:
+  // Notion's icon in a ring of its status (dashed while its host isn't running); clicking opens its split panel.
+  draftCorner(t, task, p) {
+    const d = draftHost(task.key);
+    if (!d) return null;
+    const u = (n) => n * this.view.z;
+    const a = d.host && agents().find((x) => x.address === d.host.address);
+    const [color, spinning] = statusLook(t, a ?? { status: "idle" }, null);
+    const ring = (file) => svg(file).absolute().left(u(-6)).top(u(-6)).size(u(34)).text_color(color);
+    return div()
+      .absolute()
+      .left(p.x + u(CARD_W) + u(5) - u(22))
+      .top(p.y - u(5))
+      .child(
+        div().id(`drafter-${task.key}`).relative().size(u(22)).cursor_pointer().tooltip("Drafting agent")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.openSide(task.key, cx); })
+          .child(div().absolute().left(u(-4.5)).top(u(-4.5)).size(u(31)).rounded_full().bg(t.background))
+          .child(spinning ? ring("mods/workspace-chrome/spinner.svg").spin(900) : ring(d.host ? "mods/project-board/ring.svg" : "mods/project-board/dashed-ring.svg"))
+          .child(div().absolute().size_full().rounded_full().bg(mix(color, t.background, 0.25)).flex().items_center().justify_center()
+            .child(svg("mods/project-board/notion.svg").size(u(11)).text_color(t.foreground)))
+      );
   }
 
   // A draft card's corner: the no-agent avatar's look with Notion's icon; it opens the draft and starts turning it
