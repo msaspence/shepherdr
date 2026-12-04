@@ -2699,7 +2699,9 @@ export default class HerdrChat extends View {
   // Local edit: the items shown. A side chat's copy of the agent's conversation (its fork) is the agent's context, not
   // shown: only what came after its terminal started (nor is older history loaded).
   ownItems() {
-    const since = this.side ? this.subTerm()?.created_ms ?? 0 : 0;
+    // Its start, kept through a reopen (subagents-shepherdr's shepherdr.side-since label), else its terminal's.
+    const t = this.side ? this.subTerm() : null;
+    const since = t ? Number(t.labels?.["shepherdr.side-since"]) || t.created_ms || 0 : 0;
     return since ? this.store.items.filter((it) => !(it.ts < since)) : this.store.items;
   }
 
