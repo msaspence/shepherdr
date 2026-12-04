@@ -15,4 +15,4 @@ agents-sidebar/mods/github-pr/.links.json
 shepherdr-chat/mods/shepherdr-chat/config.json
 
 # subagents-shepherdr copies shepherdr-chat in at run time (a mod imports only its own folder)
-agents-sidebar/mods/subagents-shepherdr/chat/
+agents-sidebar/mods/subagents-shepherdr/chat*/

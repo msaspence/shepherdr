@@ -183,7 +183,11 @@ records whose host.patch `parent`/`parentChat` name it), newest first. Wide, sel
 the chat then takes no commands and writes no layout), offered with `ctx.detail(key, render, { fill: true })` so it
 fills the column. A mod imports only its own folder, so the chat's `.js` files are copied into `chat/` (git-ignored)
 as the mod loads. Narrow, it opens in a dialog as the agents list's peek. An ended one is first started again (`hc run --parent <agent> … herdr-chat-host serve
---chat <id>`), resuming its session. A TUI sub-agent opens in Herdr's peek.
+--chat <id>`), resuming its session. A TUI sub-agent opens in Herdr's peek. Each row: status mark (the agents list's),
+an icon (bot: sub-agent, message: side chat), its label. The label follows the conversation: after each finished turn
+`claude -p --model haiku --setting-sources ""` (no plugin hooks) titles its transcript, kept in
+`data/subagents-shepherdr/labels.json`; before that, the `title` label the agent started it with, else its first prompt.
+The embedded chat leaves out its sub-agent bar.
 
 **github-pr-repairs** (`mods/github-pr-repairs`, tab "Repairs" with a count of problems, and a Summary section under
 "Repairs" shown only when there's something to fix): a mod only so it gets its own tab; its rows come from github-pr's

@@ -2907,7 +2907,7 @@ export default class HerdrChat extends View {
       .on_window_mouse_up("right", (_e, cx) => { if (Date.now() - this.tabShownAt > 400) this.markSeen(this.myPane(), cx); })
       .on_key_down((_e, cx) => this.markSeen(this.myPane(), cx))
       .on_scroll_wheel((_e, cx) => this.markSeen(this.myPane(), cx))
-      .children(this.sub ? [this.subBar(t)] : [])
+      .children(this.sub && !this.embedded ? [this.subBar(t)] : []) // embedded: the Sub-agents list says whose it is
       .children(banner ? [div().flex_none().pt(10).child(this.column(div().child(banner)))] : []);
     for (const a of Object.keys(SHORTCUTS)) root = root.on_action(actionName(a), (_e, cx) => this.shortcut(a, cx));
 

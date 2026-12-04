@@ -8,8 +8,13 @@
 // ones only; each ends once the agent's terminal goes. It opens as shepherdr-chat with props.side (no permission mode).
 import { agents, appHome, exec, hc, home, notify, readTextFile, terminals } from "herdr";
 import { randomBytes } from "crypto";
+import { labelOf } from "./labels.js";
 
 const SIDE_OF = "shepherdr.side-of";
+// When the side chat started (ms), kept through a reopen or a host restart (a new terminal): what came before it is the
+// copied conversation, hidden in the chat (shepherdr-chat's ownItems) and left out of its label.
+export const SINCE = "shepherdr.side-since";
+export const sinceOf = (t) => Number(t?.labels?.[SINCE]) || t?.created_ms || 0;
 const live = (addr) => terminals().find((t) => t.address === addr && t.state === "live");
 const readJson = async (path) => JSON.parse((await readTextFile(path)) ?? "null");
 
@@ -49,13 +54,17 @@ const hooks = (main, side) => JSON.stringify({ hooks: { UserPromptSubmit: [{ hoo
   command: `printf '%s' ${"'" + reminder(main, side).replace(/'/g, "'\\''") + "'"}` }] }] } });
 
 // The Sub-agents list's entries (in load()'s shape) for `main`'s live side chats, newest first.
-export function sideEntries(main) {
+export function sideEntries(main, cx, kidStatus) {
   sweep();
   return terminals().filter((t) => t.state === "live" && t.labels?.[SIDE_OF] === main)
-    .map((t) => ({ key: t.labels["herdr-chat.chat"], title: t.name ?? "Side chat", side: true,
+    .map((t) => [t, kidStatus(agents().find((a) => (a.address ?? a.terminal) === t.address)?.status ?? t.status)])
+    .map(([t, status]) => ({ key: t.labels["herdr-chat.chat"], side: true,
+      // labels.js; the forked conversation before it doesn't count.
+      title: labelOf(t.labels["herdr-chat.chat"], { since: sinceOf(t), turn: t.turn, working: status === "working" }, cx)
+        ?? (t.labels.agent ? `${t.labels.agent} side chat` : "Side chat"),
       agent: [t.labels.agent, "side chat · read-only"].filter(Boolean).join(" · "),
-      status: agents().find((a) => (a.address ?? a.terminal) === t.address)?.status ?? null,
-      addr: t.address, chat: t.labels["herdr-chat.chat"], provider: "claude", cwd: t.cwd, since: t.created_ms ?? 0 }))
+      status,
+      addr: t.address, chat: t.labels["herdr-chat.chat"], provider: "claude", cwd: t.cwd, since: sinceOf(t) }))
     .sort((a, b) => b.since - a.since);
 }
 
@@ -77,27 +86,28 @@ export async function sideTemplates(cwd) {
 
 // Starts a side chat for `main` (a fork of its session, in its folder), as the .claude/agents `agent` if given:
 // { address, chat }. Errors are toasts (and reject).
-export async function startSide(main, cwd, agent = null) {
+// `again`: an archived one ({ chat, name, cwd, agent }) started again, resuming its own session instead of forking.
+export async function startSide(main, cwd, agent = null, again = null) {
   try {
     const chatOf = live(main)?.labels?.["herdr-chat.chat"];
     const reg = chatOf && (await readJson(`${appHome()}/data/herdr-chat/chats/${chatOf}.json`).catch(() => null));
-    if (!reg?.sessionFile) throw new Error("The agent hasn't started a session yet: send it a message first.");
-    if (reg.provider !== "claude") throw new Error("A side chat forks a Claude Code session; this agent isn't Claude Code.");
+    if (!again && !reg?.sessionFile) throw new Error("The agent hasn't started a session yet: send it a message first.");
+    if (!again && reg.provider !== "claude") throw new Error("A side chat forks a Claude Code session; this agent isn't Claude Code.");
     const cfg = await readJson(`${appHome()}/mods/shepherdr-chat/config.json`);
     if (!cfg?.host) throw new Error('mods/shepherdr-chat/config.json has no "host"');
-    const hex = randomBytes(4).toString("hex"), chat = `c-${hex}`, dir = reg.cwd ?? cwd;
-    const name = `${(agent ?? "side").toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 23)}-${hex}`;
-    const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", dir,
+    const hex = randomBytes(4).toString("hex"), chat = again?.chat ?? `c-${hex}`, dir = again?.cwd ?? reg?.cwd ?? cwd;
+    const name = again?.name ?? `${(agent ?? "side").toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 23)}-${hex}`;
+    const r = await hc(["run", "--bg", "--json", "--no-notify", "--no-parent", "--name", name, "--cwd", dir,
       "--label", `herdr-chat.chat=${chat}`, "--label", "herdr-chat.role=side", "--label", "herdr-chat.provider=claude",
-      "--label", `${SIDE_OF}=${main}`, ...(agent ? ["--label", `agent=${agent}`] : []),
+      "--label", `${SIDE_OF}=${main}`, "--label", `${SINCE}=${again?.since ?? Date.now()}`, ...(agent ? ["--label", `agent=${agent}`] : []),
       "--", "/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : []),
       cfg.host, "serve", "--chat", chat, "--cwd", dir, "--state-dir", `${appHome()}/data/herdr-chat`, "--app-home", appHome(),
-      "--provider", "claude", "--fork-from", reg.sessionFile, ...(cfg.claude ? ["--claude", cfg.claude] : []),
-      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--settings", hooks(main, name), "--append-system-prompt", prompt(main, name, reg.sessionFile)]);
+      "--provider", "claude", ...(again ? [] : ["--fork-from", reg.sessionFile]), ...(cfg.claude ? ["--claude", cfg.claude] : []),
+      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--settings", hooks(main, name), "--append-system-prompt", prompt(main, name, reg?.sessionFile ?? "")]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
     return { address: JSON.parse(r.stdout).address ?? null, chat };
   } catch (e) {
-    notify({ title: "Couldn't start the side chat", body: String(e?.message ?? e), level: "error" });
+    notify({ title: again ? "Couldn't open the side chat again" : "Couldn't start the side chat", body: String(e?.message ?? e), level: "error" });
     throw e;
   }
 }
@@ -109,4 +119,9 @@ function sweep() {
     const main = t.labels?.[SIDE_OF];
     if (main && t.state === "live" && !live(main) && !ending.has(t.address)) { ending.add(t.address); hc(["kill", t.address]); }
   }
+}
+
+// Starts an archived side chat's host again on its own session (`e`: its archive entry). Resolves to its address.
+export async function reopenSide(main, e) {
+  return (await startSide(main, e.cwd, e.agent ?? null, { chat: e.chat, name: e.name ?? null, cwd: e.cwd, since: e.since ?? null })).address;
 }
