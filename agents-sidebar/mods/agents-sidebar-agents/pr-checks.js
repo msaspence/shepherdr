@@ -27,6 +27,23 @@ export function prChecks(rollup) {
 // not time, as a bot (CodeRabbit) can submit its review of the old commit after the new one is pushed.
 export const answeredReviews = (pr) => (pr.reviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED").every((v) => v.commit?.oid && v.commit.oid !== pr.headRefOid);
 
+// Changes requested by anyone: reviewDecision only counts reviewers whose approval is required (not a bot like
+// CodeRabbit), so also each reviewer's latest verdict, as the PR tab's summarize does.
+export function changesRequested(pr) {
+  if (pr.reviewDecision === "CHANGES_REQUESTED") return true;
+  const last = {};
+  for (const v of pr.reviews ?? []) if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(v.state)) last[v.author?.login] = v.state;
+  return Object.values(last).includes("CHANGES_REQUESTED");
+}
+
+// An open PR's state: conflicts are always a problem; changes requested is, unless checks are running on a commit
+// pushed after it (answered); else its checks'.
+export function prState(pr) {
+  const ci = prChecks(pr.statusCheckRollup ?? []);
+  if (pr.mergeable === "CONFLICTING") return "failed";
+  return changesRequested(pr) && !(ci === "pending" && answeredReviews(pr)) ? "failed" : ci;
+}
+
 // { tasks: { [task key]: state }, cwds: { [dir]: state of the PR on dir's branch } } from the first of `dirs` gh can
 // list PRs in; null when none can (keep the last known).
 export async function loadChecks(dirs) {
@@ -35,7 +52,7 @@ export async function loadChecks(dirs) {
   let repo = null;
   for (const cwd of dirs) {
     repo = cwd;
-    r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews"], { cwd }).catch(() => null);
+    r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews,mergeable"], { cwd }).catch(() => null);
     if (r?.code === 0) break;
   }
   if (r?.code !== 0) return null;
@@ -51,10 +68,7 @@ export async function loadChecks(dirs) {
   }
   for (const pr of JSON.parse(r.stdout)) {
     const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
-    const ci = prChecks(pr.statusCheckRollup ?? []);
-    // Changes requested counts as failed, unless checks are running on a commit pushed after it (answered).
-    const answered = ci === "pending" && answeredReviews(pr);
-    const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
+    const state = prState(pr);
     if (!state) continue;
     if (byBranch[pr.headRefName] === "merged") delete byBranch[pr.headRefName]; // reopened branch: the open PR
     byBranch[pr.headRefName] ??= state;
@@ -76,4 +90,9 @@ export function check() {
   if (prChecks([ok("SUCCESS"), ok("FAILURE")]) !== "failed" || prChecks([ok("SUCCESS"), { __typename: "CheckRun", status: "IN_PROGRESS" }]) !== "pending" || prChecks([ok("SUCCESS"), ok("SKIPPED")]) !== "passed" || prChecks([]) !== null) throw new Error("prChecks is wrong");
   const cr = (oid) => ({ state: "CHANGES_REQUESTED", commit: { oid } });
   if (!answeredReviews({ headRefOid: "b", reviews: [cr("a")] }) || answeredReviews({ headRefOid: "b", reviews: [cr("a"), cr("b")] })) throw new Error("answeredReviews is wrong");
+  const green = { statusCheckRollup: [ok("SUCCESS")], headRefOid: "b" };
+  const rv = (login, state) => ({ author: { login }, state, commit: { oid: "a" } });
+  if (prState(green) !== "passed" || prState({ ...green, mergeable: "CONFLICTING" }) !== "failed"
+    || prState({ ...green, reviews: [rv("bot", "CHANGES_REQUESTED")] }) !== "failed"
+    || prState({ ...green, reviews: [rv("bot", "CHANGES_REQUESTED"), rv("bot", "APPROVED")] }) !== "passed") throw new Error("prState is wrong");
 }

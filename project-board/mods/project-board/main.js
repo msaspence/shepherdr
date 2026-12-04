@@ -173,6 +173,16 @@ export default class ProjectBoard extends View {
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
         const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(shared(POS_KEY) ?? {})) }) : [];
         if (space?.id !== this.space || this.loading !== started) return; // switched space, or given up on
+        // Tasks that left the query (status or assignee changed) lose their spot, so if they come back they appear at
+        // the spawn point rather than where they used to sit. Only catches leaves seen while the app runs: one that
+        // left while it was closed keeps its old spot (persist each space's last keys if that matters).
+        const now = new Set(tasks.map((t) => t.key));
+        const gone = this.tasks.map((t) => t.key).filter((k) => !now.has(k));
+        if (gone.length) {
+          const pos = { ...(shared(POS_KEY) ?? {}) };
+          for (const k of gone) delete pos[k];
+          setShared(POS_KEY, pos);
+        }
         this.tasks = tasks;
         this.pruneRemoved();
         this.error = null;
@@ -251,7 +261,7 @@ export default class ProjectBoard extends View {
       let repo = null;
       for (const cwd of new Set(dirs.filter(Boolean))) {
         repo = cwd;
-        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews"], { cwd }).catch(() => null);
+        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews,mergeable"], { cwd }).catch(() => null);
         if (r?.code === 0) break;
       }
       if (r?.code !== 0) return; // no gh, no repo, offline: keep the last known checks
@@ -265,14 +275,17 @@ export default class ProjectBoard extends View {
       }
       for (const pr of JSON.parse(r.stdout)) {
         const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
-        // Changes requested needs action as much as a failed check does, unless checks are running on a commit
-        // pushed after the last changes-requested review (the agent has answered it; the checks are what's next).
+        // Conflicts always need action; changes requested by anyone (reviewDecision leaves out reviewers who aren't
+        // required, like CodeRabbit, so each reviewer's latest verdict too) does unless checks are running on a commit
+        // pushed after the last changes-requested review (answered). By commit, not time: a bot can submit its review
+        // of the old commit after the new one is pushed. A copy of agents-sidebar-agents' pr-checks.js prState.
         const ci = prChecks(pr.statusCheckRollup ?? []);
-        // By the reviews' commits, not their times: a bot (CodeRabbit) can submit its review of the old commit after
-        // the new one is pushed.
+        const last = {};
+        for (const v of pr.reviews ?? []) if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(v.state)) last[v.author?.login] = v.state;
+        const requested = pr.reviewDecision === "CHANGES_REQUESTED" || Object.values(last).includes("CHANGES_REQUESTED");
         const answered = ci === "pending" && (pr.reviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED")
           .every((v) => v.commit?.oid && v.commit.oid !== pr.headRefOid);
-        const state = pr.reviewDecision === "CHANGES_REQUESTED" && !answered ? "failed" : ci;
+        const state = pr.mergeable === "CONFLICTING" || (requested && !answered) ? "failed" : ci;
         if (!m || !state) continue;
         const key = m[1].toUpperCase();
         if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state; // merged ranks 0: any open state wins
