@@ -376,16 +376,9 @@ export default class Agents extends View {
     const kinds = list.flatMap((a) => [a, ...subsOf(a.address).map((s) => s.t)]);
     const oneKind = (this.oneKind = new Set(kinds.map((a) => a.program?.key ?? a.program?.name)).size <= 1);
 
-    const withKids = (a, i) => {
-      const subs = subsOf(a.address);
-      const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => collapsed
-        ? h_flex().id(`sub-${s.t.address}`).h(26).px(8).rounded(8).flex_none().items_center().hover((st) => (sidebarIdle() ? st.bg(t.hover) : st))
-          .on_click(() => this.openSub(s.t.address))
-          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: kidStatus(s.t, this.listed) }, true)))
-        : this.subRow(t, s, shown, byPriority))];
-    };
+    // Sub-agents aren't listed: they're in the context panel's Sub-agents tab (subagents-shepherdr). They still count
+    // toward their parent's place (urgency).
+    const withKids = (a, i) => [row(a, i)];
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {

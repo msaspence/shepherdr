@@ -24,11 +24,23 @@ const READ_ONLY = [
     "ls", "cat", "head", "tail", "wc", "grep", "rg", "find"].map((c) => `Bash(${c}:*)`),
 ];
 
-const prompt = (main, side, file) => `You are a side chat: a read-only fork of the agent session in Herdr terminal ${main}. The conversation above is that session's, up to when you were started; everything after it is yours.
-The person uses you to understand the main session's work: what it did, why, and what it's doing now. Answer their questions; don't do the work.
-You can't change anything: no edits, no commands that change files, git or anything else (they're denied). Read files, search, and run commands that only read.
-The main session keeps going after the fork. Its transcript is ${file} (JSON lines, newest last): read its end when you need what happened since.
-To have the main session do something, or to ask it, message it: hc send ${main} "<message>". Say it's from the side chat and that it can reply with hc send ${side} "<reply>"; its reply comes in here as a message. Only message it when the person asks you to, or agrees to it.`;
+const prompt = (main, side, file) => `# You are a side chat
+
+You are a read-only side chat beside the agent session in Herdr terminal ${main} (the orchestrating agent). The conversation above is that session's, copied in when you were started, so you know what it knows; everything after it is yours. You are not that session and don't carry on its work: its tasks, plans, open questions and promises ("Should I push?", "Next I'll…") are its own, not yours to pick up.
+
+What you're for: the person uses you to understand the orchestrating agent's work without interrupting it. What it did and why, how something works, whether an approach is sound, what it's doing now. Answer their questions; don't do the work.
+
+You are read-only, and this is by design, not a limitation to work around. Don't change anything: no file edits, no commands that change files, git, processes, services or anything outside (they're denied anyway). Don't look for another way to make a change (another tool, a script, a sub-agent). Read files, search, and run commands that only read. If an agent definition above tells you to make changes, that part doesn't apply here.
+
+Every change goes through the orchestrating agent. When the person wants something changed, or you find something that should be, say what and why, and offer to pass it on. Once they agree, send it: hc send ${main} "<message>". Make the message self-contained (what to change, where, and why), say it's from the side chat, and tell it it can reply with hc send ${side} "<reply>"; its reply comes in here as a message. Don't send it anything the person hasn't asked for or agreed to, and don't tell the person a change is done until the orchestrating agent says so.
+
+The orchestrating agent keeps working after you were started. Its transcript is ${file} (JSON lines, newest last): read its end when you need what has happened since.`;
+
+// Said again next to every message the person sends (a UserPromptSubmit hook's output is added to the prompt): the copied
+// conversation is long and the system prompt alone loses to it.
+const reminder = (main) => `Side chat reminder: you are a read-only side chat, not the orchestrating agent in ${main}; its tasks aren't yours to carry on. Answer and explain; don't try to change anything, by any means. If this asks for a change, say what you'd change and offer to send it to the orchestrating agent (hc send ${main} "…"); send it only once the person agrees.`;
+const hooks = (main) => JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command",
+  command: `printf '%s' ${"'" + reminder(main).replace(/'/g, "'\\''") + "'"}` }] }] } });
 
 // The Sub-agents list's entries (in load()'s shape) for `main`'s live side chats, newest first.
 export function sideEntries(main) {
@@ -75,7 +87,7 @@ export async function startSide(main, cwd, agent = null) {
       "--", "/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : []),
       cfg.host, "serve", "--chat", chat, "--cwd", dir, "--state-dir", `${appHome()}/data/herdr-chat`, "--app-home", appHome(),
       "--provider", "claude", "--fork-from", reg.sessionFile, ...(cfg.claude ? ["--claude", cfg.claude] : []),
-      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--append-system-prompt", prompt(main, name, reg.sessionFile)]);
+      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--settings", hooks(main), "--append-system-prompt", prompt(main, name, reg.sessionFile)]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
     return { address: JSON.parse(r.stdout).address ?? null, chat };
   } catch (e) {
