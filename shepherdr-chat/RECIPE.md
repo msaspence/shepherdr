@@ -39,7 +39,8 @@ Marked `Local edit:` in the code.
   installs herdr-chat, not the fork).
 - **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
   limits passed to the footer, no cost estimate; `serve --fork-from <session> [--fork-at <message>]` (Claude
-  Code) and the `/rewind` command. Sub-agents (`run`) as Claude Code's Agent tool: an `agent=<type>` label
+  Code) and the `/rewind` command; Claude Code runs with Artifacts on (`CLAUDE_CODE_ARTIFACT=1`; `-p` leaves the
+  `claude-artifacts` MCP off). Sub-agents (`run`) as Claude Code's Agent tool: an `agent=<type>` label
   (`hc run --label agent=reviewer claude-chat …`) starts Claude Code with `--agent <type>` (`.claude/agents`); a turn
   its parent started (hc run's task, or the parent's `hc send`) ends by `hc send`-ing its last reply back, headed
   `[Report from sub-agent <name>]`; the chat record keeps `parent`, `parentChat`, `name` and `agent` (the context

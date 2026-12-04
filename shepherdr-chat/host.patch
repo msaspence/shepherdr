@@ -82,7 +82,7 @@
      tui: true
    };
    opts;
-@@ -164915,7 +164920,7 @@
+@@ -164915,11 +164920,11 @@
        "summarized",
        ...this.modelValue ? ["--model", this.modelValue] : [],
        ...this.effort ? ["--effort", this.effort] : [],
@@ -91,6 +91,11 @@
        ...this.opts.args
      ];
      host.log(`spawn ${this.opts.command} ${args2.join(" ")}`);
+-    const env = agentEnv({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" });
++    const env = agentEnv({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_ARTIFACT: "1" }); // local edit: Artifacts (claude-artifacts MCP), off by default under -p
+     delete env.NODE_OPTIONS;
+     const p = new ClaudeProcess({ command: this.opts.command, args: args2, cwd: this.opts.cwd, env });
+     this.proc = p;
 @@ -164940,7 +164945,7 @@
      };
      this.emit({ type: "session", id, file: this.file, ...resume || fork ? {} : { name: null } });
