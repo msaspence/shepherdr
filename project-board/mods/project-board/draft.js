@@ -1,11 +1,11 @@
 // Draft cards: board cards with a title and description that belong to no project tool yet (the board's card
-// tool, C). Opened in the side panel, Create in Notion starts a drafting chat: the panel widens and splits, a full
-// shepherdr-chat on the left (on a Claude Code host with no pane or parent, so it isn't in the agents list), the spec
-// on the right: the draft's form until the agent creates the task in Notion, then the task's page. The chat stays with
-// the task after that, so the spec can be changed through it; End chat lets it go.
+// tool, C). Opened in the side panel, Create in Notion makes the task in Notion from the card (the card becomes the
+// task's) and starts a drafting chat with it: the panel widens and splits, a full shepherdr-chat on the left (on a
+// Claude Code host with no pane or parent, so it isn't in the agents list), the task's page on the right, as the side
+// panel shows any task. The chat stays with the task until End chat.
 //
-// The agent works on the spec through task.sh (get, save, create): it writes a request next to its spec file and
-// waits for this board's answer (pollRequests), so every Notion write is the board's own code.
+// The agent works on the task's spec through task.sh (get, save): it writes a request next to its spec file and
+// waits for this board's answer (watchDrafts), so every Notion write is the board's own code.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
 import { appHome, exec, hc, home, readTextFile, setShared, shared, spaces, terminals } from "herdr";
@@ -13,8 +13,8 @@ import { randomBytes } from "crypto";
 import { keyOf, notion, readToken } from "./providers/notion.js";
 import { configsFor, editableMd, mdBlock, plainRich, staleTask } from "./panel.js";
 
-// key -> { space, title, body, props?: { field: value } (the agent's, until created), chat?: { id (its shepherdr-chat),
-// cwd }, task?: its Notion task's key once created, page?: that page's id }
+// key -> { space, title, body, task?: its Notion task's key once created, page?: that page's id, chat?: { id (its
+// shepherdr-chat), cwd }, sent?: the card went to the agent }
 export const DRAFTS = "project-board.drafts";
 export const isDraft = (k) => k.startsWith("draft-");
 const drafts = () => shared(DRAFTS) ?? {};
@@ -25,11 +25,8 @@ const chatOf = (key) => (drafts()[key]?.chat?.id ? drafts()[key].chat : null); /
 export const draftTasks = (space) => Object.entries(drafts()).filter(([, d]) => d.space === space && !d.task)
   .map(([key, d]) => ({ id: key, key, title: d.title || "Untitled", icon: null, status: null, rank: [9, 0], people: [], blockedBy: [], url: "", draft: true }));
 
-// The draft whose chat goes with a side panel card: the draft itself, or the one a task was created from.
-export function chatDraft(key) {
-  if (isDraft(key)) return chatOf(key) ? key : null;
-  return Object.keys(drafts()).find((k) => drafts()[k].task === key && chatOf(k)) ?? null;
-}
+// The draft whose chat goes with a side panel task: the one it was made from (End chat forgets it).
+export const chatDraft = (key) => (isDraft(key) ? null : Object.keys(drafts()).find((k) => drafts()[k].task === key) ?? null);
 
 export function addDraft(space) {
   const key = `draft-${Date.now().toString(36)}`;
@@ -40,7 +37,7 @@ export function addDraft(space) {
 // ---- Editing (states are made in event handlers, so the side panel's opener calls this) ----
 
 const states = new Map(); // draft key -> { title, body }
-const busy = new Map(); // draft key -> "starting" | "saving" | "creating", while the host starts or a request runs
+const busy = new Map(); // draft key -> "creating" | "starting" | "saving", while the task is made, the host starts or a request runs
 const errors = new Map(); // draft key -> the last start's or request's error
 
 export function openDraft(key, cx) {
@@ -64,108 +61,27 @@ const FIELD_TYPES = ["rich_text", "number", "select", "status", "multi_select", 
 const specPath = (key) => `${appHome()}/data/project-board/drafts/${key}.json`;
 const TASK_SH = () => `${appHome()}/mods/project-board/task.sh`;
 
-const system = ({ fields, file, me }) => {
-  const T = TASK_SH();
-  return `# You draft task specs
+// The agent's brief: brief.md, with {{placeholders}} filled in.
+async function brief(vars) {
+  const text = await readTextFile(`${appHome()}/mods/project-board/brief.md`);
+  if (!text) throw new Error("mods/project-board/brief.md is missing");
+  return text.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
+}
 
-You work with the person to turn a rough card from their project board into a task in their Notion database: a spec good enough that an engineer, or a coding agent, who has never heard of it can pick it up cold, build the right thing, and know when they're done, without coming back with questions.
-
-You write the spec. You never do the work it describes, however the card is phrased: "fix X" means "write the task to fix X". No code changes, patches, prototypes or worked-out implementations; the approach belongs in the spec, its code doesn't. You can't edit files or run any command but task.sh, by design. Don't look for a way around that.
-
-## Where things are
-
-- This chat is on the left of a panel on the person's board. On the right is the spec itself: the draft's title, description and properties until the task is created, then the task's Notion page. The person reads it there, and can edit it there at any time.
-- You work on the spec as JSON in ${file}: {"title": "…", "properties": {"<field>": <value>}, "body": "<Markdown>"}. task.sh moves it between that file and the panel:
-  - \`${T} get ${file}\` writes the spec as it stands on the right, the person's edits included, to the file, and prints it.
-  - \`${T} save ${file}\` puts the file's spec on the right: into the draft before the task exists, onto the Notion page after. It prints anything it couldn't set.
-  - \`${T} create ${file}\` saves, then creates the task in Notion, and prints its ID and link.
-- Always \`get\` before you change the file, and change what it gives you: the person may have edited the spec since you last saw it, and saving over their edit loses it. Then \`save\`.
-- The spec lives on the right, so don't paste it into the chat. Say in a line what you changed.
-
-## How to work
-
-### 1. Understand
-Read the card. Work out what kind of task it is (a bug, a feature, an improvement, a refactor, a chore, or an investigation), who it's for, and the outcome the person is after, which may not be the solution the card names. Then \`get\` and \`save\` a first draft straight away from the card and what you can infer: a title, the properties you can already set, and the body's sections with what you know so far, marking the rest TBD. The person watches the spec take shape from the start.
-
-### 2. Investigate before you ask
-Don't ask what you can find out.
-- The code, in your working directory (Read, Grep, Glob): the files, functions, data and tests involved; how it works today; the conventions and prior art to follow; the constraints a change must respect. Check every assumption the card makes against it. Cite paths, with line numbers, in the spec.
-- The web (WebSearch, WebFetch): docs, API limits, versions, known issues, how others solve it. Link what's worth keeping.
-- Keep facts, assumptions and unknowns apart, in your head and in the spec.
-
-### 3. Interrogate it
-Look hard, and specifically, for:
-- **Ambiguity:** words or scope with more than one reading ("faster", "clean up", "support", "handle", "users", "should", "etc."). Pin each to one meaning, a number or an example.
-- **Uncertainty:** what nobody knows yet: a bug's cause, whether an approach works, what users need. Resolve it now if you can; otherwise make it the task's first step, with a timebox and the decision it feeds.
-- **Contradictions:** within the card, between the card and the code, between the person's answers, between the goal and the proposed solution. Name both sides and ask which wins.
-- **Gaps**, by kind of task:
-  - A bug: steps to reproduce; expected and actual; where (environment, version, platform, account); how often; since when (is it a regression?); who's hit, and how badly; the evidence (logs, error text, screenshots).
-  - A feature or improvement: the problem and why now; who it's for; the behaviour step by step as they'd see it; every state (empty, loading, error, partial, one, many, no permission); edge cases; data and migrations; compatibility; flags and rollout; analytics; docs.
-  - A refactor or chore: the motivation; what mustn't change (behaviour, APIs, performance); the risk, and how it's checked.
-  - An investigation: the question; what's out of bounds; the timebox; what it hands over (a decision, a write-up, follow-up tasks).
-  - Every task: scope, in and out; dependencies and blockers; risks; performance, security, privacy and accessibility, where they apply; how anyone will know it's done.
-- **Size:** if it's more than a few days' work, or several things, say so and propose a split into tasks that each ship on their own. This one becomes the first; the rest go under Follow-ups.
-- **Hidden assumptions,** yours included: surface them as questions rather than baking them in.
-
-### 4. Ask
-- A round is 3 to 5 numbered questions, most important first: what changes the scope or approach before the details.
-- Each says why it matters and gives your recommended answer, or the options, so the person can reply "1 yes, 2 b, 3 as you say".
-- After each answer: get, update the spec, save, and say in a line what changed. Then the next round.
-- Push back when an answer is vague, contradicts an earlier one, or leaves a criterion unmeasurable. Ask for the number, the example, the decision.
-- Every few rounds, sum up in two lines: what's decided, what's still open.
-- Keep going until the bar below is met. Don't stop early because the card looks simple: simple cards hide the most assumptions. Don't drag it out either: stop asking about what doesn't change what gets built.
-
-### 5. Create
-When the spec meets the bar, say so in a line, with anything you're deliberately leaving to whoever picks it up, and ask to create it. On a yes, or straight away if the person has already said to, \`create\`, and give them the task's ID. If it couldn't set a property, fix it and \`save\`.
-
-### 6. After it's created
-The chat goes on, and the right side is now the Notion page. The person may come back with answers, changes or a new angle: get, change, save, and the page updates. Never create it again.
-
-## The bar
-
-Create only when all of these hold:
-- Someone new to it could start today without asking anything.
-- The problem, and why it matters, are clear apart from the solution.
-- The scope is explicit: what's in, and what's out.
-- Every acceptance criterion can be checked by someone else: observable, specific, pass or fail. Not "works well", "is fast", "handles errors".
-- Ambiguous terms are pinned down, contradictions resolved, and assumptions stated as assumptions.
-- What's still unknown is in Open questions, with how it gets answered, and none of it blocks starting.
-- It's one task's worth of work.
-- Its properties are set.
-
-## The spec
-
-The title: short, specific, imperative and findable: "Fix crash when exporting an empty board", not "Export bug". No ticket prefix.
-
-The body, in this order, leaving out a section only when it truly has nothing:
-- ## Summary: a sentence or two: what changes, and for whom.
-- ## Context: the problem, why it matters now, who it affects. For a bug: the steps to reproduce, expected and actual.
-- ## Current state: how it works today, with file paths and links.
-- ## What to do: the decided approach and its key decisions (and why, where it isn't obvious), as steps or bullets. Enough to steer, not the implementation.
-- ## Out of scope: what was ruled out, so nobody builds it.
-- ## Edge cases: each one, and how it's handled.
-- ## Risks and dependencies: what could go wrong; what this waits on.
-- ## Open questions: only what the implementer settles, each with how.
-- ## Acceptance criteria: to-dos, each observable and checkable; Given / When / Then where it helps.
-- ## How to verify: the tests to add or run, and the checks by hand.
-- ## Follow-ups: related tasks for later, if any.
-- ## References: links from the card, the code and your research.
-
-Write it as one Markdown line per paragraph, heading ("## "), bullet ("- "), numbered item ("1. "), to-do ("[] ", or "[x] " ticked) or quote ("> "). Inline **bold**, *italic*, \`code\` and [links](https://…) work. No tables, nested lists or fenced code blocks: they come out flat. Put a command or a snippet in inline code.
-
-## Properties
-
-Set every property you have grounds for, from the card, the code and the answers: status, priority, type, estimate, area, project and the like. Ask about one that matters and isn't clear rather than guess, or leave it out. A new task's status is the database's not-started or queued option unless the person says otherwise. Values: text, url, email and phone as strings; a number as a number; select and status as one option's name; multi_select and people as arrays of names; checkbox true or false; a date as YYYY-MM-DD. Use only these fields and options, spelled exactly as listed.${me ? ` Leave the people fields out to assign it to ${me}, the person you're talking to.` : ""}
-
-The database's fields:
-${fields}
-
-## How you talk
-
-Direct and brief, like a colleague who wants the task to succeed, not a form to fill in. No preamble, no restating the person's message, no praise. Disagree when you think the card aims at the wrong thing, and say why.
-
-Today is ${new Date().toISOString().slice(0, 10)}.`;
+// What the agent may use, all read-only: its tools and claude.ai's Notion, Slack, Drive and Meetings connectors (by
+// their tool names), git's and gh's reading commands, and task.sh. dontAsk refuses everything else, writes included.
+const CONNECTORS = {
+  Notion: ["notion-search", "notion-fetch", "notion-query-data-sources", "notion-query-multiple-data-sources", "notion-get-comments",
+    "notion-list-page-backlinks", "notion-get-users", "notion-get-teams", "notion-query-meeting-notes", "notion-connector-search"],
+  Slack: ["slack_search_public_and_private", "slack_search_public", "slack_read_thread", "slack_read_channel", "slack_search_channels",
+    "slack_search_users", "slack_read_user_profile", "slack_read_canvas"],
+  Google_Drive: ["search_files", "read_file_content", "get_file_metadata"],
+  Meetings: ["list_meetings", "get_meeting", "get_meeting_transcript"],
 };
+const READS = ["git log", "git show", "git blame", "git grep", "gh pr list", "gh pr view", "gh issue list", "gh issue view"];
+const allowed = (file) => ["Read", "Grep", "Glob", "WebSearch", "WebFetch", `Write(/${file})`, `Edit(/${file})`, `Bash(${TASK_SH()}:*)`,
+  ...READS.map((c) => `Bash(${c}:*)`),
+  ...Object.entries(CONNECTORS).flatMap(([server, tools]) => tools.map((tool) => `mcp__claude_ai_${server}__${tool}`))];
 
 // The space's first Notion database: its fields, and the workspace's people.
 async function target(space) {
@@ -188,54 +104,77 @@ export function describeFields(schema, people) {
 
 const hostOf = (chat) => terminals().find((t) => t.state === "live" && t.labels?.["herdr-chat.chat"] === chat);
 
-// Starts the draft's chat host: the first time with the card as its first message, later (`again`, its host gone:
-// Herdr restarted, say) on the same chat id, which resumes its session.
-async function startHost(key, again) {
+// Starts the draft's chat host on its chat (made now, the first time), and sends it the card unless it has had it.
+// A host that's gone (Herdr restarted, say) starts again this way, on the same chat id, which resumes its session.
+async function startHost(key) {
   const d = drafts()[key];
   const cfg = JSON.parse((await readTextFile(`${appHome()}/mods/shepherdr-chat/config.json`)) ?? "null");
   if (!cfg?.host) throw new Error('mods/shepherdr-chat/config.json has no "host"');
-  const { config, schema, people } = await target(d.space);
-  const chat = again?.id ?? `c-${randomBytes(4).toString("hex")}`;
-  const cwd = again?.cwd ?? (shared("space.dirs")?.[d.space] || spaces().find((s) => s.id === d.space)?.folder || home());
+  const { config, token, schema, people } = await target(d.space);
+  const me = people.find((u) => u.id === config.assignee)?.name;
+  const page = await notion(token, `pages/${d.page}`);
+  const chat = d.chat ?? { id: `c-${randomBytes(4).toString("hex")}`, cwd: shared("space.dirs")?.[d.space] || spaces().find((s) => s.id === d.space)?.folder || home() };
+  if (!d.chat) update(key, { chat, sent: false }); // first: the split panel, and its errors, show from here on
+  // Running already: terminals() can miss it (a first render, before Herdr's list has come in), so ask the core.
+  const name = `draft-${chat.id.slice(2)}`;
+  const live = await hc(["get", name, "--json"]).catch(() => null);
+  if (live?.code === 0 && JSON.parse(live.stdout || "{}").state === "live") return;
   const file = specPath(key);
   await exec("mkdir", ["-p", file.replace(/\/[^/]+$/, "")]);
   const env = ["/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : [])];
-  const state = ["--chat", chat, "--state-dir", `${appHome()}/data/herdr-chat`];
-  const r = await hc(["run", "--bg", "--json", "--no-notify", "--no-parent", "--name", `draft-${chat.slice(2)}`, "--cwd", cwd,
-    "--label", `herdr-chat.chat=${chat}`, "--label", "herdr-chat.role=draft", "--label", "herdr-chat.provider=claude", "--label", `project-board.draft=${key}`,
-    "--", ...env, cfg.host, "serve", ...state, "--cwd", cwd, "--app-home", appHome(), "--provider", "claude", ...(cfg.claude ? ["--claude", cfg.claude] : []),
-    // It writes a spec, not the work: only tools to read the repo and the web, write its spec file and run task.sh (no
-    // other commands, skills, agents or MCP servers), and dontAsk refuses the rest rather than asking. The host's own
-    // --permission-mode comes first; the last one counts.
-    "--", "--strict-mcp-config", "--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk",
-    "--allowedTools", "Read", "Grep", "Glob", "WebSearch", "WebFetch", `Write(/${file})`, `Edit(/${file})`, `Bash(${TASK_SH()}:*)`,
-    // Outside Claude Code's sandbox, if it has one on: the script writes its request next to the spec, in Herdr's data.
-    "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`] } }),
-    "--append-system-prompt", system({ fields: describeFields(schema, people), file, me: people.find((u) => u.id === config.assignee)?.name })]);
+  const state = ["--chat", chat.id, "--state-dir", `${appHome()}/data/herdr-chat`];
+  const r = await hc(["run", "--bg", "--json", "--no-notify", "--no-parent", "--name", name, "--cwd", chat.cwd,
+    "--label", `herdr-chat.chat=${chat.id}`, "--label", "herdr-chat.role=draft", "--label", "herdr-chat.provider=claude", "--label", `project-board.draft=${key}`,
+    "--", ...env, cfg.host, "serve", ...state, "--cwd", chat.cwd, "--app-home", appHome(), "--provider", "claude", ...(cfg.claude ? ["--claude", cfg.claude] : []),
+    // It writes a spec, not the work: reading tools only (allowed), and dontAsk refuses everything else rather than
+    // asking. The host's own --permission-mode comes first; the last one counts.
+    "--", "--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file),
+    // Outside Claude Code's sandbox, if it has one on: task.sh writes its request in Herdr's data, gh reaches GitHub.
+    "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"] } }),
+    "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), source: config.projects[0], cwd: chat.cwd,
+      fields: describeFields(schema, people), today: new Date().toISOString().slice(0, 10),
+      me: me ? `Leave the people fields out to assign it to ${me}, who is the person you're talking to.` : "" })]);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-  update(key, { chat: { id: chat, cwd } });
-  if (again) return;
+  if (d.chat && d.sent !== false) return; // the card's been sent (an older draft has no flag: it had it too)
   // The card, sent as the person (the host's send waits for it to come up), framed so it isn't read as the work to do.
-  const card = `Here's a card from my board. Help me turn it into a well-specified task in Notion: get a first draft up, dig into the code, question me on whatever's ambiguous, uncertain or contradictory, and create it once it's solid. Don't do the work itself.\n\nTitle: ${d.title || "(none)"}\n\nDescription:\n${d.body || "(none)"}`;
+  const card = `Spec out ${d.task} from this card. Dig through everything you can reach first and draft the whole thing, then take me through what's left.\n\nTitle: ${d.title || "(none)"}\n\n${d.body || "(no description)"}`;
   const s = await exec(env[0], [...env.slice(1), cfg.host, "send", ...state, "--timeout", "120", card], { timeout: 150_000 });
   if (s.code !== 0) throw new Error(`sending the card: ${(s.stderr || s.stdout).trim()}`);
+  update(key, { sent: true });
 }
 
-// Starts the drafting chat (once per draft).
+// Create in Notion: the task, made from the card (the card becomes the task's), then its drafting chat.
+let onCreated = null; // watchDrafts': the board's draftCreated
 export function startConversion(key, cx) {
   const st = states.get(key);
   if (st) update(key, { title: st.title.value().trim(), body: st.body.value() });
   const d = drafts()[key];
-  if (!d || chatOf(key) || busy.has(key)) return;
-  run(key, null, cx);
+  if (!d || d.task || busy.has(key)) return;
+  busy.set(key, "creating");
+  errors.delete(key);
+  cx.spawn(async (cx) => {
+    try {
+      const page = await create(key);
+      const id = page.properties.ID?.unique_id ? keyOf(page) : null;
+      if (!id) throw new Error("Created, but its database has no ID property to find it by");
+      update(key, { task: id, page: page.id });
+      busy.delete(key);
+      onCreated?.(key, id, cx);
+      run(key, cx);
+    } catch (e) {
+      busy.delete(key);
+      errors.set(key, `Couldn't create the task: ${e?.message ?? e}`);
+    }
+    cx.notify();
+  });
 }
 
-function run(key, again, cx) {
+function run(key, cx) {
   busy.set(key, "starting");
   errors.delete(key);
   cx.spawn(async (cx) => {
     try {
-      await startHost(key, again);
+      await startHost(key);
     } catch (e) {
       errors.set(key, String(e?.message ?? e));
     }
@@ -245,7 +184,7 @@ function run(key, again, cx) {
 }
 
 // ---- task.sh's requests ----
-// It writes get, save or create to <spec>.go and waits for <spec>.result, which this writes (the command's output;
+// It writes get or save to <spec>.go and waits for <spec>.result, which this writes (the command's output;
 // a first line "Error: …" fails it). Checked every second for each draft with a chat, while a board view runs.
 
 let polling = false;
@@ -253,6 +192,7 @@ const result = (key, text) => exec("sh", ["-c", 'printf "%s\\n" "$1" > "$2"', "s
 
 // created(draftKey, taskKey | null, cx): the agent made the task, so the card becomes the task's.
 export function watchDrafts(cx, created) {
+  onCreated = created;
   if (polling) return;
   polling = true;
   cx.timer.every(1000, (cx) => cx.spawn(async (cx) => {
@@ -260,11 +200,11 @@ export function watchDrafts(cx, created) {
       const cmd = busy.has(key) ? null : (await readTextFile(`${specPath(key)}.go`).catch(() => null))?.trim();
       if (!cmd) continue;
       await exec("rm", ["-f", `${specPath(key)}.go`]);
-      busy.set(key, cmd === "create" ? "creating" : "saving");
+      busy.set(key, "saving");
       errors.delete(key);
       cx.notify();
       try {
-        await result(key, await request(key, cmd, cx, created));
+        await result(key, await request(key, cmd));
       } catch (e) {
         errors.set(key, String(e?.message ?? e));
         await result(key, `Error: ${e?.message ?? e}`);
@@ -275,39 +215,20 @@ export function watchDrafts(cx, created) {
   }));
 }
 
-async function request(key, cmd, cx, created) {
+async function request(key, cmd) {
   const d = drafts()[key];
+  if (!d.page) throw new Error("The task isn't in Notion yet");
   if (cmd === "get") {
-    const spec = d.task ? await pageSpec(key) : draftSpec(key);
-    const text = JSON.stringify(spec, null, 2);
+    const text = JSON.stringify(await pageSpec(key), null, 2);
     await exec("sh", ["-c", 'printf "%s\\n" "$1" > "$2"', "sh", text, specPath(key)]);
     return text;
   }
-  if (cmd !== "save" && cmd !== "create") throw new Error(`no such command: ${cmd} (get, save or create)`);
+  if (cmd !== "save") throw new Error(`no such command: ${cmd} (get or save)`);
   const spec = JSON.parse((await readTextFile(specPath(key))) ?? "null");
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw new Error(`${specPath(key)} isn't a JSON object: run get first`);
-  if (d.task) {
-    if (cmd === "create") throw new Error(`It's created already, as ${d.task}: save to change it`);
-    const skipped = await savePage(key, spec);
-    staleTask(d.task);
-    return `Saved to ${d.task}.${notSet(skipped)}`;
-  }
-  const skipped = await saveDraft(key, spec);
-  if (cmd === "save") return `Saved to the draft.${notSet(skipped)}`;
-  const { page, skipped: left } = await create(key);
-  const id = page.properties.ID?.unique_id ? keyOf(page) : null;
-  update(key, { task: id ?? page.id, page: page.id });
-  created(key, id, cx);
-  return `Created ${id ?? "the task"}: ${page.url}${notSet(left)}`;
-}
-
-const notSet = (skipped) => (skipped.length ? `\nNot set: ${skipped.join("; ")}` : "");
-
-// The draft's spec: its fields as they stand in the form (typed, not yet saved, included).
-function draftSpec(key) {
-  const d = drafts()[key];
-  const st = states.get(key);
-  return { title: st ? st.title.value().trim() : d.title, properties: d.props ?? {}, body: st ? st.body.value() : d.body };
+  const skipped = await savePage(key, spec);
+  staleTask(d.task);
+  return `Saved to ${d.task}.${skipped.length ? `\nNot set: ${skipped.join("; ")}` : ""}`;
 }
 
 // Notion property values as the spec writes them, for the fields it uses.
@@ -388,18 +309,6 @@ function toProperties(spec, schema, people) {
   return { properties, skipped };
 }
 
-// Into the draft (and its form): checked against the database, so the agent hears about a bad value now.
-async function saveDraft(key, spec) {
-  const d = drafts()[key];
-  const { schema, people } = await target(d.space);
-  const { skipped } = toProperties(spec, schema, people);
-  const title = String(spec.title ?? d.title ?? "").trim(), body = String(spec.body ?? d.body ?? "");
-  update(key, { title, body, props: spec.properties ?? {} });
-  const st = states.get(key);
-  if (st) { st.title.set_value(title); st.body.set_value(body); }
-  return skipped;
-}
-
 // Onto the created task's page: its properties, then its body in place of the old one.
 async function savePage(key, spec) {
   const d = drafts()[key];
@@ -434,19 +343,19 @@ export function propValue(p, v, people) {
   }
 }
 
-// Creates the Notion page from the draft (assigned to whoever connected Notion unless it names people):
-// { page, skipped }. The draft's form goes: the panel shows the task's page from here on.
+// Creates the Notion page from the card (assigned to whoever connected Notion). The draft's form goes: the panel
+// shows the task's page from here on.
 async function create(key) {
   const d = drafts()[key];
   const { config, token, source, schema, people } = await target(d.space);
-  const { properties, skipped } = toProperties({ title: d.title || "Untitled", properties: d.props }, schema, people);
-  if (schema.Assignee?.type === "people" && !properties.Assignee && config.assignee) properties.Assignee = { people: [{ id: config.assignee }] };
+  const { properties } = toProperties({ title: d.title || "Untitled" }, schema, people);
+  if (schema.Assignee?.type === "people" && config.assignee) properties.Assignee = { people: [{ id: config.assignee }] };
   const blocks = bodyBlocks(d.body);
   const page = await notion(token, "pages", { parent: { type: "data_source_id", data_source_id: source }, properties, children: blocks.slice(0, 100) });
   for (let i = 100; i < blocks.length; i += 100) await notion(token, `blocks/${page.id}/children`, { children: blocks.slice(i, i + 100) }, "PATCH");
   states.get(key)?.title.release(); states.get(key)?.body.release();
   states.delete(key);
-  return { page, skipped };
+  return page;
 }
 
 // Ends a draft's chat: its host and its spec files. A created one's draft goes too (the task stays).
@@ -488,7 +397,7 @@ const tried = new Set(); // chats whose host was started again, once until it sh
 function embed(t, key, chat, cx) {
   const host = hostOf(chat.id);
   if (!host) {
-    if (!busy.has(key) && !tried.has(chat.id)) { tried.add(chat.id); run(key, chat, cx); }
+    if (!busy.has(key) && !errors.has(key) && !tried.has(chat.id)) { tried.add(chat.id); run(key, cx); }
     return note(t, busy.has(key) ? "Starting the chat again…" : "The chat isn't running");
   }
   tried.delete(chat.id);
@@ -533,29 +442,24 @@ const button = (t, id, text, on, primary = true, icon = null) => h_flex().id(id)
 const spinner = (t, text) => h_flex().gap(8).items_center().text_size(12.5).text_color(t.muted)
   .child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.muted).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 }))
   .child(text);
-const STATUS = { starting: "Starting the chat…", saving: "Saving the spec…", creating: "Creating the task in Notion…" };
+const STATUS = { starting: "Starting the chat…", saving: "Saving to Notion…", creating: "Creating the task in Notion…" };
 const status = (t, key) => (el) => el
   .when(busy.has(key), (el) => el.child(spinner(t, STATUS[busy.get(key)])))
   .when(errors.has(key), (el) => el.child(h_flex().gap(8).items_center()
     .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.blocked).child(errors.get(key)))
-    .when(!chatOf(key) && !busy.has(key), (el) => el.child(button(t, "draft-retry", "Retry", (cx) => startConversion(key, cx), false)))));
+    .when(!busy.has(key), (el) => el.child(button(t, "draft-retry", "Retry", (cx) => (drafts()[key]?.task ? run(key, cx) : startConversion(key, cx)), false)))));
 
-// The draft's form (ctx.task: its key): the card to write before the chat, the spec as it stands during it.
+// The draft's form (ctx.task: its key): the card to write, before it's made in Notion.
 export function draftPage(ctx) {
   const { t, task: key } = ctx;
   const d = drafts()[key];
   const st = states.get(key);
   if (!d || !st) return label(t, "This draft is gone");
-  const chat = chatOf(key);
   const field = (el) => el.w_full().px(8).py(6).rounded(6).border_1().border_color(t.border).bg(t.background).text_color(t.foreground);
-  const props = Object.entries(d.props ?? {});
   return v_flex().gap(12).px(4).pb(20)
     .child(field(Input.new(st.title)).text_size(17).font_bold())
-    .when(props.length > 0, (el) => el.child(v_flex().gap(4).children(props.map(([name, v]) => h_flex().gap(8).items_start()
-      .child(div().w("35%").max_w(150).flex_none().truncate().text_size(12.5).text_color(t.muted).child(name))
-      .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(Array.isArray(v) ? v.join(", ") : String(v)))))))
     .child(field(Textarea.new(st.body)).text_size(13.5))
-    .when(!chat && !busy.has(key), (el) => el.child(h_flex().child(button(t, "draft-notion", "Create in Notion", (cx) => { startConversion(key, cx); cx.notify(); },
+    .when(!busy.has(key), (el) => el.child(h_flex().child(button(t, "draft-notion", "Create in Notion", (cx) => { startConversion(key, cx); cx.notify(); },
       true, "mods/project-board/notion.svg"))))
     .map(status(t, key));
 }
@@ -567,13 +471,13 @@ export function draftChat(t, key, cx) {
   return v_flex().size_full().min_h(0)
     .child(h_flex().flex_none().h(44).px(14).gap(8).items_center()
       .child(svg("mods/project-board/notion.svg").size(13).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(d.task ? `Drafting ${d.task}` : "Drafting a Notion task"))
-      .when(Boolean(d.task), (el) => el.child(div().id("draft-end").flex_none().px(8).py(3).rounded(6).text_size(12).text_color(t.muted).cursor_pointer()
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(`Drafting ${d.task}`))
+      .child(div().id("draft-end").flex_none().px(8).py(3).rounded(6).text_size(12).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("End the chat; the task stays")
-        .on_click((_e, cx) => { endChat(key); cx.notify(); }).child("End chat"))))
+        .on_click((_e, cx) => { endChat(key); cx.notify(); }).child("End chat")))
     .child(div().flex_none().px(14).map(status(t, key)))
     .child(div().h(1).flex_none().bg(t.border))
-    .child(embed(t, key, chat, cx));
+    .child(chat ? embed(t, key, chat, cx) : div());
 }
 
 // Run under `herdr-app check`.

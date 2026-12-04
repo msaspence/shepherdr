@@ -20,6 +20,7 @@ const NEW_CARD_H = 150; // a new card's height before it has been measured
 const GAP = 24;
 const SIDE_W_KEY = "project-board.side-w"; // the task side panel's width, dragged by its left edge
 const SPLIT_W_KEY = "project-board.split-w"; // its width while split around a draft's chat (draft.js)
+const SPLIT_RIGHT_KEY = "project-board.split-right"; // the split's right side (the task) as a share of its width, dragged by the divider
 const REMOVED_KEY = "project-board.removed"; // task key -> true: taken off the board by hand, kept off
 const NOTES_KEY = "project-board.notes"; // note key -> { space, x, y, text }: text written on the board (the text tool)
 const NOTE_W = 440; // a note's widest, before its text wraps
@@ -629,10 +630,17 @@ export default class ProjectBoard extends View {
           const w = Math.round(Math.min(W - 120, Math.max(this.sideDrag === "split" ? 640 : 320, W - e.local_position.x)));
           if (this.sideDrag === "split") this.splitW = w; else this.sideW = w;
           this.sideShown = w;
+          if (this.sideDrag === "divider") {
+            const w = this.sideShown ?? 1;
+            this.splitRight = Math.min(w - 320, Math.max(320, W - e.local_position.x)) / w;
+            return cx.notify();
+          }
           cx.notify();
         })
         .on_mouse_up("left", (_e, cx) => {
-          if (this.sideDrag === "split") setShared(SPLIT_W_KEY, this.splitW); else setShared(SIDE_W_KEY, this.sideW);
+          if (this.sideDrag === "divider") setShared(SPLIT_RIGHT_KEY, this.splitRight);
+          else if (this.sideDrag === "split") setShared(SPLIT_W_KEY, this.splitW);
+          else setShared(SIDE_W_KEY, this.sideW);
           this.sideDrag = false;
           cx.notify();
         }));
@@ -652,7 +660,7 @@ export default class ProjectBoard extends View {
       cx.timer.after(16, (cx) => cx.notify());
     } else this.sideShown = target;
     const w = Math.round(this.sideShown);
-    const right = draft ? Math.max(360, Math.round(w * 0.45)) : w;
+    const right = draft ? Math.round(Math.min(w - 320, Math.max(320, w * (this.splitRight ??= shared(SPLIT_RIGHT_KEY) ?? 0.45)))) : w;
     const ctx = { t, cx, task: key, space: this.space, state, width: right, split: false, show: () => {},
       scrollToEnd: () => this.sideScroll.scroll_to_item(2) }; // the spacer after the page
     const page = v_flex().id("side-body").h_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
@@ -664,7 +672,11 @@ export default class ProjectBoard extends View {
       // Its fields and buttons get presses first; the cards and notes under it don't (they'd select, and take the keyboard).
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
-      .when(Boolean(draft), (el) => el.child(div().flex_1().min_w(0).h_full().child(draftChat(t, draft, cx))).child(div().w(1).h_full().flex_none().bg(t.border)))
+      .when(Boolean(draft), (el) => el.child(div().flex_1().min_w(0).h_full().child(draftChat(t, draft, cx)))
+        // The divider: a 1px line, dragged by a wider strip over it (the move and release are the board's, as the edge's).
+        .child(div().relative().w(1).h_full().flex_none().bg(this.sideDrag === "divider" ? t.accent : t.border)
+          .child(div().id("side-divider").absolute().top(0).bottom(0).left(-3).w(7).cursor_col_resize()
+            .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = "divider"; cx.notify(); }))))
       .child(page)
       // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
       .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
