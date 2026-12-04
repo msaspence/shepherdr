@@ -383,6 +383,67 @@ export function expandButtons({ s, e, up, down }) {
   ];
 }
 
+// An absolute path with its . and .. parts worked out.
+export const resolvePath = (p) => "/" + p.split("/").reduce((out, s) => (s === ".." ? out.slice(0, -1) : !s || s === "." ? out : [...out, s]), []).join("/");
+// A link's file, absolute: relative to the shown file at `path`, or from the repo `root` with a leading /; null for a web
+// address or an anchor in the same file. Its #anchor is dropped.
+export function docPath(href, root, path) {
+  const h = (href ?? "").replace(/^<|>$/g, ""), raw = h.replace(/[#?].*$/, "");
+  if (!raw || !root || !path || /^[a-z][\w+.-]*:/i.test(h)) return null;
+  let p = raw;
+  try { p = decodeURIComponent(raw); } catch {} // a stray %
+  return resolvePath(p.startsWith("/") ? root + p : `${root}/${path.replace(/[^/]*$/, "")}${p}`);
+}
+
+// A preview line as TextView draws it, near enough to place its links: its block ("list", "quote" or null; a heading:
+// null, not placed) and its text as runs { s, mono, bold, href } with the Markdown marks taken out.
+export function mdRuns(text) {
+  let s = text, block = null, m;
+  if (/^#{1,6}\s/.test(s)) return null;
+  if ((m = /^(>\s?)+/.exec(s))) { block = "quote"; s = s.slice(m[0].length); }
+  if ((m = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/.exec(s))) { block = "list"; s = s.slice(m[0].length); }
+  const runs = [];
+  let bold = false, at = 0;
+  const push = (str, o = {}) => { if (str) runs.push({ s: str, bold, ...o }); };
+  const plain = (str) => push(str.replace(/\*/g, "")); // single emphasis marks
+  for (const x of s.matchAll(/(`+)([\s\S]*?)\1|(!?)\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)|<(https?:[^>\s]+)>|\*\*|__|\\(.)/g)) {
+    plain(s.slice(at, x.index));
+    if (x[1]) push(x[2], { mono: true });
+    else if (x[4] != null) { if (!x[3]) push(x[4].replace(/\*\*|__|`/g, ""), { href: x[5] }); }
+    else if (x[6] || x[7]) push(x[6] || x[7]);
+    else bold = !bold;
+    at = x.index + x[0].length;
+  }
+  plain(s.slice(at));
+  return { block, runs };
+}
+
+// Where a line's links fall when it wraps at `width` (greedy, between words, as text wraps): [{ href, line, x0, x1 }].
+// `w(ch, run)`: a character's width.
+export function linkBoxes(runs, width, w) {
+  const chars = runs.flatMap((r) => [...r.s].map((ch) => ({ ch, w: w(ch, r), href: r.href })));
+  const out = [];
+  let x = 0, line = 0;
+  for (let i = 0; i < chars.length;) {
+    let j = i, k;
+    while (j < chars.length && chars[j].ch !== " ") j++;
+    for (k = j; k < chars.length && chars[k].ch === " ";) k++;
+    const word = chars.slice(i, j).reduce((n, c) => n + c.w, 0);
+    if (x > 0 && x + word > width) { line++; x = 0; }
+    for (let n = i; n < k; n++) {
+      const c = chars[n], last = out[out.length - 1];
+      if (c.href && last?.href === c.href && last.line === line && last.x1 === x) last.x1 = x + c.w;
+      else if (c.href) out.push({ href: c.href, line, x0: x, x1: x + c.w });
+      x += c.w;
+    }
+    i = k;
+  }
+  return out;
+}
+// The preview font's character widths (measured: diffBody's probe), by font: { [ch]: px }.
+const CHAR_W = {};
+const PROBE = Array.from({ length: 95 }, (_, k) => String.fromCharCode(32 + k));
+
 // A text selection's ends, first to last: [{ i, c }, { i, c }].
 const WORD = /[\w$]/;
 const ordered = ({ a, b }) => (a.i < b.i || (a.i === b.i && a.c <= b.c) ? [a, b] : [b, a]);
@@ -409,8 +470,10 @@ class Changes {
     return !this.options.length || has(s) ? s : has("base") ? "base" : this.options[0].id;
   }
   set scope(v) { this.prefs.scopePick = v; }
-  // "unified" or "split"; "preview" for a Markdown file while prefs.preview is on (unified rows, drawn as Markdown).
-  get mode() { return this.prefs.preview && isMarkdown(this.diffPath) ? "preview" : this.prefs.mode ?? "unified"; }
+  // md: a Markdown file while prefs.preview is on, its lines drawn as Markdown. mode: "unified" or "split"; "preview"
+  // for md unified (md side by side stays "split", so it pairs and picks lines as split does).
+  get md() { return Boolean(this.prefs.preview) && isMarkdown(this.diffPath); }
+  get mode() { const m = this.prefs.mode ?? "unified"; return this.md && m !== "split" ? "preview" : m; }
   set mode(v) { this.prefs.mode = v; }
 
   // Puts the keyboard in the search box; its input is made the first time (in an event handler or a key command).
@@ -759,7 +822,7 @@ class Changes {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => { this.mode = sideBySide ? "unified" : "split"; cx.notify(); })
       .child(svg(ICON(sideBySide ? "rows" : "columns")).size(14));
-    const preview = this.mode === "preview";
+    const preview = this.md;
     const previewBtn = div().id("changes-preview").size(24).flex_none().flex().items_center().justify_center()
       .rounded(6).cursor_pointer().tooltip(preview ? "Show the source" : "Preview the Markdown")
       .when(preview, (e) => e.bg(t.selected).text_color(t.foreground)).when(!preview, (e) => e.text_color(t.muted))
@@ -779,7 +842,7 @@ class Changes {
         .justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open in VS Code at the first change")
         .on_click(() => this.openInVSCode(file.path)).child(svg(ICON("vscode")).size(14))))
       .when(isMarkdown(file?.path), (el) => el.child(previewBtn))
-      .when(!preview, (el) => el.child(modeBtn));
+      .child(modeBtn);
     if (!file) return v_flex().flex_1().min_h(0).child(bar)
       .child(div().p(12).text_size(12).text_color(t.dim).child(this.files.length ? "Select a file to see its changes" : ""));
 
@@ -883,29 +946,44 @@ class Changes {
     // `h`: its measured height, in the list. The change bar and the number's box fill the row (h_full), which needs a
     // definite height; the measured copy (h null) takes its text's. The number sits on the first line (lineKey), so a
     // one-line row's is centred.
-    const previewRow = (r, i, h = null, idp = "changes-md") => {
+    // `side`: side by side, its "left" or "right" half (numbered as split's are).
+    const previewRow = (r, i, h = null, idp = "changes-md", side = null) => {
       if (r.kind === "@" || r.kind === "") return hunk(r);
-      const line = h != null && lineKey(r) && this.measured?.h[lineKey(r)];
-      return tint(h_flex().w_full().min_h(height).when(h != null, (e) => e.h(h).overflow_hidden()).items_stretch().gap(7).pl(2),
-        r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind)
-        .child(num(r.number ?? r.old, r.number != null ? "new" : "old", i, line ? Math.min(line, h) : null))
+      const line = h != null && lineKey(r) && (this.measured?.h[lineKey(r)] ?? this.measured?.was?.[lineKey(r)]);
+      const [n, ns] = side === "left" ? [r.old, "old"] : side === "right" ? [r.number, "new"] : [r.number ?? r.old, r.number != null ? "new" : "old"];
+      const kind = (row) => (side ? row?.[side]?.kind : row?.kind);
+      const el = h_flex().min_h(height).when(h != null, (e) => e.h(h).overflow_hidden()).items_stretch().gap(side ? 6 : 7).pl(2);
+      return tint(side ? sized(el.min_w(0), side) : el.w_full(), r.kind, kind(rows[i - 1]), kind(rows[i + 1]))
+        .child(num(n, ns, i, line ? Math.min(line, h) : null))
         // A rule: drawn here, in the middle of its row (TextView's sits off centre).
         .child(r.meta ? metaLine(r) : r.fence ? codeLine(r) : isRule(r) ? v_flex().flex_1().min_w(0).pr(12).justify_center().child(div().h(1).w_full().bg(t.border))
           : div().flex_1().min_w(0).py(3).pr(12).font_family(settings().ui_font ?? "Geist").child(mdText(r, i, idp)))
-        .when(Boolean(inPick(r.number != null ? "new" : "old", r.number ?? r.old)), (e) => e.bg(t.accent + "26"));
+        .when(Boolean(inPick(ns, n)), (e) => e.bg(t.accent + "26"));
     };
+    // Side by side preview: a pair's halves as preview rows, the row as tall as the taller (measured whole: mdKey).
+    const splitPreview = (r, i, h = null, idp = "changes-md") => r.kind !== "pair" ? hunk(r)
+      : h_flex().w_full().min_h(height).when(h != null, (e) => e.h(h)).items_stretch()
+        .child(!r.left ? sized(div().min_w(0).bg(t.raised), "left") : previewRow(r.left, i, h, `${idp}-l`, "left"))
+        .child(div().w(1).flex_none().bg(t.border))
+        .child(!r.right ? sized(div().min_w(0).bg(t.raised), "right") : previewRow(r.right, i, h, `${idp}-r`, "right"));
     const isRule = (r) => !r.fence && !r.meta && r.table == null && /^\s*([-*_])(\s*\1){2,}\s*$/.test(r.text);
     // A preview row's height, by what's drawn (blank lines, rules and hunks are one line high): null for those.
-    const mdKey = (r) => this.mode === "preview" && r.kind && r.kind !== "@" && r.text.trim() && !isRule(r)
-      ? `md:${hash(`${r.fence}|${r.meta}|${r.metaKeyChars}|${r.table ?? r.text}`)}` : null;
+    // A pair's, by both halves'.
+    const mdKey = (r) => {
+      if (!this.md || !r) return null;
+      if (r.kind === "pair") { const a = mdKey(r.left), b = mdKey(r.right); return a || b ? `md2:${hash(`${a}|${b}`)}` : null; }
+      return r.kind && r.kind !== "@" && r.text.trim() && !isRule(r)
+        ? `md:${hash(`${r.fence}|${r.meta}|${r.metaKeyChars}|${r.table ?? r.text}`)}` : null;
+    };
     // Its first line: the row with only its block's marker and a letter, one line high. Few of them (a heading level,
     // a list item, code...), so few to measure. A table row is one line already.
     const firstLine = (r) => ({ ...r, tokens: null, metaValue: "x", text: r.fence ? "x" : `${/^\s*(#{1,6}\s+|>[>\s]*|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?/.exec(r.text)[0].trimStart()}x` });
     const lineKey = (r) => mdKey(r) && r.table == null ? `md1:${hash(`${r.fence}|${firstLine(r).text}`)}` : null;
 
     const rows = this.mode === "split" ? (this.pairs ??= splitRows(this.rows)) : this.rows;
-    const draw = this.mode === "split" ? split : this.mode === "preview" ? previewRow : unified;
-    const id = `changes-diff-${this.mode}-${this.diffKey}`; // a new file starts at its top
+    const mdRow = this.mode === "split" ? splitPreview : previewRow;
+    const draw = this.md ? mdRow : this.mode === "split" ? split : unified;
+    const id = `changes-diff-${this.mode}${this.md ? "-md" : ""}-${this.diffKey}`; // a new file starts at its top
     // The PR's review threads on this file, each under the line it's on (github-pr's cards; a click opens a reply
     // under one). A PR scope shows that PR's; the others, the agent's branch PRs'. With any, rows are measured (list).
     // The comment form, under the last line of the range it was opened for: a new pick's drag leaves it there until
@@ -959,26 +1037,42 @@ class Changes {
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
     const extraItem = (key) => ({ key, el: () => extra(key), click: (cx) => extraClick(key, cx), h: extraH(key) });
     const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
-      : [{ key: String(it.i), i: it.i, mk: mdKey(rows[it.i]), el: () => previewRow(rows[it.i], it.i, null, "changes-md-measure"),
+      : [{ key: String(it.i), i: it.i, mk: mdKey(rows[it.i]), el: () => mdRow(rows[it.i], it.i, null, "changes-md-measure"),
         click: rows[it.i].gap && ((cx, x) => this.expandAt(rows[it.i].gap, x, cx)) }, ...after(it.i).map(extraItem)]))];
-    // Measured heights, by key, for this width (a new width measures again).
-    if (this.measured?.w !== W) this.measured = { w: W, h: {} };
-    const measured = this.measured.h;
+    // Measured heights, by key, for this width (a new width measures again). Until a row is measured at the new width
+    // it keeps its last height (was), so a resize doesn't collapse every row for a frame.
+    if (this.measured?.w !== W) this.measured = { w: W, h: {}, was: { ...this.measured?.was, ...this.measured?.h } };
+    const measured = this.measured.h, was = this.measured.was;
     // A reply's field (github-pr's "w" row) is measured once: drawn twice, its text box would have two places to type.
     // A preview line is measured once per text (mk), however many lines share it.
     const mks = new Set();
     this.unmeasured = items.filter((it) => it.mk ? measured[it.mk] == null && !mks.has(it.mk) && mks.add(it.mk)
       : it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
-    for (const it of items) { // and each preview row's first line (lineKey)
-      const lk = it.mk && lineKey(rows[it.i]);
-      if (lk && measured[lk] == null && !mks.has(lk)) {
-        mks.add(lk);
-        this.unmeasured.push({ mk: lk, el: () => previewRow(firstLine(rows[it.i]), it.i, null, "changes-md-line") });
+    for (const it of items) { // and each preview row's first line (lineKey), each half's side by side
+      const row = it.mk && rows[it.i];
+      for (const [r, sd] of !row ? [] : row.kind === "pair" ? [[row.left, "l"], [row.right, "r"]] : [[row, ""]]) {
+        const lk = r && lineKey(r);
+        if (lk && measured[lk] == null && !mks.has(lk)) {
+          mks.add(lk);
+          this.unmeasured.push({ mk: lk, el: () => previewRow(firstLine(r), it.i, null, `changes-md-line${sd}`) });
+        }
       }
     }
-    const sizes = items.map((it) => (it.mk ? measured[it.mk] ?? height : it.i != null ? height : it.h ?? measured[it.key] ?? height));
-    this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0 };
-    if (this.scroll && this.scrolledKey !== this.diffKey) { this.scrolledKey = this.diffKey; this.scroll.scroll_to_item(0); } // a new file starts at its top
+    const sizes = items.map((it) => (it.mk ? measured[it.mk] ?? was[it.mk] ?? height : it.i != null ? height : it.h ?? measured[it.key] ?? was[it.key] ?? height));
+    // The line at the list's top stays there when the rows change under it (preview, side by side, the file's diff read
+    // again): the old offset could sit past the new rows' end, a blank list. A new file starts at its top.
+    const view = `${this.mode}|${this.md}|${this.diffKey}`, L0 = this.layout;
+    if (this.scroll && this.scrolledPath !== file.path) { this.scrolledPath = file.path; this.scroll.scroll_to_item(0); }
+    else if (this.scroll && L0 && L0.path === file.path && L0.view !== view) {
+      let y = this.scroll.offset().y, k = 0;
+      while (k < L0.items.length - 1 && y >= L0.sizes[k]) y -= L0.sizes[k++];
+      while (k < L0.items.length - 1 && L0.items[k].i == null) k++; // a comment or thread: the line after it
+      const r0 = L0.items[k]?.i != null ? L0.rows[L0.items[k].i] : null;
+      const side = lineOf(r0, "new", L0.mode) != null ? "new" : "old", n = lineOf(r0, side, L0.mode);
+      const at = n == null ? -1 : items.findIndex((it) => it.i != null && lineOf(rows[it.i], side, this.mode) === n);
+      this.scroll.scroll_to_item(Math.max(0, at));
+    }
+    this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0, view, mode: this.mode, lineKey, font: settings().ui_font ?? "Geist" };
     if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) { // a jump: its line, in the middle
       const at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
       if (at >= 0) this.scroll.scroll_to_item(at, "center");
@@ -996,6 +1090,39 @@ class Changes {
   openInVSCode(path) {
     const line = this.rows.find((r) => r.kind === "+")?.number ?? this.rows.find((r) => r.number != null)?.number ?? 1;
     exec("code", ["-g", `${this.root}/${path}:${line}`, this.root]).catch(() => {});
+  }
+
+  // The link to a file under the pointer in a preview row, as an absolute path, or null. Rows can't take handlers (a
+  // virtual list's), so the line is laid out again here (mdRuns, linkBoxes) with the font's measured widths, from where
+  // previewRow puts its text: after the change bar, the number and the gaps (as textAt), its indent and its block's.
+  // Web links are left to TextView, which opens them itself.
+  linkAt(e) {
+    const L = this.layout, p = e.local_position, cw = CHAR_W[L?.font];
+    if (!L || !p || !cw) return null;
+    const zoom = Number(settings().zoom) || 1, x = p.x / zoom, w = (e.bounds?.width ?? 0) / zoom, split = this.mode === "split";
+    let y = p.y / zoom + (this.scroll?.offset().y ?? 0), k = 0;
+    while (k < L.items.length && y >= L.sizes[k]) y -= L.sizes[k++];
+    const row = L.items[k]?.i != null ? L.rows[L.items[k].i] : null, sd = split ? (x < w / 2 ? "left" : "right") : null;
+    const r = split ? (row?.kind === "pair" ? row[sd] : null) : row;
+    if (!r || !r.kind || r.kind === "@" || r.fence || r.meta || r.table != null || !/\]\(/.test(r.text)) return null;
+    const text = r.text.trimStart(), md = mdRuns(text);
+    if (!md) return null;
+    const left = (sd === "right" ? Math.floor(w / 2) + 1 : 0) + L.gutter + (split ? 17 : 19) + (r.text.length - text.length) * 6 + (md.block ? 14 : 0);
+    const right = sd === "left" ? Math.floor(w / 2) : w;
+    const avg = cw.x ?? 7, mono = (this.cw ?? 7) * 13 / (Number(settings().font_size) || 12) * 0.9;
+    const boxes = linkBoxes(md.runs, right - 12 - left, (ch, run) => (run.mono ? mono : (cw[ch] ?? avg) * (run.bold ? 1.05 : 1)));
+    // Its lines' height: its first line's measured row, less the text's 3px above and below (previewRow).
+    const lk = L.lineKey(r), lineH = Math.max(14, (this.measured?.h[lk] ?? this.measured?.was?.[lk] ?? 26) - 6);
+    const line = Math.floor((y - 3) / lineH), at = x - left;
+    const hit = boxes.find((b) => b.line === line && at >= b.x0 - 3 && at <= b.x1 + 3);
+    return hit ? docPath(hit.href, this.root, this.diffPath) : null;
+  }
+
+  // A preview link's file: shown here if it's one of the changed files (as a preview), else opened in VS Code.
+  openDoc(abs, cx) {
+    const rel = this.root && abs.startsWith(`${this.root}/`) ? abs.slice(this.root.length + 1) : null;
+    if (rel && this.files.some((f) => f.path === rel)) this.pick(rel, cx);
+    else exec("code", ["-g", abs, ...(this.root ? [this.root] : [])]).catch(() => {});
   }
 
   // A press on a hidden run's row: the expand button under x, if any.
@@ -1101,7 +1228,7 @@ class Changes {
     this.press = { x: e.local_position?.x, y: e.local_position?.y, w: e.bounds?.width ?? 0, shift: e.modifiers.shift }; // for itemClick
     const h = this.hitAt(e), path = this.layout?.path;
     if (!h) { // on a line's text: a selection starts (Shift+press stretches the current one)
-      if (this.mode === "preview") return; // proportional text: columns don't map to characters
+      if (this.md) { const doc = this.linkAt(e); if (doc) this.openDoc(doc, cx); return; } // proportional text: no selection
       const p = this.textAt(e), ts = this.tsel;
       const keep = p && e.modifiers.shift && ts?.mode === this.mode && ts.side === p.side;
       this.tsel = keep ? { ...ts, b: p } : p && { mode: this.mode, side: p.side, a: p, b: p };
@@ -1205,7 +1332,24 @@ class Changes {
         .child(div().id("changes-cw").absolute().top(0).left(0).flex_none().whitespace_nowrap().opacity(0).child("0".repeat(100))
           .on_size_change((sz, cx) => { const cw = sz.width / (Number(settings().zoom) || 1) / 100; if (cw && cw !== this.cw) { this.cw = cw; cx.notify(); } }))
         .children(this.unmeasured?.length ? [this.measurer()] : []) // under the list, which covers it
+        .children(this.md && !CHAR_W[settings().ui_font ?? "Geist"] ? [this.charProbe()] : [])
         .child(body).child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
+  }
+
+  // The preview font's character widths (linkAt): each printable character 20 times, out of sight. A space is measured
+  // between two x's (it'd be trimmed at an end).
+  charProbe() {
+    const font = settings().ui_font ?? "Geist", zoom = Number(settings().zoom) || 1, got = (this.charsGot ??= {});
+    return v_flex().absolute().top(0).left(0).items_start().opacity(0).font_family(font).text_size(13)
+      .children(PROBE.map((ch, k) => div().id(`changes-chw-${k}`).flex_none().whitespace_nowrap().child(ch === " " ? `x${" ".repeat(20)}x` : ch.repeat(20))
+        .on_size_change((sz, cx) => {
+          got[ch] = sz.width / zoom;
+          if (PROBE.every((c) => got[c] != null)) {
+            const w = Object.fromEntries(PROBE.map((c) => [c, got[c] / 20]));
+            w[" "] = (got[" "] - 2 * w.x) / 20;
+            CHAR_W[font] = w; this.charsGot = null; cx.notify();
+          }
+        })));
   }
 
   // The PR threads' rows, drawn out of sight at the list's width: each reports its height when it changes, and the list
@@ -1276,6 +1420,13 @@ export default class Loader extends View {
 
 // Run under `herdr-app check`.
 export function check() {
+  if (docPath("../b.md#x", "/r", "docs/n.md") !== "/r/b.md" || docPath("/t.md", "/r", "docs/n.md") !== "/r/t.md"
+    || docPath("https://x.y", "/r", "a.md") !== null || docPath("#top", "/r", "a.md") !== null) throw new Error("docPath");
+  const mr = mdRuns("- see **the [Doc](d.md)** and `x` [w](https://x)");
+  if (mr.block !== "list" || mr.runs.map((r) => r.s).join("") !== "see the Doc and x w" || mr.runs.find((r) => r.href === "d.md")?.s !== "Doc")
+    throw new Error(`mdRuns ${JSON.stringify(mr)}`);
+  const lb = linkBoxes([{ s: "aa bb " }, { s: "cc", href: "h" }], 5, () => 1);
+  if (JSON.stringify(lb) !== '[{"href":"h","line":1,"x0":0,"x1":2}]') throw new Error(`linkBoxes ${JSON.stringify(lb)}`);
   checkComments();
   const files = parseChanged("M\0a.js\0A\0dir/b c.txt\0D\0img.png\0", "3\t1\ta.js\x0010\t0\tdir/b c.txt\0-\t-\timg.png\0");
   const want = [{ path: "a.js", status: "M", add: 3, del: 1, binary: false }, { path: "dir/b c.txt", status: "A", add: 10, del: 0, binary: false },
