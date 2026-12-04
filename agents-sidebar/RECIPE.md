@@ -176,6 +176,15 @@ width, an object the panel keeps for this mod (UI state such as an open dropdown
 panel's tab, and the Summary's own row builder. Handlers in the returned elements get the panel's `cx`.
 The panel scans `mods/*/mod.json` for tab mods when it opens, so a newly installed one shows without the dialog.
 
+**subagents-shepherdr** (`mods/subagents-shepherdr`, tab "Sub-agents" with a count of live ones, and a Summary
+section): the agent's sub-agents, live (its children in `terminals()` that are agents or chat hosts) then ended (chat
+records whose host.patch `parent`/`parentChat` name it), newest first. Wide, selecting a chat sub-agent shows its
+`shepherdr-chat` embedded in the detail column: the chat's view nested with `cx.new` (props `embedded` and `subagent`;
+the chat then takes no commands and writes no layout), offered with `ctx.detail(key, render, { fill: true })` so it
+fills the column. A mod imports only its own folder, so the chat's `.js` files are copied into `chat/` (git-ignored)
+as the mod loads. Narrow, it opens in a dialog as the agents list's peek. An ended one is first started again (`hc run --parent <agent> … herdr-chat-host serve
+--chat <id>`), resuming its session. A TUI sub-agent opens in Herdr's peek.
+
 **github-pr-repairs** (`mods/github-pr-repairs`, tab "Repairs" with a count of problems, and a Summary section under
 "Repairs" shown only when there's something to fix): a mod only so it gets its own tab; its rows come from github-pr's
 registration (`repairs`). For each open PR, with a checkbox on the left of each (all ticked to start, kept per panel):

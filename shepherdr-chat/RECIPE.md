@@ -29,7 +29,9 @@ Marked `Local edit:` in the code.
   chat's folder in shared `chat.dirs`; `/fork` makes a new agent in its own worktree (a new branch from
   HEAD, the uncommitted changes carried over, the history copied, all of it or up to a message), its host
   labelled `shepherdr.forked-from`; upstream's in-place fork is `/rewind`. A sub-agent's chat tab publishes
-  its terminal in shared `chat.subs`.
+  its terminal in shared `chat.subs`. In a sub-agent's chat, the reply its host sent back to the parent shows as a
+  card like the parent's message ("↑ to t7"), and a parent's report cards leave out the host's `[Report from …]` line.
+  `embedded` props: the chat nested in another mod's view (subagents-shepherdr), with no pane or commands of its own.
 - **Agents list:** the sidebar drawer (hover the rail), a 44px rail lined up with the full list,
   shared folds, pane names first, no per-row kind icons.
 - **Menu:** a space's Folder….
@@ -37,7 +39,13 @@ Marked `Local edit:` in the code.
   installs herdr-chat, not the fork).
 - **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
   limits passed to the footer, no cost estimate; `serve --fork-from <session> [--fork-at <message>]` (Claude
-  Code) and the `/rewind` command.
+  Code) and the `/rewind` command. Sub-agents (`run`) as Claude Code's Agent tool: an `agent=<type>` label
+  (`hc run --label agent=reviewer claude-chat …`) starts Claude Code with `--agent <type>` (`.claude/agents`); a turn
+  its parent started (hc run's task, or the parent's `hc send`) ends by `hc send`-ing its last reply back, headed
+  `[Report from sub-agent <name>]`; the chat record keeps `parent`, `parentChat`, `name` and `agent` (the context
+  panel's Sub-agents tab lists ended ones from these). `bin/herdr-chat-subagent` reads `mods/shepherdr-chat/config.json`.
+- **Template (`templates/claude-chat.md`):** `hc run … claude-chat "<task>"` starts a sub-agent on this host
+  (upstream's template points at herdr-chat's own); its preamble says the last message is the report.
 
 ## Installing
 
@@ -50,6 +58,9 @@ Marked `Local edit:` in the code.
    "node": …, "hc": …, "claude": …, "version": "0.6.0", "build": "de9f121ba161"}` (absolute paths; the shape
    herdr-chat's installer writes for `mods/chat`).
 4. `herdr-app check ~/.config/herdr-app/mods/<mod>` for each.
+5. Symlink `templates/claude-chat.md` into `~/.config/herdr-core/templates/` (over upstream's).
+6. Optional: a block in `~/.claude/CLAUDE.md` telling Claude Code to use `hc run … claude-chat` in place of its Agent
+   tool when `HC_TERMINAL_ID` is set, with `--label agent=<type>` for agent types and the report arriving by itself.
 
 Upstream herdr-chat can stay installed alongside (its `chat`, `new-chat`, …), and updating it doesn't
 touch the fork. Both hosts keep their state in `data/herdr-chat/`. To take an upstream change, diff its

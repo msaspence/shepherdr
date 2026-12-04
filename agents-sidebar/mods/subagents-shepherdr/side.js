@@ -1,0 +1,94 @@
+// Side chats: sub-agents the person starts from the Sub-agents tab (Start side chat) and drives, not the agent. Each
+// is a read-only Claude Code chat forked from the agent's session (its whole conversation so far), blank or as one of
+// .claude/agents (claude --agent), for asking about the agent's work without touching it. It can't edit files or run
+// commands that change anything; it can message the agent (hc send), which can answer the same way.
+//
+// Its host is shepherdr-chat's (serve --fork-from), in a terminal with no pane, no parent (the agent doesn't own or end
+// it) and no herdr.* labels (no other list shows it), labelled shepherdr.side-of=<agent>. Listed first in the tab, live
+// ones only; each ends once the agent's terminal goes. It opens as shepherdr-chat with props.side (no permission mode).
+import { agents, appHome, exec, hc, home, notify, readTextFile, terminals } from "herdr";
+import { randomBytes } from "crypto";
+
+const SIDE_OF = "shepherdr.side-of";
+const live = (addr) => terminals().find((t) => t.address === addr && t.state === "live");
+const readJson = async (path) => JSON.parse((await readTextFile(path)) ?? "null");
+
+// Read-only, whatever the host passes first (its --permission-mode comes before these, and the last one counts):
+// dontAsk denies every tool not allowed here rather than asking. No MCP servers (some post to Slack, Notion…).
+// Bash only for commands that read, and hc to talk to the agent.
+const READ_ONLY = [
+  "--permission-mode", "dontAsk", "--strict-mcp-config",
+  "--disallowedTools", "Edit", "Write", "NotebookEdit",
+  "--allowedTools", "Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent",
+  ...["hc send", "hc read", "hc ls", "git log", "git diff", "git show", "git status", "git blame", "git branch",
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "find"].map((c) => `Bash(${c}:*)`),
+];
+
+const prompt = (main, side, file) => `You are a side chat: a read-only fork of the agent session in Herdr terminal ${main}. The conversation above is that session's, up to when you were started; everything after it is yours.
+The person uses you to understand the main session's work: what it did, why, and what it's doing now. Answer their questions; don't do the work.
+You can't change anything: no edits, no commands that change files, git or anything else (they're denied). Read files, search, and run commands that only read.
+The main session keeps going after the fork. Its transcript is ${file} (JSON lines, newest last): read its end when you need what happened since.
+To have the main session do something, or to ask it, message it: hc send ${main} "<message>". Say it's from the side chat and that it can reply with hc send ${side} "<reply>"; its reply comes in here as a message. Only message it when the person asks you to, or agrees to it.`;
+
+// The Sub-agents list's entries (in load()'s shape) for `main`'s live side chats, newest first.
+export function sideEntries(main) {
+  sweep();
+  return terminals().filter((t) => t.state === "live" && t.labels?.[SIDE_OF] === main)
+    .map((t) => ({ key: t.labels["herdr-chat.chat"], title: t.name ?? "Side chat", side: true,
+      agent: [t.labels.agent, "side chat · read-only"].filter(Boolean).join(" · "),
+      status: agents().find((a) => (a.address ?? a.terminal) === t.address)?.status ?? null,
+      addr: t.address, chat: t.labels["herdr-chat.chat"], provider: "claude", cwd: t.cwd, since: t.created_ms ?? 0 }))
+    .sort((a, b) => b.since - a.since);
+}
+
+// The templates: .claude/agents/*.md in `cwd` (the project's), then ~/.claude/agents, as [{ name, description }]
+// (frontmatter name and description, else the file's name). Read again each time the menu opens.
+export async function sideTemplates(cwd) {
+  const found = [];
+  for (const dir of [`${cwd}/.claude/agents`, `${home()}/.claude/agents`]) {
+    const ls = await exec("ls", ["-1", dir]);
+    for (const f of ls.code === 0 ? ls.stdout.split("\n").filter((f) => f.endsWith(".md")).sort() : []) {
+      const text = (await readTextFile(`${dir}/${f}`).catch(() => null)) ?? "";
+      const field = (k) => text.match(new RegExp(`^${k}:\\s*(.+)$`, "m"))?.[1].trim().replace(/^["']|["']$/g, "");
+      const name = field("name") || f.slice(0, -3);
+      if (!found.some((x) => x.name === name)) found.push({ name, description: field("description") ?? "" });
+    }
+  }
+  return found;
+}
+
+// Starts a side chat for `main` (a fork of its session, in its folder), as the .claude/agents `agent` if given:
+// { address, chat }. Errors are toasts (and reject).
+export async function startSide(main, cwd, agent = null) {
+  try {
+    const chatOf = live(main)?.labels?.["herdr-chat.chat"];
+    const reg = chatOf && (await readJson(`${appHome()}/data/herdr-chat/chats/${chatOf}.json`).catch(() => null));
+    if (!reg?.sessionFile) throw new Error("The agent hasn't started a session yet: send it a message first.");
+    if (reg.provider !== "claude") throw new Error("A side chat forks a Claude Code session; this agent isn't Claude Code.");
+    const cfg = await readJson(`${appHome()}/mods/shepherdr-chat/config.json`);
+    if (!cfg?.host) throw new Error('mods/shepherdr-chat/config.json has no "host"');
+    const hex = randomBytes(4).toString("hex"), chat = `c-${hex}`, dir = reg.cwd ?? cwd;
+    const name = `${(agent ?? "side").toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 23)}-${hex}`;
+    const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", dir,
+      "--label", `herdr-chat.chat=${chat}`, "--label", "herdr-chat.role=side", "--label", "herdr-chat.provider=claude",
+      "--label", `${SIDE_OF}=${main}`, ...(agent ? ["--label", `agent=${agent}`] : []),
+      "--", "/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : []),
+      cfg.host, "serve", "--chat", chat, "--cwd", dir, "--state-dir", `${appHome()}/data/herdr-chat`, "--app-home", appHome(),
+      "--provider", "claude", "--fork-from", reg.sessionFile, ...(cfg.claude ? ["--claude", cfg.claude] : []),
+      "--", ...(agent ? ["--agent", agent] : []), ...READ_ONLY, "--append-system-prompt", prompt(main, name, reg.sessionFile)]);
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+    return { address: JSON.parse(r.stdout).address ?? null, chat };
+  } catch (e) {
+    notify({ title: "Couldn't start the side chat", body: String(e?.message ?? e), level: "error" });
+    throw e;
+  }
+}
+
+// Side chats whose agent's terminal is gone end with it.
+const ending = new Set();
+function sweep() {
+  for (const t of terminals()) {
+    const main = t.labels?.[SIDE_OF];
+    if (main && t.state === "live" && !live(main) && !ending.has(t.address)) { ending.add(t.address); hc(["kill", t.address]); }
+  }
+}

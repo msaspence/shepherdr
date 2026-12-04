@@ -258,23 +258,26 @@ export default class Panel extends View {
       .when(this.mark?.scroll === scroll, (el) => el.child(div().absolute().left(0).w(1).top(this.mark.top).h(this.mark.h)));
     // Wide, the detail column is always there, blank until a row offers one.
     if (!this.split) return column("panel-body", content, this.scroll).flex_1();
-    const [key, render] = this.chosen ?? ["none", () => div()];
+    const [key, render, opts] = this.chosen ?? ["none", () => div()];
     // Per agent: the window keeps a group's sizes by its id, and the saved width covers a restart.
     const term = this.agent()?.terminal;
+    // fill: the detail lays itself out in the whole column, unpadded and unscrolled (an embedded chat).
+    const detail = opts?.fill ? v_flex().id("panel-detail").size_full().min_h(0).child(this.guard(key, render))
+      : column("panel-detail", this.guard(key, render), this.detailScroll).size_full();
     return h_resizable(`panel-split-${term}`).flex_1().min_h(0)
       .on_resize((sizes) => { this.ui.list = Math.round(sizes[0]); saveUi(term, this.ui); })
       .child(resizable_panel().size(this.ui.list ?? LIST_W).size_range(MIN_COL, Math.max(MIN_COL, this.width - MIN_COL))
         .child(column("panel-list", content, this.scroll).size_full()))
-      .child(resizable_panel().child(column("panel-detail", this.guard(key, render), this.detailScroll).size_full()));
+      .child(resizable_panel().child(detail));
   }
 
   // ctx.detail: offers a row's detail; true when it's the one shown (the selected one if the last render
-  // offered it, else the first offered).
-  offer(key, render) {
+  // offered it, else the first offered). opts: { fill } (see body).
+  offer(key, render, opts) {
     if (!this.split) return false;
     this.offers.push([key, render]);
     const sel = this.sel[this.active];
-    if (!this.chosen && (!this.keys[this.active]?.has(sel) || key === sel)) this.chosen = [key, render];
+    if (!this.chosen && (!this.keys[this.active]?.has(sel) || key === sel)) this.chosen = [key, render, opts];
     return this.chosen?.[0] === key;
   }
 
@@ -338,7 +341,7 @@ export default class Panel extends View {
     const agent = this.agent();
     this.modState ??= {};
     return { t, cx, agent, tab: props()?.tab, cwd: agent?.cwd ?? null, branch: agent?.branch ?? null, width: this.width,
-      state: (this.modState[id] ??= {}), prefs: ((this.ui.mods ??= {})[id] ??= {}), show: (tab) => { this.active = tab; },
+      state: (this.modState[id] ??= {}), panel: this, prefs: ((this.ui.mods ??= {})[id] ??= {}), show: (tab) => { this.active = tab; },
       // Split with a detail shown, the detail column's end (where a mod's last controls are).
       scrollToEnd: () => (this.split && this.chosen ? this.detailScroll : this.scroll)?.scroll_to_item(1),
       reveal: (y, h) => {
@@ -349,7 +352,10 @@ export default class Panel extends View {
         p.scroll.scroll_to_item(2);
       },
       line: (lid, icon, text, right) => this.line(t, lid, icon, text, right),
-      split: this.width >= SPLIT, detail: (key, render) => this.offer(`${id}:${key}`, render),
+      split: this.width >= SPLIT,
+      // The column a tab's list is drawn in: the left one when split (clamped as the drag is), else the pane.
+      listWidth: this.width >= SPLIT ? Math.min(Math.max(this.ui.list ?? LIST_W, MIN_COL), Math.max(MIN_COL, this.width - MIN_COL)) : this.width,
+      detail: (key, render, opts) => this.offer(`${id}:${key}`, render, opts),
       select: (key) => { this.sel[this.active] = `${id}:${key}`; } };
   }
 

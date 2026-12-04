@@ -90,7 +90,7 @@ export function footerControls(v, t, { width }) {
       .child(icon("sparkles", 12.5)).when(!tiny, (e) => e.child(level)).child(chevron()));
     drawn.push("thinking");
   }
-  const modes = caps?.permissionModes ?? [];
+  const modes = v.side ? [] : caps?.permissionModes ?? []; // local edit: a side chat's mode is fixed (read-only)
   if (modes.length) {
     const m = modes.find((x) => x.id === s.permissionMode);
     const label = m?.label ?? s.permissionMode ?? "mode";

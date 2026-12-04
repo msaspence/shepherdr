@@ -37,6 +37,10 @@ function rowBody(r, c) {
   if (r.kind === "group") return group(r, c);
   if (r.kind === "footer") return actions(null, r.footer, c);
   if (r.kind === "activity") return activity(c);
+  // Local edit: a sub-agent's reply its host sent back to the parent (rows.js reportTo): the parent's card, mirrored.
+  if (r.reportTo && r.item.kind === "assistant" && !r.item.streaming) return v_flex().gap(SPACE.slotGap)
+    .child(report(r.item, r.reportTo, r.item.text, c, "to"))
+    .when(r.slot !== false, (e) => e.child(actions(r.item, r.footer, c)));
   return item(r.item, c, r.footer, r.slot);
 }
 
@@ -108,7 +112,9 @@ function user(it, c) {
   const env = unwrapHc(it.text);
   const from = it.from ?? env.from;
   const raw = env.from ? env.text : it.text;
-  if (from) return report(it, from, raw, c); // an `hc send` report (external, or queued first)
+  // An `hc send` report (external, or queued first). Local edit: without the host's "[Report from sub-agent …]" line,
+  // which is for the agent: the card's head says who it's from.
+  if (from) return report(it, from, raw.replace(/^\[Report from [^\]\n]*\]\n+/, ""), c);
   // Comments and fix requests sent with it: chips under the text, as the composer showed them.
   const att = splitAttachments(raw);
   const text = att.text;
@@ -189,7 +195,8 @@ function skillPill(it, s, i, c) {
 // left-aligned like the agent's side, a card headed "↩ from t7 review", the body as
 // markdown, folded to its first lines when long (a click on the header or "Show all" opens it).
 const REPORT_LINES = 10;
-function report(it, from, text, c) {
+// Local edit: dir "to": a reply sent back the other way (rowBody), headed "to <terminal>".
+function report(it, from, text, c, dir = "from") {
   const t = c.t;
   const lines = (text ?? "").split("\n");
   const long = lines.length > REPORT_LINES + 2 || (text ?? "").length > 1200;
@@ -201,8 +208,8 @@ function report(it, from, text, c) {
     .child(v_flex().id(`report-${it.id}`).w_full().rounded(10).border_1().border_color(t.border).bg(t.surface).overflow_hidden()
       .child(h_flex().id(`report-head-${it.id}`).h(30).px(10).gap(7).items_center().text_size(12).text_color(t.muted)
         .when(long, (e) => e.cursor_pointer().map((h) => hov(h, `report-head-${it.id}`, (s) => s.bg(t.hover))).on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)))
-        .child(icon("corner-up-right", 12).text_color(t.dim))
-        .child(div().flex_none().child("from"))
+        .child(icon(dir === "to" ? "arrow-up" : "corner-up-right", 12).text_color(t.dim))
+        .child(div().flex_none().child(dir))
         .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(from))
         .child(acts)
         .when(long, (e) => e.child(h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)

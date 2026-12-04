@@ -61,7 +61,10 @@ export function cardLive(card, children) {
 
 // state: ChatState. Returns rows: {id, kind: "item"|"group"|"footer"|"activity", ...},
 // with `rows.children` (childrenOf) for the agent cards.
-export function buildRows(items, state) {
+// Local edit: reportsTo, a sub-agent's parent terminal: a finished run that its parent's message started (`hc send`,
+// or hc run's task: from "t7 name") ends in the reply the host sent back to it, and that row gets `reportTo` (the
+// card cards.js draws for it, as the parent's message has).
+export function buildRows(items, state, reportsTo = null) {
   const rows = [];
   rows.children = childrenOf(items);
   let group = null;
@@ -78,6 +81,7 @@ export function buildRows(items, state) {
     if (!run) return;
     const r = run;
     run = null;
+    if (done && reportsTo && r.from?.split(" ")[0] === reportsTo && r.reply) r.reply.reportTo = r.from;
     if (!done || !r.assistants.length) return;
     const foot = footerOf(r.assistants);
     if (!foot) return;
@@ -89,7 +93,7 @@ export function buildRows(items, state) {
     if (it.kind === "user") {
       flush();
       endRun(true);
-      run = { assistants: [] };
+      run = { assistants: [], from: it.from ?? /^\s*<hc from="([^"]*)"/.exec(it.text ?? "")?.[1] ?? null, reply: null };
     }
     if (it.parent) continue; // nested under its agent card
     // An extension's notify that repeats an earlier one word for word (a startup
@@ -106,7 +110,9 @@ export function buildRows(items, state) {
       continue;
     }
     flush();
-    rows.push({ id: it.id, kind: "item", item: it });
+    const row = { id: it.id, kind: "item", item: it };
+    rows.push(row);
+    if (run && it.kind === "assistant" && it.text?.trim()) run.reply = row; // the host sends the last one with text
   }
   flush();
   const working = state.phase === "working" || state.phase === "compacting";

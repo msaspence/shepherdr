@@ -179,7 +179,8 @@ async function clipboardPng(chat) {
 
 export default class HerdrChat extends View {
   init(_props, cx) {
-    const p = props() ?? {};
+    // Local edit: nested in another mod's view (cx.new(HerdrChat, { embedded: true, … })), its props are these.
+    const p = _props?.embedded ? _props : props() ?? {};
     if (p.viewer) {
       // An enlarged image or diagram, opened by a chat as an overlay (viewer.js: zoom and pan).
       this.viewer = new Viewer(p.viewer, cx);
@@ -202,6 +203,12 @@ export default class HerdrChat extends View {
     // layout writes); `subagent`: the chat in a tab of its own (Open as tab), the host left paneless.
     this.sub = p.peek || p.subagent || null;
     this.peekMode = Boolean(p.peek);
+    // Local edit: `embedded`: a sub-agent's chat drawn inside another mod (the context panel's Sub-agents tab,
+    // subagents-shepherdr), with `subagent`. Like the peek, it has no pane of its own (no place, no layout
+    // writes); it takes no commands either (nextCommand would take the hosting mod's).
+    this.embedded = Boolean(p.embedded);
+    // Local edit: a side chat (subagents-shepherdr's side.js): read-only, so its permission mode is fixed.
+    this.side = Boolean(p.side);
     this.provider = p.provider ?? null; // an id of PROVIDERS; null: the registry's, else DEFAULT_PROVIDER
     this.cwd = p.cwd || null;
     this.store = new Store();
@@ -247,7 +254,7 @@ export default class HerdrChat extends View {
     // A retained row's handlers get the row's cx, so its notify redraws only the row: wake() redraws the chat too,
     // from this task (a task's cx belongs to the view that started it).
     cx.spawn(async (cx) => { for (;;) { await new Promise((r) => (this.wakeUp = r)); cx.notify(); } });
-    if (!this.peekMode) this.lookupPlace(cx);
+    if (!this.peekMode && !this.embedded) this.lookupPlace(cx);
     // Chat-scoped shortcuts (shortcuts.js): defaults, then the person's keys.json; then the
     // chat's bindings in the app's keymap, kept there when Herdr rebuilds it (keymap.js).
     cx.spawn(async (cx) => {
@@ -334,7 +341,7 @@ export default class HerdrChat extends View {
     this.updater = new Updater({ sub: Boolean(this.sub), log: (m) => this.log(m) }); // a host older than the install (update.js)
     cx.spawn(async (cx) => { await this.updater.load(); this.debug.mark(); cx.notify(); });
     this.conn.start(cx);
-    this.commands(cx);
+    if (!this.embedded) this.commands(cx);
     // Data, not animation: where the host pane is, a TUI that finished, a
     // dialog's countdown. Cheap when nothing changed (no notify).
     cx.timer.every(400, (cx) => this.tick(cx));
@@ -627,10 +634,10 @@ export default class HerdrChat extends View {
       this.seedText = "";
       cx.notify();
     }
-    if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
+    if (!this.peekMode && !this.embedded && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
-    if (!this.peekMode) { this.publishDir(); this.publishStarted(); }
-    if (this.sub && !this.peekMode) this.publishSub();
+    if (!this.peekMode && !this.embedded) { this.publishDir(); this.publishStarted(); }
+    if (this.sub && !this.peekMode && !this.embedded) this.publishSub();
     if ((this.store.loaded || this.pendingSends.length) && !this.sub) this.renameTab();
     const me = this.myPane();
     let changed = false;
@@ -1132,6 +1139,7 @@ export default class HerdrChat extends View {
     this.ops.push(entry);
     if (this.ops.length > 40) this.ops.shift();
     // Local edit: a held chat answers what it can itself (offline); anything else starts it first (launch).
+    if (this.side && op === "set_permission_mode") return Promise.reject(new Error("A side chat stays read-only"));
     const local = this.conn.hold ? this.offline(op, args) : undefined;
     if (local === undefined && this.conn.hold && !this.launching) {
       this.log(`launch: for ${op}`);
@@ -2659,7 +2667,14 @@ export default class HerdrChat extends View {
 
   // A new chat: nothing said yet (startup notices don't count).
   isEmpty() {
-    return (this.store.loaded || this.conn.hold || this.launching) && !this.pendingSends.length && !this.store.hasOlder && !this.store.items.some((it) => it.kind !== "notice") && !this.store.working();
+    return (this.store.loaded || this.conn.hold || this.launching) && !this.pendingSends.length && (this.side || !this.store.hasOlder) && !this.ownItems().some((it) => it.kind !== "notice") && !this.store.working();
+  }
+
+  // Local edit: the items shown. A side chat's copy of the agent's conversation (its fork) is the agent's context, not
+  // shown: only what came after its terminal started (nor is older history loaded).
+  ownItems() {
+    const since = this.side ? this.subTerm()?.created_ms ?? 0 : 0;
+    return since ? this.store.items.filter((it) => !(it.ts < since)) : this.store.items;
   }
 
   // What the activity line says while Pi works or waits.
@@ -2798,8 +2813,11 @@ export default class HerdrChat extends View {
     // A held chat's session starts empty, so its n-th user item is the n-th pending send.
     const delivered = this.pendingSends.length ? this.store.items.filter((it) => it.kind === "user").length : 0;
     if (delivered >= this.pendingSends.length) this.pendingSends = [];
-    const items = this.pendingSends.length ? [...this.store.items, ...this.pendingSends.slice(delivered)] : this.store.items;
-    const rows = (this.rows = space(buildRows(items, s)));
+    const own = this.ownItems();
+    const items = this.pendingSends.length ? [...own, ...this.pendingSends.slice(delivered)] : own;
+    // Local edit: a sub-agent's chat marks the replies its host sent back to the parent (rows.js reportTo).
+    const parent = (this.sub ? this.subTerm() : this.conn.hostTerminal())?.parent ?? null;
+    const rows = (this.rows = space(buildRows(items, s, parent)));
     this.children = rows.children;
     const c = this.ctx(t);
     const empty = this.isEmpty();
@@ -2946,7 +2964,7 @@ export default class HerdrChat extends View {
     const items = r.kind === "group" ? r.items : r.kind === "item" ? [r.item] : [];
     if (items.some((it) => this.busy(it, kids))) return null;
     const ids = [r.id];
-    let k = `${this.rowGenKey}|${r.gap}|${r.slot}|${r.footer ? JSON.stringify(r.footer) : ""}`;
+    let k = `${this.rowGenKey}|${r.gap}|${r.slot}|${r.footer ? JSON.stringify(r.footer) : ""}|${r.reportTo ?? ""}`;
     for (const it of items) {
       k += `|${this.serial(it)}`;
       ids.push(it.id);
@@ -3017,7 +3035,7 @@ export default class HerdrChat extends View {
 
   // From render: only notice; tick() fetches.
   wantOlder() {
-    if (this.store.hasOlder && !this.loadingOlder && this.store.items.length) this.olderWanted = true;
+    if (this.store.hasOlder && !this.side && !this.loadingOlder && this.store.items.length) this.olderWanted = true;
   }
 
   fetchOlder(cx) {
