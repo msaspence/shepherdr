@@ -422,7 +422,7 @@ export default class Agents extends View {
       const term = termOf.get(a.address);
       const chat = term?.labels?.["herdr-chat.chat"];
       // A tab the person or an agent renamed (shepherdr-chat's "chat.named-tabs") keeps that name: no Haiku title.
-      const terse = chat && !(shared("chat.named-tabs") ?? {})[a.tab] ? labelOf(chat, { turn: term.turn, working: a.status === "working", given: own || null }, cx) : null;
+      const terse = chat && !(shared("chat.named-tabs") ?? {})[a.tab] ? labelOf(chat, { turn: term.turn, working: a.status === "working", given: term.labels?.title || own || null, fixed: Boolean(term.labels?.title) }, cx) : null;
       // a pane name (pane.rename, double/right-click a row) wins.
       return [a.address, a.pane_name || terse || own];
     }));

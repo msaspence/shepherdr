@@ -1,15 +1,14 @@
 // A copy is agents-sidebar-agents/labels.js (for the agents list): keep the two the same.
 // A sub-agent's or side chat's label for the list, following the conversation: after each turn it finishes, Haiku
 // (claude -p) titles the conversation so far, and that title is kept (data/subagents-shepherdr/labels.json) so an
-// ended one keeps its last. Until the first is made: the label the agent gave it when starting it
-// (hc run --label title="…"), else the first line of its first prompt. Chat sessions run with -p get no Claude
+// ended one keeps its last. A label the agent gave it when starting it (hc run --label title="…") is fixed: it
+// stays and no Haiku title replaces it. Until the first is made otherwise: the first line of its first prompt. Chat sessions run with -p get no Claude
 // Code ai-title, which is how the agents sidebar's own rows follow along. A template's own paragraph ("You are a
 // sub-agent: …") in front of the task is dropped, and so are tags (<hc from=…>, system reminders). A side chat's
 // transcript starts with the agent's conversation it forked: only messages from `since` on count.
 import { appHome, checking, exec, home, readTextFile, writeTextFile } from "herdr";
 
 const MAX = 80;
-const CONTEXT = 6000; // the conversation's last characters Haiku reads
 const found = new Map(); // chat -> { first, firstTurn, busy, genBusy }
 const STORE = () => `${appHome()}/data/subagents-shepherdr/labels.json`;
 let saved = null; // chat -> { label, turn }, once read
@@ -53,9 +52,9 @@ async function load(fresh = false) {
   return saved;
 }
 
-async function save(chat, entry) {
+async function save(chat, entry, force = false) {
   for (let i = 0; i < 3; i++) {
-    if ((saved?.[chat]?.turn ?? 0) >= entry.turn && saved[chat].label) return; // another panel titled this turn: keep its
+    if (!force && ((saved?.[chat]?.turn ?? 0) >= entry.turn && saved[chat].label || saved?.[chat]?.fixed)) return; // another panel titled this turn: keep its
     const next = JSON.stringify({ ...saved, [chat]: entry }, null, 1);
     try {
       if (savedText == null) await exec("mkdir", ["-p", STORE().replace(/\/[^/]+$/, "")]);
@@ -66,21 +65,31 @@ async function save(chat, entry) {
   }
 }
 
-async function generate(chat, since) {
-  const convo = (await messages(chat, since)).map((m) => `${m.role === "user" ? "Person" : "Agent"}: ${clean(m.text)}`).join("\n\n").slice(-CONTEXT);
-  if (!convo) return null;
+// Haiku titles the main thread, not the latest exchange: the opening task in full, the person's later messages cut
+// short (follow-ups that iterate on it), the agent's first reply (a terse "OI-94" says little), and the current
+// title, which it keeps unless the goal really moved on.
+async function generate(chat, since, prev) {
+  const ms = (await messages(chat, since)).map((m) => ({ ...m, text: clean(m.text) })).filter((m) => m.text);
+  const asks = ms.filter((m) => m.role === "user").map((m) => m.text);
+  if (!asks.length) return null;
+  const reply = ms.find((m) => m.role === "assistant")?.text.slice(0, 800) ?? "";
+  const later = asks.slice(1).map((t) => "- " + (t.length > 300 ? t.slice(0, 300) + "…" : t)).join("\n").slice(-2500);
+  const prompt = [`The task it was started with:\n${asks[0].slice(0, 2500)}`, reply && `The agent's first reply:\n${reply}`,
+    later && `The person's later messages, oldest first:\n${later}`, prev && `Its current title: ${prev}`].filter(Boolean).join("\n\n");
   const claude = (await exec("test", ["-x", `${home()}/.local/bin/claude`])).code === 0 ? `${home()}/.local/bin/claude` : "claude";
   // No settings (so no plugins or their hooks, which would talk to it as an agent), MCP servers or tools.
   const r = await exec(claude, ["-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
-    "--system-prompt", "You title conversations between a person and an AI coding agent: 2 to 6 words saying what it's about now. Reply with the title only, no quotes or end punctuation.",
-    "--tools", "", "--", `The end of the conversation:\n\n${convo}`], { cwd: home(), timeout: 60000 });
+    "--system-prompt", "You title conversations between a person and an AI coding agent: 2 to 6 words naming the conversation's main thread, the goal it was started for as it has evolved. Later messages that refine, fix, test or iterate on that same work don't change it; only a clear move to a different goal does. If the current title still fits, reply with it unchanged. Reply with the title only, no quotes or end punctuation.",
+    "--tools", "", "--", prompt], { cwd: home(), timeout: 60000 });
   const title = r.code === 0 ? r.stdout.trim().split("\n")[0].replace(/^["'#*\s]+|["'*\s.]+$/g, "") : "";
   return title && title.split(/\s+/).length <= 8 ? cut(title) : null; // anything longer isn't a title
 }
 
 // The label, or null while there's none (yet): `cx` redraws once one is read or made. `turn` is the live one's turn
 // count (null once it ended), `working` whether that turn is still running, `given` the label it was started with.
-export function labelOf(chat, { since = 0, turn = null, working = false, given = null } = {}, cx) {
+// `fixed`: `given` is a title the agent set (hc run --label title=…): it stays, no Haiku title, and is saved so the
+// ended row keeps it too.
+export function labelOf(chat, { since = 0, turn = null, working = false, given = null, fixed = false } = {}, cx) {
   if (!chat) return null;
   const f = found.get(chat) ?? found.set(chat, { first: null, firstTurn: undefined, busy: false, genBusy: false }).get(chat);
   if (!saved && !f.busy) {
@@ -89,15 +98,22 @@ export function labelOf(chat, { since = 0, turn = null, working = false, given =
     return given;
   }
   const s = saved?.[chat];
+  if (fixed && given) {
+    if ((s?.label !== cut(given) || !s?.fixed) && !f.genBusy && !checking()) {
+      f.genBusy = true;
+      cx.spawn(async () => { await load(true).catch(() => {}); await save(chat, { label: cut(given), turn: 0, fixed: true }, true).catch(() => {}); f.genBusy = false; });
+    }
+    return cut(given);
+  }
   // A new title once a turn it hasn't titled is over (not while `herdr-app check` renders this).
-  if (saved && turn && !working && (s?.turn ?? 0) < turn && !f.genBusy && !checking()) {
+  if (saved && turn && !working && !s?.fixed && (s?.turn ?? 0) < turn && !f.genBusy && !checking()) {
     f.genBusy = true;
     cx.spawn(async (cx) => {
       // The other panel's copy (agents list / sub-agents list) may have titled this turn already: use its.
       await load(true).catch(() => {});
       if ((saved?.[chat]?.turn ?? 0) >= turn) { f.genBusy = false; cx.notify(); return; }
       let label = null;
-      try { label = await generate(chat, since); } catch {}
+      try { label = await generate(chat, since, s?.label); } catch {}
       await save(chat, { label: label ?? s?.label ?? null, turn }).catch(() => {});
       f.genBusy = false;
       cx.notify();

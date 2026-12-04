@@ -69,7 +69,7 @@ function load(ctx) {
     .map(({ t, a, chat }) => {
       const rec = chat && st.recs.find((r) => r.chat === chat);
       const status = kidStatus(a?.status ?? t.status);
-      const title = labelOf(chat, { turn: t.turn, working: status === "working", given: t.labels?.title }, ctx.cx);
+      const title = labelOf(chat, { turn: t.turn, working: status === "working", given: t.labels?.title, fixed: Boolean(t.labels?.title) }, ctx.cx);
       return { key: chat ?? t.address, title: title ?? named(t.name ?? rec?.name), agent: t.labels?.agent ?? rec?.agent ?? null,
         status, addr: t.address, chat, provider: t.labels?.["herdr-chat.provider"] ?? rec?.provider ?? null,
         cwd: t.cwd ?? rec?.cwd ?? null, rec, since: rec?.startedAt ?? 0 };
