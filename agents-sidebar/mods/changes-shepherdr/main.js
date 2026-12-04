@@ -11,10 +11,10 @@
 // A Markdown file can be previewed: its unified diff with each line drawn as Markdown, wrapping.
 // Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
 import { View, div, list, svg } from "gpui-kit";
-import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
+import { h_flex, v_flex, h_resizable, v_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { langOf, tokenize } from "./syntax.js";
 import { actionHit, cardAction, updateComment, cardHeight, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments,
-  formHeights, formHit, lineSpan, resolvedToggle, submitComment } from "./comments.js";
+  formHeights, formHit, lineSpan, resolvedToggle, showResolved, submitComment, toggleShowResolved } from "./comments.js";
 import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
 const MOD = "changes-shepherdr";
@@ -23,6 +23,7 @@ const POLL = 3000;
 const WIDE = 560; // from this tab width, the files are a column beside the diff
 const ROW = 28;
 const LIST_W = 260;
+const NAV_H = 36; // the comments panel's bar: the panel's least height
 const EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // git's empty tree
 const MAX_LINES = 5000;
 // Reads write nothing under .git that a folder watch would chase (no index refresh, lock or fsmonitor cookie).
@@ -702,7 +703,7 @@ class Changes {
       return root.child(h_resizable(`changes-split-${this.tab}`).flex_1().min_h(0)
         .on_resize((sizes, cx) => { if (sizes[0] !== this.sz.listW) { this.sz.listW = sizes[0]; cx?.notify(); } })
         .child(resizable_panel().size(this.sz.listW ?? LIST_W).size_range(160, Math.max(160, this.w - 240))
-          .child(v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, null))))
+          .child(this.listColumn(t)))
         .child(resizable_panel().child(v_flex().size_full().min_h(0).child(this.diff(t)))));
     }
     // Narrow: the files above the diff, as tall as they need up to half the tab; folded, they show over the diff
@@ -808,6 +809,82 @@ class Changes {
             .loop("opacity", { from: 0.97, to: 1, period: 1000 })))
           .child(empty))))
       .child(Scrollbar.vertical("changes-list").absolute().inset_0());
+  }
+
+  // The shown files' comments, in the list's order, each file's by line (whole-file ones first): this tab's own and
+  // the PR's review threads (github-pr's, as the diff shows them), resolved ones only while resolved ones are shown.
+  // Each as [{ path, c: { id, start, end, old, text, resolved, who } }]; `who`: a thread's author.
+  navComments() {
+    if (!this.root) return [];
+    const gh = globalThis.contextPanel?.["github-pr"], agent = this.agent();
+    const prUrl = this.options.find((o) => o.id === this.scope)?.pr?.url;
+    const all = showResolved();
+    return this.listRows().filter((r) => r.file).flatMap(({ file: { path } }) => [
+      ...fileComments(`${this.root}/${path}`, { shown: true }),
+      ...((agent && gh?.threadsOn?.(agent.cwd, agent.branch, agent.terminal, path, prUrl)) || [])
+        .filter(({ th }) => all || !th.resolved)
+        .map(({ th }) => ({ id: `gh:${th.id}`, start: th.start ?? th.line, end: th.line, old: th.side === "LEFT", resolved: th.resolved,
+          text: th.comments[0]?.snippet ?? "", who: th.comments[0]?.login })),
+    ].map((c) => ({ path, c })).sort((a, b) => (a.c.end ?? -1) - (b.c.end ?? -1)));
+  }
+
+  // The next (dir 1) or previous (-1) comment's file, at its last line; from the one last jumped to, else the ends.
+  jumpComment(dir, cx) {
+    const list = this.navComments();
+    if (!list.length) return;
+    const i = list.findIndex((it) => it.c.id === this.navAt);
+    this.jumpTo(list[i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length], cx);
+  }
+
+  jumpTo({ path, c }, cx) {
+    this.navAt = c.id;
+    if (!this.scroll) { this.scroll = VirtualListScrollHandle.new(); this.xscroll = ScrollHandle.new(); } // made in a handler, so they last
+    this.gotoLine = c.end ?? null; this.gotoSide = c.old ? "old" : "new";
+    if (path !== this.sel) this.pick(path, cx);
+    else { if (c.end == null) this.scroll.scroll_to_item(0); cx.notify(); } // a whole-file comment sits above the first row
+  }
+
+  // The wide layout's left column: the toolbar and files, and under them (with any comments) the comments panel,
+  // dragged up from its bar to list them.
+  listColumn(t) {
+    const files = v_flex().size_full().min_h(0).child(this.toolbar(t, false)).child(this.list(t, null));
+    const list = this.navComments();
+    return v_resizable(`changes-comments-split-${this.tab}`).size_full()
+      .child(resizable_panel().size_range(100).child(files))
+      .child(resizable_panel().size(NAV_H).size_range(NAV_H).child(this.commentPanel(t, list)));
+  }
+
+  // The comments' count (or which one was last jumped to) with previous / next, then the comments, a click on one
+  // jumping to it.
+  commentPanel(t, list) {
+    const i = list.findIndex((it) => it.c.id === this.navAt);
+    const btn = (id, icon, tip, dir) => div().id(id).size(22).flex_none().flex().items_center().justify_center().rounded(6)
+      .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .on_click((_e, cx) => this.jumpComment(dir, cx)).child(svg(icon).size(14));
+    const bar = h_flex().h(NAV_H).flex_none().px(10).gap(6).items_center().border_t_1().border_color(t.border)
+      .child(svg(ICON("message")).size(13).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted)
+        .child(!list.length ? "No comments" : i < 0 ? `${list.length} comment${list.length === 1 ? "" : "s"}` : `Comment ${i + 1} of ${list.length}`))
+      // Resolved comments, here and in the diffs (the same switch as the diff header's Show resolved).
+      .child(div().id("changes-comment-resolved").size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .when(showResolved(), (e) => e.bg(t.selected).text_color(t.foreground)).when(!showResolved(), (e) => e.text_color(t.muted))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(showResolved() ? "Hide resolved comments" : "Show resolved comments")
+        .on_click((_e, cx) => { toggleShowResolved(); cx.notify(); }).child(svg(CHROME("circle-check")).size(14)))
+      .child(h_flex().flex_none().gap(1)
+        .child(btn("changes-comment-prev", ICON("chevron-up"), "Previous comment", -1))
+        .child(btn("changes-comment-next", CHROME("chevron-down"), "Next comment", 1)));
+    // One line: where (file and lines, dim, kept whole up to a cap) then the text's first line, cut to fit.
+    const item = (it, k) => h_flex().id(`changes-comment-${it.c.id}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
+      .when(k === i, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.jumpTo(it, cx))
+      .child(div().flex_shrink(1).min_w(0).max_w(140).truncate().text_size(11).text_color(t.dim)
+        .child(`${it.path.split("/").pop()}${it.c.start == null ? "" : `:${it.c.old ? "old " : ""}${lineSpan(it.c.start, it.c.end)}`}`))
+      .when(Boolean(it.c.who), (e) => e.child(div().flex_none().text_size(11).text_color(t.muted).child(`@${it.c.who}`)))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(it.c.resolved ? t.dim : t.foreground).child(it.c.text.split("\n")[0]));
+    return v_flex().size_full().min_h(0).child(bar)
+      .child(div().relative().flex_1().min_h(0)
+        .child(v_flex().id("changes-comments").absolute().inset_0().overflow_y_scroll().p(4).children(list.map(item)))
+        .child(Scrollbar.vertical("changes-comments").absolute().inset_0()));
   }
 
   // The selected file's diff, under a bar with its name, counts and the unified / side by side switch.
@@ -1073,9 +1150,12 @@ class Changes {
       this.scroll.scroll_to_item(Math.max(0, at));
     }
     this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0, view, mode: this.mode, lineKey, font: settings().ui_font ?? "Geist" };
-    if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) { // a jump: its line, in the middle
-      const at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
-      if (at >= 0) this.scroll.scroll_to_item(at, "center");
+    // A jump: its line a quarter of the way down, so the comment under it shows. The handle only scrolls to an item,
+    // so the item a quarter of the view above the line goes to the top.
+    if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) {
+      let at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
+      for (let above = (this.scroll.viewport_size().height || (this.h ?? 0) - 40) / 4; at > 0 && above >= sizes[at - 1]; ) above -= sizes[--at];
+      if (at >= 0) this.scroll.scroll_to_item(at);
       this.gotoLine = null;
     }
     const byKey = new Map(items.map((it) => [it.key, it]));
