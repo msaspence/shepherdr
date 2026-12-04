@@ -13,7 +13,7 @@
 import { View, div, list, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, v_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { langOf, tokenize } from "./syntax.js";
-import { actionHit, cardAction, updateComment, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments,
+import { actionHit, cardAction, updateComment, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, reanchor, reanchorUnder,
   formHeights, formHit, formTextProbe, lineSpan, replyComment, resolvedToggle, showResolved, submitComment, toggleShowResolved } from "./comments.js";
 import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
@@ -566,6 +566,7 @@ class Changes {
             this.key = key;
           }
         }
+        await reanchorUnder(root); // comments follow their files' edits before they're placed
         this.options = [...fixed, ...commitOpts(await commitsP)];
         this.error = null;
         if (!this.files.some((f) => f.path === this.sel)) this.sel = this.shown()[0]?.path ?? null;
@@ -1519,7 +1520,7 @@ function revealComment(tab, c) {
   fill: true,
   langOf, tokenize, // the Files tab's (files.js) syntax colors for a file with PR comments
   actionHit, cardAction, updateComment, replyComment, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, formHit, lineSpan,
-  resolvedToggle, submitComment, // the Files tab's comments (files.js)
+  resolvedToggle, submitComment, reanchor, // the Files tab's comments (files.js)
   badge: (ctx) => { trackTurn(ctx); return null; },
   // The panel's key commands: "find" (⌘K) shows this tab with the keyboard in its search box.
   command: (name, ctx) => {

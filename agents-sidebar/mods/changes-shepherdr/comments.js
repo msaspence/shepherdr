@@ -4,13 +4,15 @@
 // On its file: { id, start, end, old, text, at, sent, resolved, replies }; `replies`: the agent's answers [{ key, text, at }]
 // (shepherdr-chat's syncReplies, from <comment-reply> tags in its answers), drawn under the comment as its thread; `start` and `end` null: on the whole file. `sent`: the chat has sent it in a prompt (marked by
 // shepherdr-chat). `old` marks the file's lines before the change (a diff's
-// removed side). Line numbers are kept as written, so later edits above a comment can shift it.
+// removed side). A new-side comment follows its file's edits (anchor.js: `anchor`, `outdated`, moved by reanchor);
+// an old-side one keeps its numbers, as the side it's on doesn't change under the agent.
 // For the chat: { id, path, start, end, old, text }, `path` under the agent's folder when it's inside it.
 // Rows of the views' virtual lists can't have handlers, so the form's and cards' buttons sit at fixed places from
 // their right end and a click is matched by where it was (formHit, actionHit).
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextareaState } from "gpui-base";
-import { panes, settings, setShared, shared } from "herdr";
+import { panes, readTextFile, settings, setShared, shared } from "herdr";
+import { relocate } from "./anchor.js";
 
 export const COMMENTS = "chat.comments"; // tab -> [comment]
 const FILE_COMMENTS = "agents-sidebar.file-comments"; // absolute path -> [comment]
@@ -45,6 +47,35 @@ export function replyComment(tab, abs, cwd, c, text) {
   setShared(FILE_COMMENTS, { ...all, [abs]: (all[abs] ?? []).map((x) => (x.id === c.id
     ? { ...x, replies: [...(x.replies ?? []), { id, key: id, text, at: Date.now(), mine: true }] } : x)) });
   addComment(tab, { id, replyTo: c.id, path: relTo(abs, cwd), start: c.start, end: c.end, old: c.old, text });
+}
+
+// Moves `abs`'s comments with its edits; `text`: the file now. Unsent copies in the chats' queues move too, so the
+// agent is told the lines as they are. Sets shared state only when something moved, so a render may call it.
+export function reanchor(abs, text) {
+  const all = shared(FILE_COMMENTS) ?? {}, list = all[abs];
+  if (!list?.length || text == null) return;
+  const lines = text.replace(/\n$/, "").split("\n"), moved = new Map();
+  const next = list.map((c) => {
+    const r = !c.old && relocate(c, lines);
+    if (!r) return c;
+    if (r.start != null) moved.set(c.id, r);
+    return { ...c, ...r };
+  });
+  if (next.every((c, i) => c === list[i])) return;
+  setShared(FILE_COMMENTS, { ...all, [abs]: next });
+  if (!moved.size) return;
+  const queued = shared(COMMENTS) ?? {};
+  setShared(COMMENTS, Object.fromEntries(Object.entries(queued).map(([tab, l]) => [tab, l.map((q) => {
+    const r = moved.get(q.replyTo ?? q.id);
+    return r ? { ...q, start: r.start, end: r.end } : q;
+  })])));
+}
+
+// Every commented file under `root`, read from disk and reanchored (the Changes tab's refresh).
+export async function reanchorUnder(root) {
+  for (const abs of Object.keys(shared(FILE_COMMENTS) ?? {})) {
+    if (abs.startsWith(`${root}/`)) reanchor(abs, await readTextFile(abs).catch(() => null));
+  }
 }
 
 export const showResolved = () => Boolean(shared(SHOW_RESOLVED));
@@ -219,7 +250,7 @@ export function commentCard(t, c, { w, ml = 0, bar = false, open = false }) {
 }
 
 const linesLabel = (c) => c.start == null ? "Whole file"
-  : `${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}`;
+  : `${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}${c.outdated ? " (outdated)" : ""}`;
 
 // A resolved comment collapsed: one line, its lines, its first line of text, how many replies; a click opens it.
 function collapsedCard(t, c, { w, ml, bar }) {

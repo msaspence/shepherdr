@@ -4,7 +4,7 @@
 // hidden unless the header's switch shows them). Every other file keeps Herdr's own editor preview.
 // Commenting: select lines in the editor and click Comment, or click a line number in the lines view (Shift+click
 // stretches the pick); the form opens under the lines. Thread lines are the PR head's, so uncommitted edits above a
-// thread can shift it; a kept comment's lines are as written.
+// thread can shift it; a kept comment's lines follow the file's edits (comments.js reanchor).
 import { div, list } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
 import { panes, settings, theme } from "herdr";
@@ -121,6 +121,7 @@ export default class FilesWithComments extends Files {
     if (!this.file || !this.code) return base;
     const abs = `${this.root}/${this.file}`, found = this.threads();
     const pk = this.picked?.file === this.file ? this.picked : null;
+    ch?.reanchor?.(abs, this.code.value()); // comments follow the file's edits
     const kept = ch?.fileComments?.(abs) ?? [];
     if (found.length || kept.length || pk) return this.lines(abs, found, pk);
     if (!ch?.submitComment) return base;
