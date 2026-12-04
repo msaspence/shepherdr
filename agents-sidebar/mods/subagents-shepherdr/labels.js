@@ -1,3 +1,4 @@
+// A copy is agents-sidebar-agents/labels.js (for the agents list): keep the two the same.
 // A sub-agent's or side chat's label for the list, following the conversation: after each turn it finishes, Haiku
 // (claude -p) titles the conversation so far, and that title is kept (data/subagents-shepherdr/labels.json) so an
 // ended one keeps its last. Until the first is made: the label the agent gave it when starting it

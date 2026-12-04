@@ -5,6 +5,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { drawerFade, sidebarIdle } from "./drawer.js";
 import { openArchive } from "./archive.js";
+import { labelOf } from "./labels.js";
 import { PR_LOOK, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking } from "herdr";
 
@@ -411,11 +412,18 @@ export default class Agents extends View {
     // otherwise read the same.
     const leads = leadPanes(allPanes);
     const tabs = new Map(allSpaces.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const termOf = new Map(all.map((x) => [x.address, x]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
+      const own = tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "");
+      // A chat's agent gets the sub-agents' Haiku title (labels.js), redone after each turn. Its tab name is only
+      // the first prompt (shepherdr-chat's renameTab); a rename is the pane name.
+      const term = termOf.get(a.address);
+      const chat = term?.labels?.["herdr-chat.chat"];
+      const terse = chat ? labelOf(chat, { turn: term.turn, working: a.status === "working", given: own || null }, cx) : null;
       // a pane name (pane.rename, double/right-click a row) wins.
-      return [a.address, a.pane_name || (tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || ""))];
+      return [a.address, a.pane_name || terse || own];
     }));
     const label = (a) => labels.get(a.address);
     // A /fork's agent (shepherdr-chat): its host's label names the agent it came from.
