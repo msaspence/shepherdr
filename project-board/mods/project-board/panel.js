@@ -1105,6 +1105,8 @@ const register = {
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;
+// The task's page is fetched again on its next render (a draft's agent changed it).
+export const staleTask = (key) => { const e = entries.get(key); if (e) e.at = 0; };
 export const taskPage = register.render; // the board's side panel: ctx with task (key) and space
 
 // Run under `herdr-app check`.

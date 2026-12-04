@@ -71,14 +71,31 @@ aren't shown).
 
 `draft.js`. The card tool (**C**, or the toolbar's +) places a draft card where you click: a card in no project
 tool, with just a title and a description, written in the side panel. Its corner shows a Notion icon where an agent
-would be, with the same dotted ring as the no-agent button. Click it, or **Create in Notion** in the side panel, to open
-the draft and start a conversion chat below it. The chat is a headless Claude Code session (`claude -p`, one run per
-turn, resumed with `--session-id`/`--resume`, read-only tools in the space's folder, no MCP), so it never shows up
-in the agents list. It's given the card and the space's first Notion database's fields and options, asks about
-anything missing, contradictory or ambiguous, and then proposes the task as a ```` ```task ```` JSON block. That
-shows as a card with a **Create task** button. Creating the task fills the fields (assigned to you unless people were
-named) and writes the body as one block per line. The draft is removed and its spot on the board goes to the new
-task. Drafts are kept in shared `project-board.drafts`, chat included. Removing one from the board deletes it.
+would be, with the same dotted ring as the no-agent button. Click it, or **Create in Notion** in the side panel, to start
+a drafting chat: the panel slides out wider (its split width is kept in shared `project-board.split-w`) and splits, the
+chat on the left and the spec on the right: the draft's form (title, the agent's properties, description) until the task
+is created, then the task's page.
+
+The chat is a full shepherdr-chat, its view embedded as subagents-shepherdr embeds it (its `.js` copied into
+`chat-<checksum>/`, git-ignored). Its host is shepherdr-chat's, started with `hc run --no-parent` and no pane, labelled
+`herdr-chat.role=draft` (so shepherdr-chat's orphan sweep leaves it be) and `project-board.draft=<key>`, so it isn't in
+the agents list. Claude Code runs in the space's folder with no MCP servers, in `dontAsk` mode with only Read, Grep,
+Glob, WebSearch, WebFetch, Write/Edit of its spec file and `task.sh` (outside Claude Code's sandbox, via `--settings`),
+so it can't do the work the card describes. Its system prompt (`system` in `draft.js`) is a spec-writing brief: a first
+draft straight away, investigating the code and the web before asking, interrogating for ambiguity, uncertainty,
+contradictions and gaps by kind of task (bug, feature, refactor, investigation), rounds of numbered questions with
+recommendations, a bar to meet before creating, the body's sections, and the database's fields and options for the
+properties.
+
+The agent works on the spec as JSON in `data/project-board/drafts/<key>.json` through `task.sh <get|save|create>
+<spec>`, which writes the command to `<spec>.go` and prints the board's answer from `<spec>.result` (the board checks
+each second, while a board view that has opened its side panel runs). `get` writes the spec as it stands on the right,
+the person's edits included; `save` puts it there (the draft before creation, the Notion page after: properties, and the
+body in place of the old one) and says which properties it couldn't set; `create` saves and creates the page, assigned
+to you unless people were named. The card's spot then goes to the new task, and the chat stays with it: opening the
+task's card splits the panel again, and saves go to its page. **End chat** (after creation) ends the host and forgets
+the draft. Removing an uncreated draft from the board ends its chat too. A host that's gone (Herdr restarted) starts
+again on the same chat, resuming its session. Drafts are kept in shared `project-board.drafts`.
 
 ## State
 

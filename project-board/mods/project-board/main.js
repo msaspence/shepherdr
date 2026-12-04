@@ -5,7 +5,7 @@ import { providers } from "./providers/index.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { ATTACHED, AttachDialog, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
-import { addDraft, check as checkDraft, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion } from "./draft.js";
+import { addDraft, chatDraft, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -19,6 +19,7 @@ const GRID_FROZEN_KEY = "project-board.grid-frozen";
 const NEW_CARD_H = 150; // a new card's height before it has been measured
 const GAP = 24;
 const SIDE_W_KEY = "project-board.side-w"; // the task side panel's width, dragged by its left edge
+const SPLIT_W_KEY = "project-board.split-w"; // its width while split around a draft's chat (draft.js)
 const REMOVED_KEY = "project-board.removed"; // task key -> true: taken off the board by hand, kept off
 const NOTES_KEY = "project-board.notes"; // note key -> { space, x, y, text }: text written on the board (the text tool)
 const NOTE_W = 440; // a note's widest, before its text wraps
@@ -612,39 +613,59 @@ export default class ProjectBoard extends View {
       .when(Boolean(this.sideDrag), (el) => el.cursor_col_resize()
         .on_mouse_move((e, cx) => {
           const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
-          this.sideW = Math.round(Math.min(W - 120, Math.max(320, W - e.local_position.x)));
+          const w = Math.round(Math.min(W - 120, Math.max(this.sideDrag === "split" ? 640 : 320, W - e.local_position.x)));
+          if (this.sideDrag === "split") this.splitW = w; else this.sideW = w;
+          this.sideShown = w;
           cx.notify();
         })
-        .on_mouse_up("left", (_e, cx) => { this.sideDrag = false; setShared(SIDE_W_KEY, this.sideW); cx.notify(); }));
+        .on_mouse_up("left", (_e, cx) => {
+          if (this.sideDrag === "split") setShared(SPLIT_W_KEY, this.splitW); else setShared(SIDE_W_KEY, this.sideW);
+          this.sideDrag = false;
+          cx.notify();
+        }));
   }
 
-  // The task open in the side panel: the context panel's Task tab view, over the board's right side.
+  // The task open in the side panel: the context panel's Task tab view, over the board's right side. A card with a
+  // drafting chat (draft.js) splits it, wider: the chat on the left, the draft's form or its task's page on the right.
   renderSide(t, cx) {
     const { key, state } = this.side;
-    const w = (this.sideW ??= shared(SIDE_W_KEY) ?? 480);
-    const ctx = { t, cx, task: key, space: this.space, state, width: w, split: false, show: () => {},
-      scrollToEnd: () => this.sideScroll.scroll_to_item(2), // the spacer after the page
-      created: (k, cx) => this.draftCreated(key, k, cx) };
-    return v_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
+    const draft = chatDraft(key);
+    const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
+    const target = Math.min(W - 120, draft ? (this.splitW ??= shared(SPLIT_W_KEY) ?? Math.max(960, Math.round(W * 0.7))) : (this.sideW ??= shared(SIDE_W_KEY) ?? 480));
+    // Slides to its width (as the chat starts, say): eased a quarter of the way each frame.
+    this.sideShown ??= this.sideW ?? target;
+    if (Math.abs(this.sideShown - target) > 1 && !this.sideDrag) {
+      this.sideShown += (target - this.sideShown) * 0.25;
+      cx.timer.after(16, (cx) => cx.notify());
+    } else this.sideShown = target;
+    const w = Math.round(this.sideShown);
+    const right = draft ? Math.max(360, Math.round(w * 0.45)) : w;
+    const ctx = { t, cx, task: key, space: this.space, state, width: right, split: false, show: () => {},
+      scrollToEnd: () => this.sideScroll.scroll_to_item(2) }; // the spacer after the page
+    const page = v_flex().id("side-body").h_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
+      .map((el) => (draft ? el.w(right).flex_none() : el.size_full()))
+      // Lined up with the page's text, which is inset 4px; the right side clears the close button.
+      .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
+      .child(isDraft(key) ? draftPage(ctx) : taskPage(ctx)).child(div().h(8).flex_none());
+    return h_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
       // Its fields and buttons get presses first; the cards and notes under it don't (they'd select, and take the keyboard).
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
-      .child(v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
-        // Lined up with the page's text, which is inset 4px; the right side clears the close button.
-        .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
-        .child(isDraft(key) ? draftPage(ctx) : taskPage(ctx)).child(div().h(8).flex_none()))
+      .when(Boolean(draft), (el) => el.child(div().flex_1().min_w(0).h_full().child(draftChat(t, draft, cx))).child(div().w(1).h_full().flex_none().bg(t.border)))
+      .child(page)
       // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
       .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
-        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = true; cx.notify(); }))
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = draft ? "split" : "side"; cx.notify(); }))
       // Ghost: no fill or border until hovered. Last, so it stays above the scrolling content.
       .child(div().id("side-close").absolute().top(8).right(10).size(26).rounded(6).flex().items_center().justify_center()
         .cursor_pointer().hover((st) => st.bg(t.hover))
-        .on_click((_e, cx) => { this.side = null; cx.notify(); })
+        .on_click((_e, cx) => { this.side = null; this.sideShown = null; cx.notify(); })
         .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)));
   }
 
   // Shows a card in the side panel (from an event handler: a draft's text fields are made here).
   openSide(key, cx) {
+    watchDrafts(cx, (draft, task, cx) => this.draftCreated(draft, task, cx));
     if (isDraft(key)) openDraft(key, cx);
     this.side = { key, state: {} };
     cx.notify();
@@ -671,7 +692,7 @@ export default class ProjectBoard extends View {
 
   // Whether a board event's pointer is over the side panel (which sits over the board, so the board sees it too).
   overSide(e) {
-    return Boolean(this.side && this.size && (e.local_position?.x ?? 0) > this.size.width / (settings()?.zoom || 1) - this.sideW);
+    return Boolean(this.side && this.size && (e.local_position?.x ?? 0) > this.size.width / (settings()?.zoom || 1) - (this.sideShown ?? this.sideW));
   }
 
   renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers, cards }) {
