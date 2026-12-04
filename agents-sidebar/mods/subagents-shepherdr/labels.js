@@ -43,22 +43,26 @@ async function messages(chat, since) {
   return out;
 }
 
-async function load() {
-  if (saved) return saved;
-  savedText = await readTextFile(STORE()).catch(() => null);
-  try { saved = JSON.parse(savedText ?? "{}"); } catch { saved = {}; }
+// `fresh` reads the file again (another panel's copy may have written it); `saved` keeps the old value meanwhile,
+// so a row never drops back to its given label while the read runs.
+async function load(fresh = false) {
+  if (saved && !fresh) return saved;
+  const text = await readTextFile(STORE()).catch(() => null);
+  try { saved = JSON.parse(text ?? "{}"); } catch { saved = saved ?? {}; }
+  savedText = text;
   return saved;
 }
 
 async function save(chat, entry) {
   for (let i = 0; i < 3; i++) {
+    if ((saved?.[chat]?.turn ?? 0) >= entry.turn && saved[chat].label) return; // another panel titled this turn: keep its
     const next = JSON.stringify({ ...saved, [chat]: entry }, null, 1);
     try {
       if (savedText == null) await exec("mkdir", ["-p", STORE().replace(/\/[^/]+$/, "")]);
       await writeTextFile(STORE(), next, savedText);
       saved = JSON.parse(next); savedText = next;
       return;
-    } catch { saved = null; await load(); } // another panel wrote it: read it again and redo
+    } catch { await load(true); } // another panel wrote it: read it again and redo
   }
 }
 
@@ -89,6 +93,9 @@ export function labelOf(chat, { since = 0, turn = null, working = false, given =
   if (saved && turn && !working && (s?.turn ?? 0) < turn && !f.genBusy && !checking()) {
     f.genBusy = true;
     cx.spawn(async (cx) => {
+      // The other panel's copy (agents list / sub-agents list) may have titled this turn already: use its.
+      await load(true).catch(() => {});
+      if ((saved?.[chat]?.turn ?? 0) >= turn) { f.genBusy = false; cx.notify(); return; }
       let label = null;
       try { label = await generate(chat, since); } catch {}
       await save(chat, { label: label ?? s?.label ?? null, turn }).catch(() => {});
