@@ -143,9 +143,10 @@ function openDrawer(key = "sidebar-drawer") {
     width: shared("agents-sidebar.width") ?? 268, height: 1, layout: layoutTree });
 }
 
-// Drawer windows a reload left behind: nothing tracks their ids any more, so they'd never close. Opening a
-// key again replaces its window, so each is replaced by an empty one that closes straight away.
-const DRAWER_KEYS = ["sidebar-drawer", "sidebar-drawer-b", "sidebar-drawer-c"];
+// Drawer windows (and the drag's full-window cursor layer) a reload left behind: nothing tracks their ids any
+// more, so they'd never close, and the cursor layer would swallow every click over the chat. Opening a key again
+// replaces its window, so each is replaced by an empty one that closes straight away.
+const DRAWER_KEYS = ["sidebar-drawer", "sidebar-drawer-b", "sidebar-drawer-c", "sidebar-drag-cursor"];
 function closeStrayDrawers() {
   for (const key of DRAWER_KEYS) closeOverlay(openOverlay({ kind: "window", key, frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, layout: { id: `stray-${key}`, type: "column", children: [] } }));
   setShared("agents-sidebar.drawer.closing", null);
@@ -168,14 +169,14 @@ const popup = () => props()?.harness || props()?.archive;
 
 // The Repairs tab's Auto fix, for every agent whether its panel is open or not: github-pr's autoFixAll, here as this
 // copy is always shown. github-pr's code only runs once a copy of it is shown, so until it has registered (no panel
-// opened yet), it's opened in a 1px frameless window and closed again, as the context panel loads its tab mods.
+// opened yet), it's opened in a 2px frameless window (1 would be the whole window) and closed again, as the context panel loads its tab mods.
 let gpLoading = false;
 function autoFix(cx) {
   const gp = globalThis.contextPanel?.["github-pr"];
   if (gp?.autoFixAll) return gp.autoFixAll(cx);
   if (gpLoading) return;
   gpLoading = true;
-  const id = openOverlay({ mod: "github-pr", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { "context-panel": "load" } });
+  const id = openOverlay({ mod: "github-pr", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { "context-panel": "load" } });
   cx.timer.after(500, () => { closeOverlay(id); gpLoading = false; });
 }
 

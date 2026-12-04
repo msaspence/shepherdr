@@ -64,8 +64,9 @@ export async function scanTabMods() {
 }
 
 // A mod's code runs only once a copy of it is shown, so each mod that hasn't registered, or whose .js files
-// changed since it was opened (panels check every few seconds), is opened in a 1px frameless window (props["context-panel"] = "load"; it draws
-// nothing there) and closed again; its module code registers as it loads.
+// changed since it was opened (panels check every few seconds), is opened in a 2px frameless window (props["context-panel"] = "load"; it draws
+// nothing there) and closed again; its module code registers as it loads. 2px, not 1: a size up to 1 is a share
+// of the window, and a full-window one a reload left open (its close timer stopped) swallowed every click.
 const loaded = new Map(); // mod -> its .js files' text when it was opened
 // Every top-level .js file of a mod, so a change to any module it imports counts.
 const sourceOf = async (folder) => {
@@ -83,7 +84,7 @@ export async function loadTabMods(cx, mods) {
       if (registry()[mod] && loaded.get(mod) === source) continue;
       loaded.set(mod, source);
       loading.add(mod);
-      opened.push([mod, openOverlay({ mod, kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { "context-panel": "load" } })]);
+      opened.push([mod, openOverlay({ mod, kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { "context-panel": "load" } })]);
     } catch {}
   }
   if (!opened.length) return;
