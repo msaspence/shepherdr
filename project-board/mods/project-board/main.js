@@ -1055,7 +1055,9 @@ export default class ProjectBoard extends View {
       return box.id(key).w(u(NOTE_W)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(Textarea.new(this.editing.state).w_full().p(u(4)).rounded(u(4)).border_1().border_color(t.accent).bg(t.background).font_family(NOTE_FONT).text_size(u(NOTE_SIZE)));
     const marked = this.selected.has(key) || this.drag?.key === key || key in (this.drag?.group ?? {});
-    return box.id(key).max_w(u(NOTE_W)).p(u(4)).rounded(u(4)).border_1().border_color(marked ? t.accent : t.canvas)
+    // An absolute box without a width is fitted to the board's space right of it, so text near the edge would wrap
+    // there. The note sits in a NOTE_W-wide holder instead and shrinks to its text inside it, overflowing the board.
+    return h_flex().absolute().left(p.x).top(p.y).w(u(NOTE_W)).items_start().child(box.relative().left(0).top(0).flex_none().id(key).max_w(u(NOTE_W)).p(u(4)).rounded(u(4)).border_1().border_color(marked ? t.accent : t.canvas)
       .cursor_grab()
       .on_size_change((size, cx) => {
         if (this.heights[key] === size.height / z && this.widths[key] === size.width / z) return;
@@ -1065,7 +1067,7 @@ export default class ProjectBoard extends View {
       })
       .on_mouse_down("left", (e, cx) => this.press(key, e, cx))
       .on_click((e, cx) => e.click_count >= 2 && this.editNote(key, cx))
-      .child(n.text);
+      .child(n.text));
   }
 
   // A sticky note: the note's text on a fixed-width yellow square, written in the same way.
