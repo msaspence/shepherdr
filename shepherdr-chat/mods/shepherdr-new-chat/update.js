@@ -207,7 +207,7 @@ export class UpdateDialog {
       .hover((s) => s.opacity(0.85)).on_click((_e, cx) => this.answer(what, cx)).child(label);
     let title, body, buttons;
     if (p.step === "restart") {
-      title = `herdr-chat ${p.version ?? ""} is installed`.trim();
+      title = "The shepherdr-chat host was rebuilt"; // Local edit: rebuilt from host.patch, not an upstream install
       body = [`${p.count} ${p.count === 1 ? "chat still runs" : "chats still run"} the version from before. Restart ${p.count === 1 ? "it" : "them"} to update?`,
         "Each conversation stays where it is. A chat that's working, or waiting on sub-agents, restarts when it's done."];
       buttons = [btn("update-later", "Later", false, "later"), btn("update-restart", p.count === 1 ? "Restart chat" : "Restart chats", true, "restart")];

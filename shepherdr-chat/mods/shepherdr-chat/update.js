@@ -62,9 +62,9 @@ export class Updater {
     this.wanted = true;
   }
 
-  /** "herdr-chat 0.3.0", or a plain name when config.json has no version. */
+  /** Local edit: the fork's host is rebuilt by re-applying host.patch, not upgraded, so no upstream name or version. */
   label() {
-    return this.cfg?.version ? `herdr-chat ${this.cfg.version}` : "the new herdr-chat";
+    return "the rebuilt host";
   }
 
   /** Whether to restart now (the view then calls replaceHost). `host`: its terminal; `replacing`: a replacement already under way. */
@@ -98,8 +98,8 @@ export class Updater {
   /** The bar: {text, button} or null. `busy`: the agent is working or has sub-agents out. */
   bar(welcome, agent) {
     if (!this.canRestart(welcome)) return null;
-    if (this.wanted) return { text: `${this.label()}: this chat restarts when ${agent} is done. The conversation stays.`, button: false };
-    return { text: `${this.label()} is installed. This chat still runs the version from before. Restart it to update; the conversation stays.`, button: true };
+    if (this.wanted) return { text: `The shepherdr-chat host was rebuilt: this chat restarts when ${agent} is done. The conversation stays.`, button: false };
+    return { text: `The shepherdr-chat host was rebuilt. This chat still runs the version from before. Restart it to update; the conversation stays.`, button: true };
   }
 
   dump(welcome) {
