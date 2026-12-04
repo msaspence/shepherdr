@@ -47,7 +47,38 @@
          }
        });
      }).catch(() => {
-@@ -163111,7 +163113,7 @@
+@@ -161582,14 +161584,19 @@
+     return typedText(s.text, s.skills);
+   }
+   /** A new session holding what came before that message; its text goes back to the client's composer. */
+-  async fork(point) {
++  async fork(point, files = false) {
+     if (!point) throw new Error("fork needs `point`: an id from fork_points");
+     const agent = this.requireAgent();
+     if (!agent.fork) throw new Error(`${this.agent} can't fork from the chat`);
++    if (files && !agent.rewindFiles) throw new Error(`${this.agent} can't revert files from the chat`);
+     if (this.runActive) await this.abort();
++    // Local edit: `files` first puts the files back as they were when that message was sent (Claude Code's checkpoints).
++    const reverted = files ? await agent.rewindFiles(point) : null;
+     const { text } = await agent.fork(point);
+     await this.afterSessionChange();
+-    this.notice("info", "Forked: a new session up to that message. The original is unchanged (/resume).");
++    this.notice("info", reverted
++      ? `Rewound to that message${reverted.length ? `, reverting ${reverted.length === 1 ? "1 file" : `${reverted.length} files`}` : ""}. The original session is unchanged (/resume).`
++      : "Forked: a new session up to that message. The original is unchanged (/resume).");
+     return { text: this.asTyped(text) };
+   }
+   /** /resume's list (host/sessions.ts): `here` sessions switch this chat; another folder's opens a chat there (the client's). */
+@@ -161856,7 +161863,7 @@
+       case "fork_points":
+         return this.forkPoints();
+       case "fork":
+-        return this.fork(String(a.point ?? ""));
++        return this.fork(String(a.point ?? ""), a.files === true); // local edit: files, the message's rewind button
+       case "sessions":
+         return this.sessions(a);
+       case "switch_session":
+@@ -163111,7 +163118,7 @@
      rename: true,
      fork: true,
      images: true,
@@ -56,7 +87,7 @@
      tui: true
    };
    opts;
-@@ -164026,6 +164028,8 @@
+@@ -164026,6 +164033,8 @@
    sawStates = false;
    running = false;
    totalCost = 0;
@@ -65,7 +96,7 @@
    contextWindow = null;
    msg = null;
    compacting = false;
-@@ -164125,6 +164129,7 @@
+@@ -164125,6 +164134,7 @@
        }
        case "rate_limit_event": {
          const info = rec.rate_limit_info ?? {};
@@ -73,7 +104,7 @@
          if (!info.status || info.status === "allowed" || info.status === "allowed_warning") return [];
          const when = typeof info.resetsAt === "number" ? ` until ${new Date(info.resetsAt * 1e3).toLocaleTimeString()}` : "";
          return [{ type: "notice", level: "warning", source: "host", text: `Claude Code is rate limited (${info.rateLimitType ?? "limit"})${when}.`, once: "run" }];
-@@ -164820,7 +164825,7 @@
+@@ -164820,7 +164830,7 @@
      rename: true,
      fork: true,
      images: true,
@@ -82,7 +113,7 @@
      tui: true
    };
    opts;
-@@ -164915,11 +164920,11 @@
+@@ -164915,11 +164925,11 @@
        "summarized",
        ...this.modelValue ? ["--model", this.modelValue] : [],
        ...this.effort ? ["--effort", this.effort] : [],
@@ -92,11 +123,11 @@
      ];
      host.log(`spawn ${this.opts.command} ${args2.join(" ")}`);
 -    const env = agentEnv({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" });
-+    const env = agentEnv({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_ARTIFACT: "1" }); // local edit: Artifacts (claude-artifacts MCP), off by default under -p
++    const env = agentEnv({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: "true", CLAUDE_CODE_ARTIFACT: "1" }); // local edit: checkpoints for rewindFiles; Artifacts (claude-artifacts MCP), off by default under -p
      delete env.NODE_OPTIONS;
      const p = new ClaudeProcess({ command: this.opts.command, args: args2, cwd: this.opts.cwd, env });
      this.proc = p;
-@@ -164940,7 +164945,7 @@
+@@ -164940,7 +164950,7 @@
      };
      this.emit({ type: "session", id, file: this.file, ...resume || fork ? {} : { name: null } });
      this.startWatchdog();
@@ -105,7 +136,7 @@
      this.models = Array.isArray(init.models) ? init.models : [];
      this.commandList = Array.isArray(init.commands) ? init.commands : [];
      const version = typeof init.claude_code_version === "string" ? init.claude_code_version : null;
-@@ -165332,7 +165337,7 @@
+@@ -165332,7 +165342,7 @@
      const r2 = await this.require().control({ subtype: "get_context_usage", detail: "summary" }, 1e4);
      const n = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
      const cost = this.costBase + this.mapper.totalCost;
@@ -114,7 +145,7 @@
    }
    /** Claude Code's own guard: its live-process registry (~/.claude/sessions/<pid>.json). */
    sessionHolder(session) {
-@@ -165406,6 +165411,28 @@
+@@ -165406,6 +165416,45 @@
     * --resume-session-at <the answer before that prompt>` (a new session id; the
     * original stays). Before the first prompt there is nothing to keep: a new session.
     */
@@ -140,15 +171,30 @@
 +    this.forked = { from, fromFile, at, file: sessionPath(this.opts.cwd, randomUUID2()) };
 +    return this.forked.file;
 +  }
++  /**
++   * Local edit: put the files back as they were when that message (a fork_points id) was sent: a dry run
++   * first, so nothing changes when it can't (a message from before checkpoints were on). The files changed.
++   */
++  async rewindFiles(point) {
++    const p = this.require();
++    const ask = async (dry) => {
++      const r2 = await p.control({ subtype: "rewind_files", user_message_id: point, dry_run: dry }, 3e4);
++      if (r2?.canRewind === false) throw new Error(r2.error === "No file checkpoint found for this message."
++        ? "There's no file checkpoint for that message (sent before checkpoints were on), so its files can't be reverted. /rewind rewinds the conversation only."
++        : r2.error ?? "Couldn't revert the files");
++      return r2 ?? {};
++    };
++    const dry = await ask(true);
++    await ask(false);
++    return dry.filesChanged ?? [];
++  }
    async fork(point) {
      const from = this.file && existsSync7(this.file) ? this.file : null;
      const p = from ? forkPoints(from).find((x) => x.id === point) : void 0;
-@@ -167984,6 +168011,21 @@
-   } catch (e) {
-     const err = e;
+@@ -167986,6 +168035,21 @@
      return `hc label ${plan.terminal}: ${(err.stderr?.toString() || err.message || String(e)).trim()}`;
-+  }
-+}
+   }
+ }
 +// Local edit: { parent, parentChat, name, agent } of this sub-agent's terminal, each null when unknown. parentChat:
 +// the parent's chat id when it's a chat, which outlives its host's terminal (a restarted host gets a new one).
 +function subagentMeta(plan) {
@@ -162,10 +208,12 @@
 +    return { parent: t.parent ?? null, parentChat, name: t.name ?? null, agent: typeof agent === "string" && /^[\w.-]+$/.test(agent) ? agent : null };
 +  } catch {
 +    return {};
-   }
- }
++  }
++}
  
-@@ -167998,7 +168040,7 @@
+ // host/settings.ts
+ import { readFileSync as readFileSync14 } from "node:fs";
+@@ -167998,7 +168062,7 @@
      return {};
    }
  }
@@ -174,7 +222,7 @@
  var settingsPath = (appHome) => join17(appHome, "data", "herdr-chat", "settings.json");
  var list = (v) => Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : null;
  var strings = (v) => v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)])) : {};
-@@ -168240,7 +168282,9 @@
+@@ -168240,7 +168304,9 @@
    const cwd = resolve5(a.flags.get("cwd")?.[0] ?? process.cwd());
    const stateDir = resolve5(a.flags.get("state-dir")?.[0] ?? defaultStateDir());
    const sessionArg = a.flags.get("session")?.[0];
@@ -185,7 +233,7 @@
    const terminalId = process.env.HC_TERMINAL_ID ?? null;
    const logDir = join19(stateDir, "logs");
    mkdirSync8(logDir, { recursive: true, mode: 448 });
-@@ -168271,7 +168315,21 @@
+@@ -168271,7 +168337,21 @@
    const handModel = handOver ? a.flags.get("model")?.[0] ?? null : null;
    const handThinking = handOver ? a.flags.get("thinking")?.[0] ?? null : null;
    const token = randomBytes4(32).toString("hex");
@@ -207,7 +255,7 @@
    log(`serve chat=${chatId} cwd=${cwd} session=${session ?? "-"} provider=${provider} cmd=${agentCommand ?? "(default)"} pid=${process.pid}`);
    rmSync3(join19(stateDir, "images", chatId), { recursive: true, force: true });
    const startedAt = Date.now();
-@@ -168289,6 +168347,7 @@
+@@ -168289,6 +168369,7 @@
      terminal: terminalId,
      startedAt,
      agentVersion: null,
@@ -215,7 +263,7 @@
      ...hostBuild()
    };
    let holding = true;
-@@ -168345,7 +168404,32 @@
+@@ -168345,7 +168426,32 @@
      bye: () => {
      }
    });
@@ -248,7 +296,7 @@
      chat.send({ text, source: "external", ...from ? { from } : {} }).catch((e) => term.line(`! ${e instanceof Error ? e.message : e}`));
    };
    term.onAbort = () => void chat.abort();
-@@ -168458,6 +168542,12 @@
+@@ -168458,6 +168564,12 @@
        }
        Object.assign(process.env, plan.env);
        const warning = labelSelf(plan);

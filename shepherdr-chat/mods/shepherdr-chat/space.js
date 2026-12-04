@@ -1,3 +1,4 @@
+import { isBubble } from "./util.js";
 // The timeline's spacing, on one scale (4, 6, 8, 12, 16, 20, 28): the gaps
 // between rows (turns, prose, work) and inside an answer (blocks, headings).
 // cards.js and rich.js read these; nothing else spells them out.
@@ -34,6 +35,7 @@ export function space(rows) {
     const k = kindOf(r);
     if (k === "footer") r.slot = true;
     else if (k === "assistant") r.slot = !r.item.streaming && (Boolean(r.footer) || !next || isUser(next));
+    else if (k === "user") r.slot = isBubble(r.item); // its actions row under the bubble
     else r.slot = false;
   }
   for (let i = 0; i < rows.length; i++) {

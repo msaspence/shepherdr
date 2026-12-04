@@ -2081,6 +2081,37 @@ export default class HerdrChat extends View {
     cx.notify();
   }
 
+  // Local edit: a message's rewind button. A first click arms it (for 4 s); a second rewinds the conversation to
+  // before the message (the host's fork, as /rewind: a new session up to it, its text back in the composer) and
+  // first reverts the files changed since (Claude Code's checkpoints; nothing changes if it can't).
+  rewindTo(it, cx) {
+    if (this.rewindArmed !== it.id) {
+      this.rewindArmed = it.id;
+      cx.timer.after(4000, () => { if (this.rewindArmed === it.id) { this.rewindArmed = null; cx.notify(); } });
+      return cx.notify();
+    }
+    this.rewindArmed = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        // The message's fork point: fork_points has no item ids, so its text, counting from the newest.
+        const norm = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+        const want = norm(typedText(it));
+        const users = this.store.items.filter((x) => x.kind === "user" && norm(typedText(x)) === want);
+        const nth = users.length - 1 - users.findIndex((x) => x.id === it.id);
+        const d = await this.req("fork_points", {}, cx);
+        const point = (d?.points ?? []).filter((p) => norm(p.text) === want)[nth];
+        if (!point) return this.flash("Can't rewind to that message: it isn't in this session any more", cx);
+        const r = await this.req("fork", { point: point.id, files: true }, cx);
+        this.composer.set(r?.text ?? "");
+        this.composer.focus();
+      } catch (e) {
+        this.flash(`Rewind: ${message(e)}`, cx);
+      }
+      cx.notify();
+    });
+  }
+
   // An image or diagram, big, in a dialog over the window.
   enlarge(path, size, cx) {
     const rel = homeRel(path, appHome());
@@ -2761,6 +2792,7 @@ export default class HerdrChat extends View {
       copy: (id, text, cx) => this.copy(id, text, cx), copied: (id) => this.copiedAt.has(id),
       enlarge: (p, size, cx) => this.enlarge(p, size, cx), svgSize: (p) => this.svgSize(p), traceThumb: (p, w, h) => this.thumbsSeen?.add(p, w, h),
       openFile: (p, line, cx) => this.openFile(p, line, cx), editResend: (it, cx) => this.editResend(it, cx),
+      rewindTo: this.sub ? null : (it, cx) => this.rewindTo(it, cx), rewindArmed: this.rewindArmed ?? null, // local edit
       revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
       setHover: (id, on, cx) => this.setHover(id, on, cx), svgHover: this.svgHover ?? null,
       setSvgHover: (key, on, cx) => this.setSvgHover(key, on, cx), groupOpen: (id) => this.groups.get(id),
@@ -3005,7 +3037,7 @@ export default class HerdrChat extends View {
   rowGen(t) {
     const m = this.store.state.model;
     return JSON.stringify([t, monoFont(), this.colW(), this.cwd, this.caps()?.cost !== false, Math.floor(Date.now() / 30000),
-      Boolean(this.hoverOff), this.frozenHover ?? null, [...this.expanded], [...this.full], [...this.copiedAt.keys()], [...this.groups], this.svgHover ?? null,
+      Boolean(this.hoverOff), this.frozenHover ?? null, this.rewindArmed ?? null, [...this.expanded], [...this.full], [...this.copiedAt.keys()], [...this.groups], this.svgHover ?? null,
       [...this.svgSizes.values()].filter(Boolean).length, this.codeViews.size, m?.id ?? null, m?.name ?? null, this.modelNames?.size ?? 0]);
   }
 

@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc } from "./util.js";
+import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc, isBubble } from "./util.js";
 import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
@@ -82,13 +82,19 @@ function images(paths, sizes, owner, c) {
 // on hover; the run's footer, when given, stays.
 function actions(it, footer, c, { align = "start", text } = {}) {
   const t = c.t;
-  const on = it && c.hover === it.id;
+  const on = it && (c.hover === it.id || c.rewindArmed === it.id);
   const btn = (id, ic, tip, fn) => h_flex().id(id).h(22).w(24).items_center().justify_center().rounded(6).cursor_pointer()
     .text_color(t.dim).map((h) => hov(h, id, (s) => s.bg(t.hover).text_color(t.foreground))).tooltip(tip).on_click(fn).child(icon(ic, 12.5));
   const acts = it ? h_flex().gap(2).items_center().opacity(on ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" })
     .child(div().id(`ts-${it.id}`).px(4).text_size(11).text_color(t.dim).tooltip(absTime(it.ts)).child(relTime(it.ts, c.now)))
     .when(on, (e) => e.child(copyButton(`msg:${it.id}`, text ?? it.text ?? "", c, { size: 12.5 }))
       .when(it.kind === "user", (x) => x.child(btn(`edit-${it.id}`, "pencil", "Edit and resend", (_e, cx) => c.editResend(it, cx)))))
+    // Local edit: rewind to before this message, its files too; a first click arms it (c.rewindArmed).
+    .when(Boolean(c.rewindTo) && on && it.kind === "user" && isBubble(it), (e) => e.child(c.rewindArmed === it.id
+      ? h_flex().id(`rewind-${it.id}`).h(22).px(6).gap(4).items_center().rounded(6).cursor_pointer().text_size(11).text_color(t.ansi1)
+        .map((h) => hov(h, `rewind-${it.id}`, (s) => s.bg(t.hover))).tooltip("Rewinds the conversation to before this message and reverts the files changed since")
+        .on_click((_e, cx) => c.rewindTo(it, cx)).child(icon("undo", 12.5)).child("Rewind?")
+      : btn(`rewind-${it.id}`, "undo", "Rewind to here, reverting file changes", (_e, cx) => c.rewindTo(it, cx))))
     : null;
   let foot = null;
   if (footer) {
@@ -137,7 +143,7 @@ function user(it, c) {
   else if (it.source === "extension") tags.push(div().child("from an extension"));
   else if (it.source === "queued") tags.push(div().child("queued"));
   if (it.images) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
-  // The actions sit left of the bubble, on its last line: no extra height.
+  // The actions sit under the bubble, right-aligned (space.js counts the row as its slot).
   const b = SPACE.bubble;
   const body = (key) => div().text_size(14).line_height(`${SPACE.lineH}px`).child(prose(`md-${it.id}${key}`, text || " "));
   const skills = skillsOf(it);
@@ -154,14 +160,14 @@ function user(it, c) {
   // One pill sits beside a short line; several wrap as a row of their own (beside the text, it can't size itself).
   else if (skills.length === 1 && !text.includes("\n") && text.length <= 80) content = [h_flex().gap(8).items_center().child(skillPill(it, skills[0], 0, c)).child(body("-i").flex_1().min_w(0)), ...skillBody];
   else content = [pills(), ...skillBody, body("-s")];
-  return hoverable(h_flex().gap(6).items_end().justify_end(), it, c)
-    .child(div().flex_none().pb(2).child(actions(it, null, c, { align: "end", text: typedText(it, raw) })))
+  return hoverable(v_flex().gap(SPACE.slotGap).items_end(), it, c)
     .child(v_flex().max_w("85%").gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.raised)
       .when(tags.length > 0, (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
       .children(content)
       .when(chips.length > 0, (e) => e.child(h_flex().gap(6).flex_wrap().children(chips)))
       .children(attBody)
-      .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)));
+      .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)))
+    .child(actions(it, null, c, { align: "end", text: typedText(it, raw) }));
 }
 
 // An opened attachment: the text the agent got for it, then a link to where it came from.

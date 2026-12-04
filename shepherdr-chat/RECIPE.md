@@ -28,7 +28,8 @@ Marked `Local edit:` in the code.
   the last model and thinking level carried into new chats; plan usage limits in the footer; the
   chat's folder in shared `chat.dirs`; `/fork` makes a new agent in its own worktree (a new branch from
   HEAD, the uncommitted changes carried over, the history copied, all of it or up to a message), its host
-  labelled `shepherdr.forked-from`; upstream's in-place fork is `/rewind`. A sub-agent's chat tab publishes
+  labelled `shepherdr.forked-from`; upstream's in-place fork is `/rewind`. A message's rewind button (under
+  its bubble, a second click to confirm) does `/rewind` to it and first reverts the files changed since. A sub-agent's chat tab publishes
   its terminal in shared `chat.subs`. In a sub-agent's chat, the reply its host sent back to the parent shows as a
   card like the parent's message ("↑ to t7"), and a parent's report cards leave out the host's `[Report from …]` line.
   `embedded` props: the chat nested in another mod's view (subagents-shepherdr), with no pane or commands of its own.
@@ -39,8 +40,8 @@ Marked `Local edit:` in the code.
   installs herdr-chat, not the fork).
 - **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
   limits passed to the footer, no cost estimate; `serve --fork-from <session> [--fork-at <message>]` (Claude
-  Code) and the `/rewind` command; Claude Code runs with Artifacts on (`CLAUDE_CODE_ARTIFACT=1`; `-p` leaves the
-  `claude-artifacts` MCP off). Sub-agents (`run`) as Claude Code's Agent tool: an `agent=<type>` label
+  Code) and the `/rewind` command; Claude Code runs with file checkpoints on and Artifacts on (`CLAUDE_CODE_ARTIFACT=1`; `-p` leaves the `claude-artifacts` MCP off), and `fork` takes `files` (Claude Code's
+  `rewind_files`, a dry run first). Sub-agents (`run`) as Claude Code's Agent tool: an `agent=<type>` label
   (`hc run --label agent=reviewer claude-chat …`) starts Claude Code with `--agent <type>` (`.claude/agents`); a turn
   its parent started (hc run's task, or the parent's `hc send`) ends by `hc send`-ing its last reply back, headed
   `[Report from sub-agent <name>]`; the chat record keeps `parent`, `parentChat`, `name` and `agent` (the context

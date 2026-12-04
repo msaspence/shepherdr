@@ -274,6 +274,13 @@ export function unwrapHc(text) {
   return m ? { from: m[1], text: m[2] } : { from: null, text: text ?? "" };
 }
 
+// A user message shown as a bubble (cards.js user): not an hc report card or an hc exit notice.
+export function isBubble(it) {
+  const env = unwrapHc(it?.text);
+  if (it?.from ?? env.from) return false;
+  return !(it?.source === "external" && /^(t\w+(?: \S+)?) exited \(exit (-?\d+|signal \w+)\)/.test(env.text));
+}
+
 // The skills a user message ran, in order (a host before v3.8 sends one, as `skill`).
 export function skillsOf(it) {
   return it?.skills ?? (it?.skill ? [it.skill] : []);
