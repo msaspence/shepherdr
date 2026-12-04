@@ -6,7 +6,7 @@
 // (props["context-panel"] = "load"), which only needs this module to run and register.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
-import { agents, checking, closeOverlay, hc, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
+import { agents, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
 import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
@@ -118,11 +118,31 @@ const checkIcon = (t, state) => {
     : state === "failed" ? icon("circle-x", c.red) : state === "skipped" ? icon("circle-slash", c.grey) : icon("hexagon-alert", c.grey);
 };
 
-// A GitHub button: opens url in the browser, without the click reaching the row under it.
-const ghButton = (t, id, url) => stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
+// A GitHub button: opens url in the browser, without the click reaching the row under it. Given pr, right-click opens
+// prMenu.
+const ghButton = (t, id, url, pr) => stop(div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
   .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open on GitHub")
   .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); })
+  .when(Boolean(pr), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); prMenu(pr); }))
   .child(svg(I("github")).size(14)));
+
+const prMenu = (pr) => openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 104,
+  props: { variant: "pr-menu", url: pr.url, label: `#${pr.number} ${pr.title}` } });
+// Puts an HTML link on the clipboard beside its plain text, so Slack (and docs) paste it as a link named label.
+// macOS only: osascript sets the pasteboard's HTML type, which write_to_clipboard can't.
+const COPY_HTML = `ObjC.import('AppKit');
+function run(argv) {
+  const pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents;
+  pb.setStringForType($(argv[0]), $.NSPasteboardTypeHTML);
+  pb.setStringForType($(argv[1]), $.NSPasteboardTypeString);
+}`;
+const escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+async function copyLink(label, url) {
+  const r = await exec("osascript", ["-l", "JavaScript", "-e", COPY_HTML, `<a href="${escHtml(url)}">${escHtml(label)}</a>`, `${label} ${url}`])
+    .catch((e) => ({ code: 1, stderr: String(e.message ?? e) }));
+  if (r.code !== 0) notify({ title: "Couldn't copy the link", body: r.stderr.trim(), level: "error" });
+}
 
 // The chat's queue of things sent with the agent's next prompt (shepherdr-chat's composer.js COMMENTS): tab -> [item].
 const COMMENTS = "chat.comments";
@@ -623,7 +643,7 @@ function items(t, pr, s, ctx) {
   const p = `pr${pr.number}`;
   return [
     { key: "title", icon: div().flex_none().text_color(t.dim).child(`#${pr.number}`), label: pr.title,
-      right: [ghButton(t, `${p}-gh`, pr.url)],
+      right: [ghButton(t, `${p}-gh`, pr.url, pr)],
       click: (_e, cx) => { ctx.show(MOD); cx.notify(); },
       body: () => v_flex().gap(6).p(6)
         .child(div().font_semibold().child(pr.title))
@@ -1415,7 +1435,19 @@ export default class GithubPr extends View {
     const t = theme();
     if (this.variant === "attach") return this.attachDialog(t);
     if (this.variant === "popup") return this.popup(t);
+    if (this.variant === "pr-menu") return this.prMenu(t);
     return div();
+  }
+
+  // The PR's GitHub button's right-click menu.
+  prMenu(t) {
+    const p = props() ?? {};
+    const item = (id, label, act) => h_flex().id(id).h(30).px(10).rounded(6).items_center().flex_none().cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { closeOverlay(p.overlay); act(cx); }).child(label);
+    return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover).text_color(t.foreground)
+      .child(item("pr-open", "Open in default browser", (cx) => cx.open_url(p.url)))
+      .child(item("pr-link", "Copy link", () => copyLink(p.label, p.url)))
+      .child(item("pr-url", "Copy URL", (cx) => cx.write_to_clipboard(p.url)));
   }
 
   // The attach dialog: a repo (the space's to start with), then its open PRs; picking one attaches it to the agent.
