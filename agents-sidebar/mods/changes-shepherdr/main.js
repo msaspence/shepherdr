@@ -228,18 +228,46 @@ export function highlight(rows, lang) {
 }
 
 export const isMarkdown = (path) => /\.(md|markdown)$/i.test(path ?? "");
+// A fence's language names that aren't file extensions (syntax.js's langOf goes by extension).
+const FENCE_LANGS = { javascript: "js", typescript: "ts", python: "py", shell: "sh", console: "sh", ruby: "rb", rust: "rs", golang: "go" };
 
-// The preview's code fences: r.fence is "mark" on a ``` or ~~~ line that opens or closes one, "code" between. Old and
-// new lines are two streams, as in highlight; a hunk starts both closed.
+// The preview's front matter: a --- line that's the file's first, to the next --- or ... line. r.meta is "open",
+// "close", or "field" between, with r.metaKey (a top-level `key:`, else null) and r.metaValue (the rest, or the whole
+// line). r.metaKeyChars: the longest key's length, old and new alike, so the values line up. Old and new lines are two
+// streams; a hunk starts both outside it.
+export function markMeta(rows) {
+  let old = false, next = false; // each stream: inside it
+  for (const r of rows) {
+    if (r.kind === "@") { old = next = false; continue; }
+    if (!r.kind) continue;
+    const inside = r.kind === "-" ? old : next, t = r.text.trim();
+    r.meta = inside ? (t === "---" || t === "..." ? "close" : "field") : (r.kind === "-" ? r.old : r.number) === 1 && t === "---" ? "open" : null;
+    if (r.meta === "field") {
+      const m = /^([\w.-]+):(?:\s+(.*))?$/.exec(r.text.trimEnd());
+      r.metaKey = m?.[1] ?? null; r.metaValue = m ? m[2] ?? "" : r.text;
+    }
+    const now = r.meta === "open" || r.meta === "field";
+    if (r.kind !== "+") old = now;
+    if (r.kind !== "-") next = now;
+  }
+  const w = Math.max(0, ...rows.map((r) => r.metaKey?.length ?? 0));
+  for (const r of rows) if (r.meta) r.metaKeyChars = w;
+  return rows;
+}
+
+// The preview's code fences: r.fence is "open" or "close" on a ``` or ~~~ line that opens or closes one, "code" between,
+// and r.lang the fence's language (its info string's first word). Old and new lines are two streams, as in highlight;
+// a hunk starts both closed.
 export function markFences(rows) {
-  let old = null, next = null; // each stream's open fence marker
+  let old = null, next = null; // each stream's open fence: { mark, lang }
   for (const r of rows) {
     if (r.kind === "@") { old = next = null; continue; }
     if (!r.kind) continue;
-    const open = r.kind === "-" ? old : next, m = /^\s*(`{3,}|~{3,})/.exec(r.text);
-    const closes = open && m && m[1][0] === open[0] && m[1].length >= open.length && r.text.trim() === m[1];
-    r.fence = closes || (!open && m) ? "mark" : open ? "code" : null;
-    const now = closes ? null : open ?? m?.[1] ?? null;
+    const open = r.kind === "-" ? old : next, m = !r.meta && /^\s*(`{3,}|~{3,})\s*([^\s`]*)/.exec(r.text);
+    const closes = open && m && m[1][0] === open.mark[0] && m[1].length >= open.mark.length && r.text.trim() === m[1];
+    r.fence = closes ? "close" : open ? "code" : m ? "open" : null;
+    if (r.fence) r.lang = open ? open.lang : m[2];
+    const now = closes ? null : open ?? (m ? { mark: m[1], lang: m[2] } : null);
     if (r.kind !== "+") old = now;
     if (r.kind !== "-") next = now;
   }
@@ -252,7 +280,7 @@ export function markFences(rows) {
 export function markTables(rows) {
   const cells = (s) => s.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
   const sep = (c) => /^:?-+:?$/.test(c);
-  const isRow = (r) => r.kind && r.kind !== "@" && !r.fence && /^\s*\|/.test(r.text);
+  const isRow = (r) => r.kind && r.kind !== "@" && !r.fence && !r.meta && /^\s*\|/.test(r.text);
   for (let i = 0; i < rows.length;) {
     if (!isRow(rows[i])) { i++; continue; }
     let j = i;
@@ -530,7 +558,14 @@ class Changes {
   buildRows() {
     const path = this.diffPath;
     this.rows = highlight(expandRows(diffRows(this.diffLines), this.diffText, this.revealed.ranges), path && langOf(path));
-    if (isMarkdown(path)) markTables(markFences(this.rows));
+    if (isMarkdown(path)) {
+      markTables(markFences(markMeta(this.rows)));
+      // Fenced code in its language's colors, each line on its own (a block comment over lines isn't followed).
+      for (const r of this.rows) {
+        const lang = r.fence === "code" && r.lang && langOf(`x.${FENCE_LANGS[r.lang.toLowerCase()] ?? r.lang.toLowerCase()}`);
+        if (lang) r.tokens = tokenize(r.text, lang).tokens;
+      }
+    }
     this.pairs = null;
     this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
     this.gutterChars = Math.max(3, String(Math.max(0, ...this.rows.map((r) => r.number ?? r.old ?? 0))).length);
@@ -754,13 +789,16 @@ class Changes {
     const inPick = (side, n) => pk && n != null && pk.side === side && n >= Math.min(pk.a, pk.b) && n <= Math.max(pk.a, pk.b);
     const hv = this.hover;
     // Picked numbers are one block (rounded only at its ends); a hovered one shows the comment icon, until a drag.
-    const num = (n, side, i) => {
+    // `line`: centred in that much of the row's top (a wrapped preview row's first line), not in the whole row.
+    const num = (n, side, i, line = null) => {
       const picked = Boolean(inPick(side, n)), hovered = n != null && !this.dragging && hv?.i === i && hv.side === side;
       const up = picked && inPick(side, lineOf(rows[i - 1], side, this.mode)), down = picked && inPick(side, lineOf(rows[i + 1], side, this.mode));
+      const label = hovered ? svg(ICON("message")).size(12).text_color(t.background) : n == null ? "" : String(n);
       return div().w(gutter).h_full().flex().flex_none().items_center().justify_end().pr(2).cursor_pointer()
         .text_color(picked || hovered ? t.background : t.dim).when(picked || hovered, (e) => e.bg(t.accent))
         .when(!up, (e) => e.rounded_t(3)).when(!down, (e) => e.rounded_b(3))
-        .child(hovered ? svg(ICON("message")).size(12).text_color(t.background) : n == null ? "" : String(n));
+        .when(line != null, (e) => e.items_start())
+        .child(line != null ? div().h(line).flex().items_center().child(label) : label);
     };
     // A changed line: a faint wash, and a bar in the full color at its left end (a context line keeps the room). The
     // bars of a run of same-kind lines join into one, inset and rounded only at the run's ends.
@@ -809,29 +847,61 @@ class Changes {
     const split = (r, i) => r.kind !== "pair" ? hunk(r)
       : h_flex().w_full().h(height).flex_none().child(half(r.left, "left", i)).child(div().w(1).h_full().flex_none().bg(t.border)).child(half(r.right, "right", i));
 
-    // Preview: each line as Markdown on its own, in the app's font, wrapping (so its height is measured: mdKey). A fence's
-    // lines are code, as they are; a table's rows are monospace, padded (markTables) and unwrapped so their pipes line
-    // up; a line's indent becomes padding (four spaces would make it a code block).
+    // Preview: each line as Markdown on its own, in the app's font, wrapping (so its height is measured: mdKey). A table's
+    // rows are monospace, padded (markTables) and unwrapped so their pipes line up; a line's indent becomes padding (four
+    // spaces would make it a code block).
     const mono = settings().font_family ?? "JetBrains Mono";
+    // A fence's lines are one block: its opening line the top (the language, dim), its closing line the bottom, the code
+    // between in its language's colors (buildRows), wrapping between words (colored runs can't wrap mid-run).
+    const codeLine = (r) => {
+      const syn = SYNTAX(t);
+      const parts = (r.tokens ?? [[r.text, null]]).flatMap(([s, kind]) => (s.match(/\S+\s*|\s+/g) ?? []).map((p) => [p, kind]));
+      return v_flex().flex_1().min_w(0).mr(12).px(10).justify_center().overflow_hidden().bg(t.raised).font_family(mono).text_size(size)
+        .when(r.fence === "open", (e) => e.rounded_t(6).text_size(11).text_color(t.dim).child(r.lang ?? ""))
+        .when(r.fence === "close", (e) => e.rounded_b(6))
+        .when(r.fence === "code", (e) => e.child(h_flex().flex_wrap().children(parts.map(([p, kind]) => div().flex_none().whitespace_nowrap()
+          .when(Boolean(kind), (d) => d.text_color(syn[kind])).child(p)))));
+    };
+    // The front matter (markMeta) as a card: its opening line the top, labelled; a field a row, its key dim in a column
+    // as wide as the longest (about 7px a letter), its value wrapping beside it; its closing line the bottom.
+    const metaLine = (r) => {
+      const card = v_flex().flex_1().min_w(0).mr(12).px(12).justify_center().overflow_hidden().bg(t.raised)
+        .border_l_1().border_r_1().border_color(t.border).font_family(settings().ui_font ?? "Geist").text_size(12.5);
+      // 4px off the hunk header above it (the row grows by that: the card keeps a line's height).
+      if (r.meta === "open") return card.mt(4).min_h(height).rounded_t(8).border_t_1().text_size(11).text_color(t.dim).child("Front matter");
+      if (r.meta === "close") return card.rounded_b(8).border_b_1();
+      return card.py(3).child(h_flex().items_start().gap(12)
+        .child(div().w(r.metaKeyChars * 7 + 4).flex_none().text_color(t.muted).child(r.metaKey ?? ""))
+        .child(div().flex_1().min_w(0).text_color(t.foreground).child(r.metaValue)));
+    };
     const mdText = (r, i, idp) => {
-      if (r.fence) return div().w_full().px(8).bg(t.raised).font_family(mono).text_size(size)
-        .text_color(r.fence === "mark" ? t.dim : t.foreground).child(r.text);
       if (r.table != null) return div().w_full().overflow_hidden().whitespace_nowrap().font_family(mono).text_size(size)
         .text_color(/^\|[\s:|-]+\|$/.test(r.table) ? t.dim : t.foreground).child(r.table);
       const text = r.text.trimStart();
       return !text ? div() : div().pl((r.text.length - text.length) * 6).child(TextView.markdown(`${idp}-${i}`, text).text_size(13));
     };
     // `h`: its measured height, in the list. The change bar and the number's box fill the row (h_full), which needs a
-    // definite height; the measured copy (h null) takes its text's.
-    const previewRow = (r, i, h = null, idp = "changes-md") => r.kind === "@" || r.kind === "" ? hunk(r)
-      : tint(h_flex().w_full().min_h(height).when(h != null, (e) => e.h(h).overflow_hidden()).items_stretch().gap(7).pl(2),
+    // definite height; the measured copy (h null) takes its text's. The number sits on the first line (lineKey), so a
+    // one-line row's is centred.
+    const previewRow = (r, i, h = null, idp = "changes-md") => {
+      if (r.kind === "@" || r.kind === "") return hunk(r);
+      const line = h != null && lineKey(r) && this.measured?.h[lineKey(r)];
+      return tint(h_flex().w_full().min_h(height).when(h != null, (e) => e.h(h).overflow_hidden()).items_stretch().gap(7).pl(2),
         r.kind, rows[i - 1]?.kind, rows[i + 1]?.kind)
-        // Centred, as in unified: a wrapped line is one source line, so its number stands for the whole block.
-        .child(num(r.number ?? r.old, r.number != null ? "new" : "old", i))
-        .child(div().flex_1().min_w(0).py(3).pr(12).font_family(settings().ui_font ?? "Geist").child(mdText(r, i, idp)))
+        .child(num(r.number ?? r.old, r.number != null ? "new" : "old", i, line ? Math.min(line, h) : null))
+        // A rule: drawn here, in the middle of its row (TextView's sits off centre).
+        .child(r.meta ? metaLine(r) : r.fence ? codeLine(r) : isRule(r) ? v_flex().flex_1().min_w(0).pr(12).justify_center().child(div().h(1).w_full().bg(t.border))
+          : div().flex_1().min_w(0).py(3).pr(12).font_family(settings().ui_font ?? "Geist").child(mdText(r, i, idp)))
         .when(Boolean(inPick(r.number != null ? "new" : "old", r.number ?? r.old)), (e) => e.bg(t.accent + "26"));
-    // A preview row's height, by what's drawn (blank lines and hunks are one line high): null for those.
-    const mdKey = (r) => this.mode === "preview" && r.kind && r.kind !== "@" && r.text.trim() ? `md:${hash(`${r.fence}|${r.table ?? r.text}`)}` : null;
+    };
+    const isRule = (r) => !r.fence && !r.meta && r.table == null && /^\s*([-*_])(\s*\1){2,}\s*$/.test(r.text);
+    // A preview row's height, by what's drawn (blank lines, rules and hunks are one line high): null for those.
+    const mdKey = (r) => this.mode === "preview" && r.kind && r.kind !== "@" && r.text.trim() && !isRule(r)
+      ? `md:${hash(`${r.fence}|${r.meta}|${r.metaKeyChars}|${r.table ?? r.text}`)}` : null;
+    // Its first line: the row with only its block's marker and a letter, one line high. Few of them (a heading level,
+    // a list item, code...), so few to measure. A table row is one line already.
+    const firstLine = (r) => ({ ...r, tokens: null, metaValue: "x", text: r.fence ? "x" : `${/^\s*(#{1,6}\s+|>[>\s]*|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?/.exec(r.text)[0].trimStart()}x` });
+    const lineKey = (r) => mdKey(r) && r.table == null ? `md1:${hash(`${r.fence}|${firstLine(r).text}`)}` : null;
 
     const rows = this.mode === "split" ? (this.pairs ??= splitRows(this.rows)) : this.rows;
     const draw = this.mode === "split" ? split : this.mode === "preview" ? previewRow : unified;
@@ -899,6 +969,13 @@ class Changes {
     const mks = new Set();
     this.unmeasured = items.filter((it) => it.mk ? measured[it.mk] == null && !mks.has(it.mk) && mks.add(it.mk)
       : it.i == null && it.h == null && (!it.key.startsWith("w") || measured[it.key] == null));
+    for (const it of items) { // and each preview row's first line (lineKey)
+      const lk = it.mk && lineKey(rows[it.i]);
+      if (lk && measured[lk] == null && !mks.has(lk)) {
+        mks.add(lk);
+        this.unmeasured.push({ mk: lk, el: () => previewRow(firstLine(rows[it.i]), it.i, null, "changes-md-line") });
+      }
+    }
     const sizes = items.map((it) => (it.mk ? measured[it.mk] ?? height : it.i != null ? height : it.h ?? measured[it.key] ?? height));
     this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0 };
     if (this.scroll && this.scrolledKey !== this.diffKey) { this.scrolledKey = this.diffKey; this.scroll.scroll_to_item(0); } // a new file starts at its top
@@ -1240,8 +1317,12 @@ export function check() {
     throw new Error("lineOf: split");
   // A fence opened on the new side only: the old side's next line isn't code; ~~~ doesn't close ```.
   const fr = markFences(diffRows(["@@ -1,4 +1,6 @@", " # T", "+```js", "+x", "-y", "+~~~", "+```", " z"]));
-  if (fr.map((r) => r.fence ?? "-").join() !== "-,-,mark,code,-,code,mark,-" || !isMarkdown("a/README.md") || isMarkdown("a.mdx"))
+  if (fr.map((r) => r.fence ?? "-").join() !== "-,-,open,code,-,code,close,-" || fr[3].lang !== "js" || !isMarkdown("a/README.md") || isMarkdown("a.mdx"))
     throw new Error(`markFences: ${fr.map((r) => r.fence)}`);
+  // Front matter from line 1 to its closing ---; a --- further down is a rule, not front matter.
+  const mm = markMeta(diffRows(["@@ -1,4 +1,5 @@", " ---", "-title: Old", "+title: New one", "+  - nested", " ---", " text", "+---"]));
+  if (mm.map((r) => r.meta ?? "-").join() !== "-,open,field,field,field,close,-,-" || mm[3].metaKey !== "title" || mm[3].metaValue !== "New one"
+    || mm[4].metaKey !== null || mm[4].metaValue !== "  - nested" || mm[1].metaKeyChars !== 5) throw new Error(`markMeta: ${mm.map((r) => r.meta)}`);
   // A changed cell widens its column on every row, the removed one too; a separator keeps its colons.
   const tb = markTables(diffRows(["@@ -1,4 +1,4 @@", " | A | Bee |", " |:-|:-:|", "-| x | y |", "+| longer | y \\| z |", " text"]));
   const tbs = tb.map((r) => r.table ?? "-").join("\n");
