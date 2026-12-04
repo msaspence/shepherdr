@@ -421,7 +421,8 @@ export default class Agents extends View {
       // the first prompt (shepherdr-chat's renameTab); a rename is the pane name.
       const term = termOf.get(a.address);
       const chat = term?.labels?.["herdr-chat.chat"];
-      const terse = chat ? labelOf(chat, { turn: term.turn, working: a.status === "working", given: own || null }, cx) : null;
+      // A tab the person or an agent renamed (shepherdr-chat's "chat.named-tabs") keeps that name: no Haiku title.
+      const terse = chat && !(shared("chat.named-tabs") ?? {})[a.tab] ? labelOf(chat, { turn: term.turn, working: a.status === "working", given: own || null }, cx) : null;
       // a pane name (pane.rename, double/right-click a row) wins.
       return [a.address, a.pane_name || terse || own];
     }));

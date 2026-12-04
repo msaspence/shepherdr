@@ -460,11 +460,18 @@ export default class HerdrChat extends View {
     const name = this.displayName();
     if (!me || name === "New chat") return;
     const tab = spaces().flatMap((sp) => sp.tabs).find((t) => t.id === me.tab);
-    if (!tab || tab.name === name) return;
+    if (!tab) return;
     // Local edit: a shorter cut of this name (what earlier builds gave it) is ours too.
     const cut = tab.name.endsWith("…") && name.startsWith(tab.name.slice(0, -1).trimEnd());
-    const ours = PROVIDERS.includes(tab.name) || tab.name === this.tabName || !tab.named || cut; // the launcher names it after the agent
-    if (!ours) return;
+    const ours = tab.name === name || PROVIDERS.includes(tab.name) || tab.name === this.tabName || !tab.named || cut; // the launcher names it after the agent
+    // Local edit: tabs someone (the person or an agent) renamed, in shared "chat.named-tabs", tab id -> true, so the
+    // agents sidebar shows that name rather than its Haiku title.
+    const named = shared("chat.named-tabs") ?? {};
+    if (!ours !== Boolean(named[tab.id])) {
+      const { [tab.id]: _, ...rest } = named;
+      setShared("chat.named-tabs", ours ? rest : { ...rest, [tab.id]: true });
+    }
+    if (!ours || tab.name === name) return;
     // Local edit: the whole name; the sidebar truncates to its width (no tab pills here).
     const short = name;
     if (tab.name === short) return;
