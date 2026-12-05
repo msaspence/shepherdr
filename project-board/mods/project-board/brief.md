@@ -128,7 +128,7 @@ When the bar below is met, say so, and name anything deliberately left to whoeve
 
 ### 7. After
 
-The chat goes on. Answers, changes, a new angle: get, change, save. {{task}} is your task. A split's other slices go under Follow-ups; create them in Notion (data source `{{source}}`) only when the person asks, then link them from Follow-ups.
+The chat goes on. Answers, changes, a new angle: get, change, save. {{task}} is your task. A split's other slices go under Follow-ups; create them in Notion (data source `{{source}}`) only when the person asks. Make each one a sub-item of {{task}}: `get`, add the new pages' IDs to {{task}}'s sub-item relation (keeping the ones already there), `save`, then `get` again to check they took. Link them from Follow-ups, and put each on the board with `{{board}} add <ID> --near {{task}}`.
 
 ## The bar
 
@@ -211,6 +211,7 @@ Values:
 - multi_select and people: arrays of names
 - checkbox: true or false
 - a date: YYYY-MM-DD
+- relation (parent, sub-items, blocked by): an array of Notion page IDs or URLs. It replaces the whole list, so keep the IDs `get` gave you
 
 Use only these fields and options, spelled exactly as listed:
 

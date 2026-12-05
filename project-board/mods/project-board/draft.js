@@ -65,7 +65,7 @@ export function openDraft(key, cx) {
 // A shepherdr-chat host (as subagents-shepherdr's side chats start theirs: a terminal with no pane and no parent),
 // its chat drawn in the side panel. Its role isn't "host", so shepherdr-chat's orphan sweep leaves it alone.
 
-const FIELD_TYPES = ["rich_text", "number", "select", "status", "multi_select", "people", "checkbox", "url", "email", "phone_number", "date"];
+const FIELD_TYPES = ["rich_text", "number", "select", "status", "multi_select", "people", "checkbox", "url", "email", "phone_number", "date", "relation"];
 const specPath = (key) => `${appHome()}/data/project-board/drafts/${key}.json`;
 const TASK_SH = () => `${appHome()}/mods/project-board/task.sh`;
 const BOARD_SH = () => `${appHome()}/mods/project-board/board.sh`; // puts drafts, tasks, notes on the board
@@ -133,6 +133,7 @@ export function describeFields(schema, people) {
   return Object.entries(schema).filter(([, p]) => FIELD_TYPES.includes(p.type)).map(([name, p]) => {
     const opts = p[p.type]?.options?.map((o) => JSON.stringify(o.name)) ?? [];
     const pick = p.type === "people" ? `any of ${people.map((u) => JSON.stringify(u.name)).join(", ")}`
+      : p.type === "relation" ? "a list of Notion page IDs or URLs, the whole list (it replaces the field's)"
       : opts.length ? `${p.type === "multi_select" ? "any" : "one"} of ${opts.join(", ")}` : "";
     return `- ${name} (${p.type})${pick ? `: ${pick}` : ""}`;
   }).join("\n");
@@ -278,6 +279,7 @@ function specValue(v) {
     case "checkbox": return v.checkbox;
     case "url": case "email": case "phone_number": return v[v.type];
     case "date": return v.date?.start ?? null;
+    case "relation": return v.relation.map((r) => r.id); // ponytail: Notion gives at most 25 here (has_more); fetch the property for more
     default: return undefined;
   }
 }
@@ -375,6 +377,11 @@ export function propValue(p, v, people) {
     case "checkbox": return { checkbox: Boolean(v) };
     case "url": case "email": case "phone_number": return { [p.type]: String(v) };
     case "date": return /^\d{4}-\d{2}-\d{2}/.test(String(v)) ? { date: { start: String(v) } } : null;
+    case "relation": {
+      // A page ID, dashed or not, or a Notion URL ending in one. [] clears it.
+      const ids = list.map((s) => s.replace(/-/g, "").match(/[0-9a-f]{32}(?=[^0-9a-f]*$)/i)?.[0]);
+      return ids.every(Boolean) ? { relation: ids.map((id) => ({ id })) } : null;
+    }
     default: return null;
   }
 }
@@ -563,6 +570,8 @@ export function check() {
   const people = [{ id: "u1", name: "Ann Lee" }];
   if (propValue({ type: "people" }, ["ann lee"], people)?.people[0].id !== "u1" || propValue({ type: "people" }, "Bob", people) !== null) throw new Error("draft people value is wrong");
   if (propValue({ type: "multi_select" }, "x")?.multi_select[0].name !== "x" || propValue({ type: "date" }, "soon") !== null || propValue({ type: "number" }, "3")?.number !== 3) throw new Error("draft propValue is wrong");
+  const rel = propValue({ type: "relation" }, ["https://www.notion.so/Task-0123456789abcdef0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"]);
+  if (rel?.relation.length !== 2 || rel.relation[1].id !== "0123456789abcdef0123456789abcdef" || propValue({ type: "relation" }, ["OI-87"]) !== null) throw new Error("draft relation value is wrong");
   const f = describeFields({ P: { type: "select", select: { options: [{ name: "High" }] } }, F: { type: "formula" } }, []);
   if (f !== '- P (select): one of "High"') throw new Error(`draft describeFields is wrong: ${f}`);
   const rt = (s) => [{ type: "text", plain_text: s, text: { content: s, link: null }, annotations: {} }];
