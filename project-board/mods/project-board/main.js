@@ -221,18 +221,25 @@ export default class ProjectBoard extends View {
     this.view = shared(`${VIEW_KEY}.${id}`) ?? { x: 0, y: 0, z: 1 };
   }
 
+  // Shows the active space's board at once (its last load, if any), without waiting for a load.
+  syncSpace() {
+    const space = spaces().find((s) => s.active);
+    if (space?.id === this.space) return false;
+    Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, selected: new Set(), loading: false, ...globalThis.projectBoardKept.spaces[space?.id] });
+    this.showSpace(space?.id);
+    return true;
+  }
+
   load(cx) {
-    // A Notion request can hang with no timeout (fetch has none here), which would block every later load;
-    // one older than 90s is given up on and replaced.
-    if (this.loading && Date.now() - this.loading < 90_000) return;
+    this.syncSpace();
+    const space = spaces().find((s) => s.active);
+    // One load per space at a time: another space's load doesn't hold up this one. A Notion request can hang with
+    // no timeout (fetch has none here), which would block every later load; one older than 90s is given up on.
+    if (this.loading && this.loadingSpace === space?.id && Date.now() - this.loading < 90_000) return;
     const started = (this.loading = Date.now());
+    this.loadingSpace = space?.id;
     this.rev = shared(REV_KEY);
     cx.notify();
-    const space = spaces().find((s) => s.active);
-    if (space?.id !== this.space) {
-      Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, selected: new Set(), ...globalThis.projectBoardKept.spaces[space?.id] });
-      this.showSpace(space?.id);
-    }
     cx.spawn(async (cx) => {
       try {
         const { all } = await readConfig();
@@ -246,7 +253,13 @@ export default class ProjectBoard extends View {
         if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
         const tasks = provider ? await provider.load({ config, added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
-        if (space?.id !== this.space || this.loading !== started) return; // switched space, or given up on
+        tasks.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
+        if (space?.id !== this.space) {
+          // Switched away meanwhile: keep it, so going back shows it at once (the shown load then handles leavers).
+          globalThis.projectBoardKept.spaces[space?.id] = { tasks, provider, unconfigured: !config };
+          return;
+        }
+        if (this.loading !== started) return; // given up on
         // One added by hand that now matches the filter is the filter's again: once it stops matching, it leaves.
         const added = shared(ADDED_KEY)?.[this.space] ?? [];
         const owned = added.filter((k) => tasks.some((task) => task.key === k && task.matches));
@@ -266,20 +279,20 @@ export default class ProjectBoard extends View {
         this.pruneRemoved();
         this.error = null;
         this.freezeOldGrid();
-        this.tasks.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
         this.placeNewCards();
         globalThis.projectBoardKept.spaces[space?.id] = { tasks: this.tasks, provider, unconfigured: !config };
-        cx.notify();
-        for (const task of this.tasks) {
-          if (task.icon?.svg) await this.cache(task.icon.svg, iconFile(task.icon.svg));
-          for (const u of task.people) if (u.avatar) await this.cache(u.avatar, `avatars/${u.id}${u.avatar.match(/\.\w+$/)?.[0] ?? ""}`);
-        }
       } catch (e) {
         if (space?.id === this.space) this.error = String(e.message ?? e);
       } finally {
         if (this.loading === started) this.loading = false;
         cx.notify();
       }
+      // Icons and avatars after the load is done, so they don't hold up the next one.
+      for (const task of globalThis.projectBoardKept.spaces[space?.id]?.tasks ?? []) {
+        if (task.icon?.svg) await this.cache(task.icon.svg, iconFile(task.icon.svg));
+        for (const u of task.people) if (u.avatar) await this.cache(u.avatar, `avatars/${u.id}${u.avatar.match(/\.\w+$/)?.[0] ?? ""}`);
+      }
+      cx.notify();
     });
   }
 
@@ -772,6 +785,8 @@ export default class ProjectBoard extends View {
     if (this.setup) return this.setup.render(cx);
     const openDraft = shared(OPEN_DRAFT_KEY);
     if (openDraft && !props()?.peek) cx.timer.after(0, () => { if (shared(OPEN_DRAFT_KEY) !== openDraft) return; setShared(OPEN_DRAFT_KEY, null); openDraftAgent(openDraft, cx); });
+    // Follows the space the moment it changes, rather than at the next tick.
+    if (this.syncSpace()) cx.timer.after(0, (cx) => this.load(cx));
     const t = theme();
     // Before any tasks have loaded an error is all there is to show; after, a failed refresh keeps the last cards.
     if (this.unconfigured) return this.blankSlate(t);
