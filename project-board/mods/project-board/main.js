@@ -1,12 +1,12 @@
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle, Input, InputState } from "gpui-base";
 import { PathBuilder, Background } from "gpui-kit";
 import { providers } from "./providers/index.js";
 import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
-import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, historyOf, rememberRemoved, check as checkPanel, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
 import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
@@ -21,6 +21,7 @@ const GRID_FROZEN_KEY = "project-board.grid-frozen";
 const NEW_CARD_H = 150; // a new card's height before it has been measured
 const GAP = 24;
 const SIDE_W_KEY = "project-board.side-w"; // the task side panel's width, dragged by its left edge
+const PICK_W_KEY = "project-board.pick-w"; // the add panel's width, dragged by its left edge
 const REMOVED_KEY = "project-board.removed"; // task key -> true: taken off the board by hand, kept off
 const NOTES_KEY = "project-board.notes"; // note key -> { space, x, y, text }: text written on the board (the text tool)
 const NOTE_W = 440; // a note's widest, before its text wraps
@@ -70,6 +71,8 @@ function removeFromBoard(space, keys) {
   for (const k of keys) delete pos[k];
   setPos(space, pos);
   keys = keys.filter((k) => !isDraft(k));
+  const known = globalThis.projectBoardKept?.spaces[space]?.tasks ?? [];
+  rememberRemoved(space, keys.map((k) => known.find((task) => task.key === k) ?? { key: k, title: k, icon: null, status: null, people: [], blockedBy: [] }), "hand");
   const added = shared(ADDED_KEY) ?? {};
   if (Object.values(added).some((ks) => ks.some((k) => keys.includes(k))))
     setShared(ADDED_KEY, Object.fromEntries(Object.entries(added).map(([s, ks]) => [s, ks.filter((k) => !keys.includes(k))])));
@@ -134,7 +137,7 @@ export default class ProjectBoard extends View {
     if (["setup", "settings"].includes(props()?.variant)) return (this.setup = new Setup()).init(cx);
     // The palette's mod.open: an overlay with no variant; the active space's settings (or its setup).
     if (props()?.overlay && !props()?.variant) return (this.setup = new Setup()).init(cx);
-    if (["attach", "add"].includes(props()?.variant)) return (this.setup = new AttachDialog()).init(cx);
+    if (props()?.variant === "attach") return (this.setup = new AttachDialog()).init(cx);
     if (props()?.variant === "card") return (this.cardMenu = props().keys);
     if (props()?.variant === "task-menu") return (this.taskMenu = true);
     if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);
@@ -151,6 +154,8 @@ export default class ProjectBoard extends View {
     this.marquee = null; // { x0, y0, x1, y1, add }, screen px within the board
     this.focus = cx.focus_handle(); // for Delete on the selection
     this.side = null; // { key, view }: the task open in the side panel (showSide)
+    this.picker = null; // the add panel (openPicker): { query, results, error, seq, sel, preview }
+    this.pickDrag = null; // { task, dx, dy, at }: a card dragged from the add panel; at: the pointer, once it moved
     // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
@@ -240,14 +245,19 @@ export default class ProjectBoard extends View {
         // Set before loading, so a failed load shows its error rather than the setup call.
         if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
-        const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(posOf(space?.id))), added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
+        const tasks = provider ? await provider.load({ config, added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
         if (space?.id !== this.space || this.loading !== started) return; // switched space, or given up on
+        // One added by hand that now matches the filter is the filter's again: once it stops matching, it leaves.
+        const added = shared(ADDED_KEY)?.[this.space] ?? [];
+        const owned = added.filter((k) => tasks.some((task) => task.key === k && task.matches));
+        if (owned.length) setShared(ADDED_KEY, { ...shared(ADDED_KEY), [this.space]: added.filter((k) => !owned.includes(k)) });
         // Tasks that left the query (status or assignee changed) lose their spot, so if they come back they appear at
         // the spawn point rather than where they used to sit. Only catches leaves seen while the app runs: one that
         // left while it was closed keeps its old spot (persist each space's last keys if that matters).
         const now = new Set(tasks.map((t) => t.key));
         const gone = this.tasks.map((t) => t.key).filter((k) => !now.has(k));
         if (gone.length) {
+          rememberRemoved(this.space, this.tasks.filter((task) => gone.includes(task.key)), "filter");
           const pos = { ...posOf(this.space) };
           for (const k of gone) delete pos[k];
           setPos(this.space, pos);
@@ -797,21 +807,162 @@ export default class ProjectBoard extends View {
     }
 
     // The side panel is the board's sibling, so its keys and mouse don't reach the board's handlers.
+    const pd = this.pickDrag;
     return div().relative().size_full().child(this.renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers, cards }))
       .when(Boolean(this.side), (el) => el.child(this.renderSide(t, cx)))
+      .when(Boolean(this.picker), (el) => el.child(this.renderPicker(t, cx)))
       .when(Boolean(this.sideDrag), (el) => el.cursor_col_resize()
         .on_mouse_move((e, cx) => {
           const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
-          const w = Math.round(Math.min(W - 120, Math.max(320, W - e.local_position.x)));
-          this.sideW = w;
-          this.sideShown = w;
+          const pick = this.sideDrag === "pick";
+          const w = Math.round(Math.min(W - 120, Math.max(pick ? 560 : 320, W - e.local_position.x)));
+          if (pick) this.pickW = w;
+          else this.sideW = this.sideShown = w;
           cx.notify();
         })
         .on_mouse_up("left", (_e, cx) => {
-          setShared(SIDE_W_KEY, this.sideW);
+          this.sideDrag === "pick" ? setShared(PICK_W_KEY, this.pickW) : setShared(SIDE_W_KEY, this.sideW);
           this.sideDrag = false;
           cx.notify();
-        }));
+        }))
+      // A card dragged out of the add panel: dropped on the board, it's added where it was let go.
+      .when(Boolean(pd), (el) => el.cursor_grabbing()
+        // Only past a few px is it a drag: the ghost sits under the pointer, so drawn on a click's jitter it'd take the click.
+        .on_mouse_move((e, cx) => {
+          const p = e.local_position;
+          pd.from ??= p;
+          if (!pd.at && Math.hypot(p.x - pd.from.x, p.y - pd.from.y) < 5) return;
+          pd.at = p;
+          cx.notify();
+        })
+        .on_mouse_up("left", (e, cx) => {
+          this.pickDrag = null;
+          if (pd.at && !this.overSide(e)) this.addPicked(pd.task, { x: Math.round((e.local_position.x - ox) / z - pd.dx), y: Math.round((e.local_position.y - oy) / z - pd.dy) });
+          cx.notify();
+        })
+        .when(Boolean(pd.at), (el) => el.child(this.cardFace(t, pd.task, (n) => n * z).absolute()
+          .left(pd.at?.x - pd.dx * z).top(pd.at?.y - pd.dy * z).opacity(0.85).shadow_lg())));
+  }
+
+  // The add panel (the toolbar's search button): on the left the cards taken off the board, newest first, or as you
+  // type, every task matching (searched in the provider); on the right the picked one's page, under a bar with
+  // "Add to board". A card can be dragged from the list onto the board instead.
+  openPicker(cx) {
+    if (this.picker && !this.picker.closing) return this.closePicker(cx);
+    this.dropPicker();
+    this.showSide(null, cx);
+    const query = InputState.new({ placeholder: "Search tasks, or an ID (OI-42)" });
+    this.picker = { query, results: null, error: null, seq: 0, sel: null, preview: null };
+    query.on("change", (_e, cx) => this.searchPicker(cx));
+    query.focus();
+    cx.notify();
+  }
+
+  // Slides out first (renderPicker drops it once it's off screen); now skips that (another panel takes its place).
+  closePicker(cx, now = false) {
+    if (!this.picker) return;
+    this.picker.closing = true;
+    if (now) this.dropPicker();
+    cx.notify();
+  }
+
+  dropPicker() {
+    this.picker?.preview?.release();
+    this.picker = null;
+  }
+
+  // Searches for the query's text after a pause; a newer keystroke drops an older search.
+  searchPicker(cx) {
+    const pk = this.picker, seq = ++pk.seq, text = pk.query.value().trim();
+    pk.searching = Boolean(text);
+    cx.notify();
+    if (!text) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(250);
+      if (seq !== pk.seq) return;
+      let results = [], error = null;
+      try {
+        const config = (await configsFor(this.space))[0];
+        results = config ? await providers[config.provider].search(config, text) : [];
+      } catch (e) { error = String(e?.message ?? e); }
+      if (seq !== pk.seq || this.picker !== pk) return;
+      Object.assign(pk, { results, error, searching: false });
+      cx.notify();
+      for (const task of results) if (task.icon?.svg) await this.cache(task.icon.svg, iconFile(task.icon.svg));
+      for (const task of results) for (const u of task.people) if (u.avatar) await this.cache(u.avatar, `avatars/${u.id}${u.avatar.match(/\.\w+$/)?.[0] ?? ""}`);
+      cx.notify();
+    });
+  }
+
+  pickTask(task, cx) {
+    const pk = this.picker;
+    if (pk.sel?.key === task.key) return cx.notify();
+    pk.preview?.release();
+    pk.sel = task;
+    pk.preview = cx.new(SidePanel, { key: task.key, space: this.space });
+    cx.notify();
+  }
+
+  // On the board (at a board point, else around the spawn point), shown whatever its status until it matches the filter.
+  addPicked(task, at) {
+    if (at) setPos(this.space, { ...posOf(this.space), [task.key]: at });
+    addToBoard(this.space, task.key);
+  }
+
+  renderPicker(t, cx) {
+    const pk = this.picker;
+    const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
+    const w = Math.round(Math.min(W - 120, (this.pickW ??= shared(PICK_W_KEY) ?? 780)));
+    // Slides in from the right edge and back out: its offset eased a quarter of the way each frame.
+    pk.off ??= w;
+    const to = pk.closing ? w : 0;
+    if (Math.abs(pk.off - to) > 1) {
+      pk.off += (to - pk.off) * 0.25;
+      cx.timer.after(16, (cx) => { if (this.picker === pk && pk.closing && Math.abs(pk.off - w) <= 1) this.dropPicker(); cx.notify(); });
+    } else {
+      pk.off = to;
+      if (pk.closing) cx.timer.after(0, (cx) => { if (this.picker === pk) this.dropPicker(); cx.notify(); });
+    }
+    this.pickShown = w - pk.off;
+    const text = pk.query.value().trim();
+    const history = historyOf(this.space);
+    const items = text ? (pk.results ?? []).map((task) => ({ task, ...history.find((e) => e.task.key === task.key) })) : history;
+    const note = (s) => div().px(14).py(12).text_size(12.5).text_color(t.muted).child(s);
+    const removedText = (e) => `${e.by === "filter" ? "Left the filter" : "Removed"} ${ago(e.at)}`;
+    const item = (e, i) => this.cardFace(t, e.task, (n) => n).id(`pick-${i}`).flex_none().cursor_grab()
+      .border_color(pk.sel?.key === e.task.key ? t.accent : t.border)
+      // A press picks it (previewed on the right) and may start a drag onto the board.
+      .on_mouse_down("left", (ev, cx) => { this.pickDrag = { task: e.task, dx: ev.local_position.x, dy: ev.local_position.y, at: null }; this.pickTask(e.task, cx); });
+    // As wide as a card plus the list's padding (the scrollbar overlays, taking no room).
+    const left = v_flex().w(CARD_W + 24).flex_none().h_full().min_h(0).bg(t.chrome).border_r(1).border_color(t.border)
+      .child(h_flex().flex_none().p(10).gap(8).items_center()
+        .child(div().id("pick-close").flex_none().size(26).rounded(6).flex().items_center().justify_center().cursor_pointer()
+          .hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.closePicker(cx))
+          .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)))
+        .child(Input.new(pk.query).flex_1().min_w(0).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5)))
+      .child(div().flex_none().px(12).pb(6).text_size(11.5).text_color(t.dim).child(text ? (pk.searching ? "Searching…" : "Results") : "Recently removed"))
+      .child(v_flex().id("pick-list").flex_1().min_h(0).px(12).pb(12).gap(12).overflow_y_scrollbar()
+        .when(Boolean(pk.error) && Boolean(text), (el) => el.child(note(pk.error)))
+        .when(!items.length && !pk.searching && !(text && pk.error), (el) => el.child(note(text ? "No tasks match" : "No cards removed from this board yet")))
+        .children(items.map(item)));
+    const sel = pk.sel;
+    const onBoard = Boolean(sel && this.tasks.some((task) => task.key === sel.key));
+    const was = sel && history.find((e) => e.task.key === sel.key);
+    const bar = sel && h_flex().flex_none().m(12).px(14).py(12).gap(12).items_center().rounded(14).border_1().border_color(t.input).bg(t.surface)
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_size(13).text_color(t.foreground).child(sel.title || sel.key))
+        .child(div().truncate().text_size(11.5).text_color(t.dim).child([sel.key, sel.status?.name, was && removedText(was), onBoard && "On the board"].filter(Boolean).join(" · "))))
+      .when(!onBoard, (el) => el.child(h_flex().id("pick-add").flex_none().h(30).px(14).rounded(6).items_center().cursor_pointer().bg(t.accent).text_color(t.background)
+        .text_size(13).font_semibold().hover((st) => st.opacity(0.9)).on_click((_e, cx) => { this.addPicked(sel, null); cx.notify(); }).child("Add to board")));
+    const right = v_flex().flex_1().h_full().min_w(0).min_h(0).bg(t.background)
+      .child(sel ? bar : note("Pick a card to see its task, or drag one onto the board"))
+      .when(Boolean(sel), (el) => el.child(div().flex_1().min_h(0).child(pk.preview)));
+    return h_flex().id("picker").absolute().top(0).right(-pk.off).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border).text_color(t.foreground)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
+      .child(left).child(right)
+      .child(div().id("pick-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = "pick"; cx.notify(); }));
   }
 
   // The task open in the side panel: the context panel's Task tab view (or a draft's form), over the board's right side.
@@ -855,6 +1006,7 @@ export default class ProjectBoard extends View {
 
   // Puts task (or draft) key in the side panel, null closes it. Its own view, made afresh for each key.
   showSide(key, cx) {
+    if (key && this.picker) this.closePicker(cx, true);
     this.side?.view.release();
     this.side = key ? { key, view: cx.new(SidePanel, { key, space: this.space }) } : null;
     cx.notify();
@@ -881,7 +1033,8 @@ export default class ProjectBoard extends View {
 
   // Whether a board event's pointer is over the side panel (which sits over the board, so the board sees it too).
   overSide(e) {
-    return Boolean(this.side && this.size && (e.local_position?.x ?? 0) > this.size.width / (settings()?.zoom || 1) - (this.sideShown ?? this.sideW));
+    const w = this.side ? this.sideShown ?? this.sideW : this.picker ? this.pickShown : 0;
+    return Boolean(w && this.size && (e.local_position?.x ?? 0) > this.size.width / (settings()?.zoom || 1) - w);
   }
 
   renderBoard(t, cx, { ox, oy, z, pos, h, byAgent, cardOn, layers, cards }) {
@@ -1051,8 +1204,7 @@ export default class ProjectBoard extends View {
               (cx) => { this.tool = "card"; this.focus.focus(); cx.notify(); })
           )
           .child(
-            this.cardButton(t, (n) => n * 1.2, "add-task", svg("mods/project-board/icons/search.svg").size(15).text_color(t.foreground), () =>
-              openOverlay({ mod: "project-board", kind: "dialog", width: 480, height: 520, props: { variant: "add", space: this.space } }))
+            this.cardButton(t, (n) => n * 1.2, "add-task", svg("mods/project-board/icons/search.svg").size(15).text_color(this.picker ? t.accent : t.foreground), (cx) => this.openPicker(cx))
           )
           .child(
             this.cardButton(t, (n) => n * 1.2, "settings", svg("mods/workspace-chrome/settings.svg").size(16).text_color(t.foreground), () =>
@@ -1148,43 +1300,16 @@ export default class ProjectBoard extends View {
       .child(div().text_size(12).text_color(t.muted).child(body));
   }
 
-  // Laid out like a kanban card: icon + title, ID, assignees; agent avatars hang off the bottom-right corner, its drafting agent's the top-right.
-  card(t, task, p, workers) {
-    const z = this.view.z;
-    const u = (n) => n * z;
-    const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
-    const selected = this.selected.has(task.key);
+  // A card's look, laid out like a kanban card: icon + title, ID, assignees. u scales a size (the board's zoom).
+  cardFace(t, task, u) {
     return v_flex()
-      .id(`card-${task.key}`)
-      .absolute()
-      .left(p.x)
-      .top(p.y)
       .w(u(CARD_W))
       .p(u(14))
       .gap(u(10))
       .rounded(u(10))
       .bg(t.background)
       .border(1)
-      // A draft's outline is draftOutline's dashes, drawn over this border.
-      .border_color(task.draft ? t.background : dragging || selected ? t.accent : t.border)
-      .when(!dragging && !selected && !task.draft, (el) => el.hover((s) => s.border_color(t.input)))
-      .on_hover((hovered, cx) => {
-        this.hovered = hovered ? task.key : this.hovered === task.key ? null : this.hovered;
-        cx.notify();
-      })
-      .when(dragging, (el) => el.shadow_lg())
-      .map((el) => (dragging ? el.cursor_grabbing() : el.cursor_grab()))
-      .on_size_change((size, cx) => {
-        if (this.measure(task.key, size, z, false)) cx.notify();
-      })
-      // Right-clicking a selected card acts on the whole selection.
-      .on_mouse_down("right", (_e, cx) => {
-        cx.stop_propagation();
-        const keys = this.selected.has(task.key) ? [...this.selected] : [task.key];
-        openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 200, height: 38, props: { variant: "card", keys } });
-      })
-      .on_mouse_down("left", (e, cx) => this.press(task.key, e, cx))
-      .on_click((e, cx) => e.click_count >= 2 && (task.draft ? this.openSide(task.key, cx) : this.provider?.open(task)))
+      .border_color(t.border)
       .child(
         h_flex()
           .gap(u(8))
@@ -1217,7 +1342,40 @@ export default class ProjectBoard extends View {
                 .child(div().text_size(u(13)).text_color(t.foreground).child(person.name));
             })
           )
-      )
+      );
+  }
+
+  // A card on the board: its agent avatars hang off the bottom-right corner, its drafting agent's the top-right.
+  card(t, task, p, workers) {
+    const z = this.view.z;
+    const u = (n) => n * z;
+    const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
+    const selected = this.selected.has(task.key);
+    return this.cardFace(t, task, u)
+      .id(`card-${task.key}`)
+      .absolute()
+      .left(p.x)
+      .top(p.y)
+      // A draft's outline is draftOutline's dashes, drawn over this border.
+      .border_color(task.draft ? t.background : dragging || selected ? t.accent : t.border)
+      .when(!dragging && !selected && !task.draft, (el) => el.hover((s) => s.border_color(t.input)))
+      .on_hover((hovered, cx) => {
+        this.hovered = hovered ? task.key : this.hovered === task.key ? null : this.hovered;
+        cx.notify();
+      })
+      .when(dragging, (el) => el.shadow_lg())
+      .map((el) => (dragging ? el.cursor_grabbing() : el.cursor_grab()))
+      .on_size_change((size, cx) => {
+        if (this.measure(task.key, size, z, false)) cx.notify();
+      })
+      // Right-clicking a selected card acts on the whole selection.
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        const keys = this.selected.has(task.key) ? [...this.selected] : [task.key];
+        openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 200, height: 38, props: { variant: "card", keys } });
+      })
+      .on_mouse_down("left", (e, cx) => this.press(task.key, e, cx))
+      .on_click((e, cx) => e.click_count >= 2 && (task.draft ? this.openSide(task.key, cx) : this.provider?.open(task)))
 
       // Last child, so it paints over this card's title but under any card stacked above this one.
       .when(this.hovered === task.key || dragging, (el) =>
@@ -1570,6 +1728,10 @@ export default class ProjectBoard extends View {
 }
 
 const RANK = { blocked: 0, done: 1, working: 2, starting: 3, idle: 4 };
+const ago = (ms) => {
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
+};
 const agentRank = (a) => (a.archived ? 9 : RANK[a.status] ?? 5);
 
 // [color, spinning] for an agent's avatar ring.

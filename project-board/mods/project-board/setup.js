@@ -212,7 +212,7 @@ export class Setup {
       };
       const unused = (this.fields ?? []).filter((f) => !this.rules.some((r) => r.property === f.name));
       body = v_flex().gap(8)
-        .child(note("Tasks matching every rule appear on the board by themselves; a rule matches any of its values. Done and Released ones already on the board stay until removed."))
+        .child(note("Tasks matching every rule appear on the board by themselves, and leave it when they stop matching; a rule matches any of its values. One added by hand stays until removed, or until it has matched and then stops."))
         .children(this.rules.map(rule))
         .child(this.fields
           ? v_flex().px(10).pt(4).gap(6).child(div().text_size(12).text_color(t.muted).child(this.rules.length ? "Add a property" : "No rules: every task in the databases. Add a property"))

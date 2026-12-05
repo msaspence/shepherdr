@@ -9,12 +9,11 @@
 import { appHome, exec, home, readTextFile } from "herdr";
 
 export const DEFAULT_FILTER = [{ property: "Status", values: ["In progress", "Queued"] }, { property: "Assignee", values: ["me"] }];
-const STAY = ["Done", "Released"]; // also fetched, but stay only if already on the board
 const FILTER_TYPES = ["status", "select", "multi_select", "people"];
 
-// One rule as a Notion query filter; extra: values also fetched (STAY for a status rule). null for no values.
-function ruleQuery({ property, type, values }, me, extra = []) {
-  const vs = [...new Set([...values, ...extra])].map((v) => (v === "me" ? me : v));
+// One rule as a Notion query filter. null for no values.
+function ruleQuery({ property, type, values }, me) {
+  const vs = values.map((v) => (v === "me" ? me : v));
   if (!values.length) return null;
   const op = { status: "equals", select: "equals", multi_select: "contains", people: "contains" }[type];
   return { or: vs.map((v) => ({ property, [type]: { [op]: v } })) };
@@ -124,27 +123,28 @@ export default {
     return json.results.map((d) => ({ id: d.id, name: d.title?.map((t) => t.plain_text).join("") || "Untitled", unusable: missing(d.properties) }));
   },
 
-  async load({ config, onBoard, added = [] }) {
+  async load({ config, added = [] }) {
     const { projects, assignee } = config;
     if (!projects?.length || !assignee) throw new Error('the space\'s config needs "projects" and "assignee"');
     const token = await readToken(config);
     const pages = [];
     let rules = [];
+    const rulesOf = {}; // data source -> its rules
     for (const dataSource of projects) for (let cursor; ; ) {
       // Each database's own property types; a rule on a property it lacks is left out of its query.
       if (!cursor) {
         const props = (await notion(token, `data_sources/${dataSource}`)).properties ?? {};
         rules = (Array.isArray(config.filter) ? config.filter : DEFAULT_FILTER)
           .filter((r) => FILTER_TYPES.includes(props[r.property]?.type)).map((r) => ({ ...r, type: props[r.property].type }));
+        rulesOf[dataSource] = rules;
       }
-      const and = rules.map((r) => ruleQuery(r, assignee, r.property === "Status" && r.type === "status" ? STAY : [])).filter(Boolean);
+      const and = rules.map((r) => ruleQuery(r, assignee)).filter(Boolean);
       const json = await notion(token, `data_sources/${dataSource}/query`, {
         page_size: 100,
         ...(cursor ? { start_cursor: cursor } : {}),
         ...(and.length ? { filter: { and } } : {}),
       });
-      for (const p of json.results) p.matches = rules.every((r) => ruleMatches(p, r, assignee));
-      pages.push(...json.results);
+      pages.push(...json.results); // the query is the filter: they all match
       if (!json.has_more) break;
       cursor = json.next_cursor;
     }
@@ -156,10 +156,12 @@ export default {
       const or = extra.map((k) => ({ property: "ID", unique_id: { equals: Number(k.split("-")[1]) } }));
       // A database without an ID property fails the filter; it has none of them.
       const json = await notion(token, `data_sources/${dataSource}/query`, { page_size: 100, filter: { or } }).catch(() => null);
-      pages.push(...(json?.results ?? []).filter((p) => extra.includes(keyOf(p)) && !have.has(keyOf(p)) && have.add(keyOf(p))));
+      for (const p of (json?.results ?? []).filter((p) => extra.includes(keyOf(p)) && !have.has(keyOf(p)) && have.add(keyOf(p)))) {
+        p.matches = (rulesOf[dataSource] ?? []).every((r) => ruleMatches(p, r, assignee));
+        pages.push(p);
+      }
     }
-    // Done and Released tasks stay until removed from the board by hand, but only ones already on it (or added).
-    return pages.filter((p) => p.matches !== false || onBoard.has(keyOf(p)) || added.includes(keyOf(p))).map(toTask);
+    return pages.map((p) => ({ ...toTask(p), matches: p.matches !== false }));
   },
 
   // For the settings' Filter tab: the filterable properties across the space's databases, with their values.
@@ -239,7 +241,7 @@ export default {
     if (!m("Status", "status", ["Queued", "Done"]) || m("Status", "status", ["Done"]) || !m("Assignee", "people", ["me"])
       || m("Assignee", "people", ["q"]) || !m("Priority", "select", ["High"]) || !m("Tags", "multi_select", [])) throw new Error("notion ruleMatches is wrong");
     const q = ruleQuery({ property: "Assignee", type: "people", values: ["me", "q"] }, "p");
-    if (q.or[0].people.contains !== "p" || q.or.length !== 2 || ruleQuery({ property: "S", type: "status", values: [] }, "p", STAY) !== null)
+    if (q.or[0].people.contains !== "p" || q.or.length !== 2 || ruleQuery({ property: "S", type: "status", values: [] }, "p") !== null)
       throw new Error("notion ruleQuery is wrong");
   },
 };

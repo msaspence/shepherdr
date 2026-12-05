@@ -7,9 +7,10 @@
 //   icon        an svg path for the card's "open in" button and the setup dialog
 //   description one line under its name in the setup dialog
 //   setupHint   shown under the error when nothing has loaded yet
-//   load({ config, onBoard })  resolves to the tasks to show (throws on failure); config: the space's entry in
-//               spaces.json; onBoard: Set of task keys already on the board; added: task keys added by hand
-//               (the board's search, or created from a draft), shown whatever their status or assignee
+//   load({ config, added })  resolves to the tasks to show (throws on failure): those matching the filter, and
+//               those in added, each with matches (whether it matches the filter); config: the space's entry in
+//               spaces.json; added: task keys added by hand (the board's add panel, or created from a draft), shown
+//               whatever their status or assignee until they've matched the filter and then stop matching
 //   open(task)  opens the task in its app
 //   disconnect(config)  optional: forgets what connect stored (the space's settings are removed after)
 //   connect({ space })  signs in (OAuth in the browser, say); resolves to the config so far, which it may store
@@ -32,6 +33,7 @@
 //   people      [{ id, name, avatar?: url }]
 //   blockedBy   [id]
 //   url
+//   matches     load's only: whether it matches the filter
 import notion from "./notion.js";
 
 export const providers = { notion };

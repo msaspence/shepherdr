@@ -1220,17 +1220,26 @@ function actions(ctx, has) {
 }
 
 export const ADDED_KEY = "project-board.added"; // space -> [task key]: added by hand, shown whatever their status or assignee
-// Puts a task on space's board (taking it off the removed list) and reloads the board.
+// .<space>: [{ task, at, by: "hand" | "filter" }], newest first: cards taken off the board, for the add panel's list.
+export const HISTORY_KEY = "project-board.history";
+export const historyOf = (space) => shared(`${HISTORY_KEY}.${space}`) ?? [];
+export function rememberRemoved(space, tasks, by) {
+  if (!tasks.length) return;
+  const keys = new Set(tasks.map((task) => task.key));
+  setShared(`${HISTORY_KEY}.${space}`, [...tasks.map((task) => ({ task, at: Date.now(), by })),
+    ...historyOf(space).filter((e) => !keys.has(e.task.key))].slice(0, 100));
+}
+// Puts a task on space's board (taking it off the removed list and the history) and reloads the board.
 export function addToBoard(space, key) {
   const added = shared(ADDED_KEY) ?? {};
   if (!(added[space] ?? []).includes(key)) setShared(ADDED_KEY, { ...added, [space]: [...(added[space] ?? []), key] });
   const { [key]: wasRemoved, ...removed } = shared(`project-board.removed.${space}`) ?? {}; // main.js's REMOVED_KEY, per space
   if (wasRemoved) setShared(`project-board.removed.${space}`, removed);
+  if (historyOf(space).some((e) => e.task.key === key)) setShared(`${HISTORY_KEY}.${space}`, historyOf(space).filter((e) => e.task.key !== key));
   setShared(REV_KEY, Date.now());
 }
 
-// The attach dialog (props { variant: "attach", terminal, space }), also the board's "add a task" (props
-// { variant: "add", space }, picking adds the task to the board): your Queued tasks, or as you type, every task
+// The attach dialog (props { variant: "attach", terminal, space }): your Queued tasks, or as you type, every task
 // whose title matches (searched in Notion); an ID typed in full (OI-42) can be attached even when it isn't listed.
 export class AttachDialog {
   init(cx) {
@@ -1267,8 +1276,7 @@ export class AttachDialog {
     const t = theme();
     const p = props();
     const f = this.filter.value().trim();
-    const adding = p.variant === "add";
-    const pick = (key) => () => { adding ? addToBoard(p.space, key) : attach(p.terminal, key); closeOverlay(p.overlay); };
+    const pick = (key) => () => { attach(p.terminal, key); closeOverlay(p.overlay); };
     const tasks = this.tasks ?? [];
     const typed = TASK_ID.exec(f)?.[1]?.toUpperCase();
     const row = (id, key, title, onClick) => h_flex().id(id).h(32).px(8).gap(8).items_center().rounded(6).cursor_pointer()
@@ -1277,11 +1285,11 @@ export class AttachDialog {
       .child(div().flex_1().min_w(0).truncate().child(title));
     return v_flex().id("attach").size_full().bg(t.popover).text_color(t.foreground).text_size(13)
       .child(v_flex().px(18).pt(16).pb(10).gap(3).flex_none()
-        .child(div().text_size(15).child(adding ? "Add a task to the board" : "Attach a task"))
-        .child(div().text_size(12).text_color(t.muted).child(adding ? "It stays on the board whatever its status or assignee." : "It shows in this agent's panel, whatever its names.")))
+        .child(div().text_size(15).child("Attach a task"))
+        .child(div().text_size(12).text_color(t.muted).child("It shows in this agent's panel, whatever its names.")))
       .child(div().px(14).flex_none().child(Input.new(this.filter).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5)))
       .child(v_flex().id("attach-tasks").flex_1().min_h(0).mx(10).mt(6).gap(1).overflow_y_scrollbar()
-        .when(Boolean(typed) && !tasks.some((task) => task.key === typed), (el) => el.child(row("attach-typed", typed, `${adding ? "Add" : "Attach"} ${typed}`, pick(typed))))
+        .when(Boolean(typed) && !tasks.some((task) => task.key === typed), (el) => el.child(row("attach-typed", typed, `Attach ${typed}`, pick(typed))))
         .when(!this.tasks, (el) => el.child(spinning(t, "Loading tasks…")))
         .when(Boolean(this.tasks) && !tasks.length && !typed, (el) => el.child(msg(t, f ? "No tasks match" : "No queued tasks")))
         .children(tasks.map((task, i) => row(`attach-${i}`, task.key, task.title, pick(task.key)))))
