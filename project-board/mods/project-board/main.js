@@ -1017,7 +1017,7 @@ export default class ProjectBoard extends View {
           )
           .child(
             this.cardButton(t, (n) => n * 1.2, "settings", svg("mods/workspace-chrome/settings.svg").size(16).text_color(t.foreground), () =>
-              openOverlay({ mod: "project-board", kind: "dialog", width: 440, height: 400,
+              openOverlay({ mod: "project-board", kind: "dialog", width: 440, height: 560,
                 props: { variant: "settings", space: this.space, spaceName: this.spaceName } }))
           )
           .child(

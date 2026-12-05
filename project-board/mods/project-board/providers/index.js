@@ -17,6 +17,9 @@
 //   projects(config)  resolves to [{ id, name, unusable? }]: what the board could show (Notion: databases), with
 //               unusable saying why one can't be picked (shown, greyed out); the ids
 //               picked are saved as the space's config.projects, which load reads
+//   filterFields(config)  optional: resolves to [{ name, type, options: [{ id, name, color? }] }], the properties the
+//               settings' Filter tab can add rules on; load reads the rules as config.filter
+//               ([{ property, values: [option id] }], all must match); absent, its own default
 //   check()     optional, run under `herdr-app check`; throws if the provider's mapping is wrong
 //
 // A task:

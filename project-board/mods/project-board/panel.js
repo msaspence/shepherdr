@@ -321,7 +321,7 @@ function person(ctx, p, size = 20) {
 }
 
 const colorOf = (t, color) => t[ICON_COLORS[color]] ?? t.muted;
-const pill = (t, name, color) => h_flex().gap(5).items_center().px(6).rounded_full().bg(t.raised).min_w(0)
+export const pill = (t, name, color) => h_flex().gap(5).items_center().px(6).rounded_full().bg(t.raised).min_w(0)
   .child(div().size(6).flex_none().rounded_full().bg(colorOf(t, color)))
   .child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name));
 const muted = (t, text) => div().text_size(13).text_color(t.dim).child(text);
@@ -415,7 +415,7 @@ function title(ctx, e) {
 
 // A dropdown of options (list() gives them, or null while they load); pick(option, cx). multi keeps it
 // open to pick more. The list is only built while it's open: every render (each scroll frame) pays for it.
-function picker(ctx, id, trigger, list, pick, multi = false) {
+export function picker(ctx, id, trigger, list, pick, multi = false) {
   const { t, state } = ctx;
   const open = state.open === id;
   const options = open ? list() : null;

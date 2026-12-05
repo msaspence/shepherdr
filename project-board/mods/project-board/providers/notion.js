@@ -1,11 +1,32 @@
 // The Notion provider: Tech Tasks-shaped databases. Needed: Assignee (people) and Status (status); used if
 // there: the title, ID (unique id), In Flight (status), Priority (select), Blocked by (relation). A space's config, which the setup dialog writes:
-//   { "provider": "notion", "tokenFile": "<path>", "assignee": "<Notion user id>", "projects": ["<data source id>", …] }
+//   { "provider": "notion", "tokenFile": "<path>", "assignee": "<Notion user id>", "projects": ["<data source id>", …],
+//     "filter": [{ "property": "Status", "values": ["Queued", …] }, …] }
+// filter is what appears on the board by itself (settings' Filter tab): tasks matching every rule, a rule matching
+// when its property has any of its values (people: user ids, "me" for the assignee). Defaults to DEFAULT_FILTER.
 // tokenFile defaults to ~/.config/notion-board/token (where notion-login.py saves when run by hand).
 // The provider contract, and the task shape every provider returns, are documented in providers/index.js.
 import { appHome, exec, home, readTextFile } from "herdr";
 
-const STATUSES = ["In progress", "Queued", "Done", "Released"]; // Done and Released stay only if already on the board
+export const DEFAULT_FILTER = [{ property: "Status", values: ["In progress", "Queued"] }, { property: "Assignee", values: ["me"] }];
+const STAY = ["Done", "Released"]; // also fetched, but stay only if already on the board
+const FILTER_TYPES = ["status", "select", "multi_select", "people"];
+
+// One rule as a Notion query filter; extra: values also fetched (STAY for a status rule). null for no values.
+function ruleQuery({ property, type, values }, me, extra = []) {
+  const vs = [...new Set([...values, ...extra])].map((v) => (v === "me" ? me : v));
+  if (!values.length) return null;
+  const op = { status: "equals", select: "equals", multi_select: "contains", people: "contains" }[type];
+  return { or: vs.map((v) => ({ property, [type]: { [op]: v } })) };
+}
+
+// Whether a page matches one rule exactly.
+function ruleMatches(p, { property, type, values }, me) {
+  if (!values.length) return true;
+  const v = p.properties[property]?.[type];
+  const has = (x) => values.includes(x) || (x === me && values.includes("me"));
+  return type === "people" ? (v ?? []).some((u) => has(u.id)) : type === "multi_select" ? (v ?? []).some((o) => has(o.name)) : has(v?.name);
+}
 const PRIORITY_RANK = { High: 0, Medium: 1, Low: 2 };
 export const ICON_COLORS = { red: "ansi1", green: "ansi2", yellow: "ansi3", blue: "ansi4", purple: "ansi5", pink: "ansi13", orange: "ansi11", brown: "ansi3" };
 const TOKEN = ".config/notion-board/token"; // under home
@@ -62,6 +83,16 @@ export function toTask(p) {
   };
 }
 
+async function allPeople(token) {
+  const out = [];
+  for (let cursor; ; ) {
+    const json = await notion(token, `users?page_size=100${cursor ? `&start_cursor=${cursor}` : ""}`);
+    out.push(...json.results.filter((u) => u.type === "person"));
+    if (!json.has_more) return out;
+    cursor = json.next_cursor;
+  }
+}
+
 export default {
   name: "Notion",
   icon: "mods/project-board/notion.svg",
@@ -98,17 +129,21 @@ export default {
     if (!projects?.length || !assignee) throw new Error('the space\'s config needs "projects" and "assignee"');
     const token = await readToken(config);
     const pages = [];
+    let rules = [];
     for (const dataSource of projects) for (let cursor; ; ) {
+      // Each database's own property types; a rule on a property it lacks is left out of its query.
+      if (!cursor) {
+        const props = (await notion(token, `data_sources/${dataSource}`)).properties ?? {};
+        rules = (Array.isArray(config.filter) ? config.filter : DEFAULT_FILTER)
+          .filter((r) => FILTER_TYPES.includes(props[r.property]?.type)).map((r) => ({ ...r, type: props[r.property].type }));
+      }
+      const and = rules.map((r) => ruleQuery(r, assignee, r.property === "Status" && r.type === "status" ? STAY : [])).filter(Boolean);
       const json = await notion(token, `data_sources/${dataSource}/query`, {
         page_size: 100,
         ...(cursor ? { start_cursor: cursor } : {}),
-        filter: {
-          and: [
-            { property: "Assignee", people: { contains: assignee } },
-            { or: STATUSES.map((s) => ({ property: "Status", status: { equals: s } })) },
-          ],
-        },
+        ...(and.length ? { filter: { and } } : {}),
       });
+      for (const p of json.results) p.matches = rules.every((r) => ruleMatches(p, r, assignee));
       pages.push(...json.results);
       if (!json.has_more) break;
       cursor = json.next_cursor;
@@ -124,7 +159,27 @@ export default {
       pages.push(...(json?.results ?? []).filter((p) => extra.includes(keyOf(p)) && !have.has(keyOf(p)) && have.add(keyOf(p))));
     }
     // Done and Released tasks stay until removed from the board by hand, but only ones already on it (or added).
-    return pages.filter((p) => !["Done", "Released"].includes(p.properties.Status.status?.name) || onBoard.has(keyOf(p)) || added.includes(keyOf(p))).map(toTask);
+    return pages.filter((p) => p.matches !== false || onBoard.has(keyOf(p)) || added.includes(keyOf(p))).map(toTask);
+  },
+
+  // For the settings' Filter tab: the filterable properties across the space's databases, with their values.
+  async filterFields(config) {
+    const token = await readToken(config);
+    const fields = new Map(); // name -> { name, type, options: Map(id -> name) }
+    let people = null;
+    for (const id of config.projects ?? []) {
+      const json = await notion(token, `data_sources/${id}`).catch(() => null);
+      for (const [name, p] of Object.entries(json?.properties ?? {})) {
+        if (!FILTER_TYPES.includes(p.type)) continue;
+        const f = fields.get(name) ?? fields.set(name, { name, type: p.type, options: new Map() }).get(name); // id -> { name, color? }
+        if (p.type === "people") {
+          people ??= await allPeople(token);
+          f.options.set("me", { name: "Me" });
+          for (const u of people) f.options.set(u.id, { name: u.name });
+        } else for (const o of p[p.type]?.options ?? []) f.options.set(o.name, { name: o.name, color: o.color });
+      }
+    }
+    return [...fields.values()].map((f) => ({ ...f, options: [...f.options].map(([id, o]) => ({ id, ...o })) }));
   },
 
   // For the attach dialog: with no text, your Queued tasks; with text, every task whose title contains it,
@@ -180,5 +235,11 @@ export default {
     const t = toTask(page);
     if (!missing({ Assignee: { type: "people" } })?.includes("Status") || missing({ Assignee: { type: "people" }, Status: { type: "status" } }) !== null) throw new Error("notion missing is wrong");
     if (t.key !== "OI-7" || t.title !== "Fix it" || t.status.stage !== "queued" || t.rank[0] !== 0 || t.icon.color !== "ansi1" || t.blockedBy[0] !== "x") throw new Error("notion toTask is wrong");
+    const m = (property, type, values) => ruleMatches(page, { property, type, values }, "p");
+    if (!m("Status", "status", ["Queued", "Done"]) || m("Status", "status", ["Done"]) || !m("Assignee", "people", ["me"])
+      || m("Assignee", "people", ["q"]) || !m("Priority", "select", ["High"]) || !m("Tags", "multi_select", [])) throw new Error("notion ruleMatches is wrong");
+    const q = ruleQuery({ property: "Assignee", type: "people", values: ["me", "q"] }, "p");
+    if (q.or[0].people.contains !== "p" || q.or.length !== 2 || ruleQuery({ property: "S", type: "status", values: [] }, "p", STAY) !== null)
+      throw new Error("notion ruleQuery is wrong");
   },
 };

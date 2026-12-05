@@ -1,14 +1,17 @@
 // The setup dialog (the board opens this mod with props { variant: "setup", space, spaceName }):
 // pick a provider, connect it (OAuth in the browser), pick what to show, and save it as the space's project.
 // With variant "settings" (or none: the palette's mod.open, for the active space), the board's settings: tabs
-// Databases (change what it shows; Set up, the setup above, for a space without a board), Connection (sign in again,
+// Databases (change what it shows; Set up, the setup above, for a space without a board), Filter (property rules
+// for what appears on the board by itself; for a provider with filterFields()), Connection (sign in again,
 // e.g. to grant new permissions; or forget the connection and the space's settings) and Branches (branch.js).
 // Also the spaces.json helpers the board reads with.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, closeOverlay, exec, props, readTextFile, setShared, spaces, theme, writeTextFile } from "herdr";
 import { BranchSettings } from "./branch.js";
+import { picker, pill } from "./panel.js";
 import { providers } from "./providers/index.js";
+import { DEFAULT_FILTER } from "./providers/notion.js";
 
 // Each space's project, by space id: { "<space id>": { "provider": "notion", ...that provider's settings } }.
 export const CONFIG = "data/project-board/spaces.json"; // under the app home
@@ -41,7 +44,7 @@ export class Setup {
     const active = spaces().find((s) => s.active);
     this.space = props().space ?? active?.id;
     this.spaceName = props().spaceName ?? active?.name;
-    this.tab = "databases"; // settings: databases | connection | branches
+    this.tab = "databases"; // settings: databases | filter | connection | branches
     if (!this.settings) return;
     (this.branch = new BranchSettings()).init(cx);
     this.step = "loading";
@@ -50,6 +53,13 @@ export class Setup {
       if (!providers[name]) return (this.step = "provider"); // no board yet: set one up here
       this.configured = true;
       Object.assign(this, { provider: [name, providers[name]], draft: config });
+      // The filter's rules are in the config; its properties load beside the databases.
+      const rules = Array.isArray(config.filter) ? config.filter : DEFAULT_FILTER;
+      this.rules = rules.map((r) => ({ property: r.property, values: new Set(r.values) }));
+      cx.notify();
+      providers[name].filterFields?.(config)
+        .then((fields) => { this.fields = fields; }, (e) => { this.fieldsError = String(e.message ?? e); })
+        .finally(() => cx.notify());
       this.items = await providers[name].projects(config);
       this.picked = new Set(config.projects ?? []);
       this.step = "projects";
@@ -91,6 +101,12 @@ export class Setup {
 
   async save(ids) {
     await saveSpace(this.space, { provider: this.provider[0], ...this.draft, projects: ids });
+    closeOverlay(props().overlay);
+  }
+
+  async saveFilter() {
+    const filter = this.rules.filter((r) => r.values.size).map((r) => ({ property: r.property, values: [...r.values] }));
+    await saveSpace(this.space, { provider: this.provider[0], ...this.draft, filter });
     closeOverlay(props().overlay);
   }
 
@@ -161,9 +177,52 @@ export class Setup {
           .text_size(12.8).bg(t.ansi1).text_color("#ffffff").hover((s) => s.opacity(0.9))
           .on_click((_e, cx) => this.attempt(cx, () => this.disconnect())).child(`Disconnect ${name ?? ""}`.trim())));
     if (this.settings && this.tab === "branches") body = this.branch.body(t);
+    if (this.settings && this.tab === "filter" && !this.rules)
+      body = this.step === "loading" ? note("Loading…") : note("Set up the board first, then pick what appears on it here.");
+    else if (this.settings && this.tab === "filter" && !this.provider[1].filterFields)
+      body = note(`${name} boards have no filter to set.`);
+    else if (this.settings && this.tab === "filter") {
+      const chip = (id, label, on, onClick, icon) => h_flex().id(id).h(24).px(9).gap(5).items_center().rounded(12).border_1()
+        .cursor_pointer().text_size(12.3).on_click(onClick)
+        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
+        .hover((s) => s.text_color(t.foreground))
+        .when(Boolean(icon), (el) => el.child(svg(`mods/workspace-chrome/${icon}.svg`).size(11))).child(label);
+      const state = (this.pickerState ??= { open: null }); // which rule's dropdown is open
+      const pickers = { t, state }; // picker()'s ctx
+      const rule = (r, i) => {
+        const field = this.fields?.find((f) => f.name === r.property);
+        // A picked value the databases no longer have: listed so it can be unpicked.
+        const options = [...(field?.options ?? []), ...[...r.values].filter((v) => !field?.options.some((o) => o.id === v)).map((id) => ({ id, name: id === "me" ? "Me" : id }))];
+        const picked = options.filter((o) => r.values.has(o.id));
+        const trigger = h_flex().id(`rule-box-${i}`).min_h(30).px(6).py(3).gap(5).flex_wrap().items_center().rounded(6).border_1()
+          .border_color(state.open === `rule-${i}` ? t.accent : t.border).bg(t.background).cursor_pointer()
+          .children(picked.length ? picked.map((o) => pill(t, o.name, o.color))
+            : [div().text_size(12.5).text_color(t.dim).child("Pick values…")])
+          .child(div().flex_1())
+          .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.muted));
+        return v_flex().mx(10).p(10).gap(8).rounded(8).border_1().border_color(t.border)
+          .child(h_flex().items_center()
+            .child(div().flex_1().text_size(12.8).child(r.property + (field || !this.fields ? "" : " (not in these databases)")))
+            .child(div().id(`rule-x-${i}`).size(20).flex().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
+              .tooltip("Remove").hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => { this.rules.splice(i, 1); state.open = null; cx.notify(); }).child(svg("mods/workspace-chrome/x.svg").size(12))))
+          .child(picker(pickers, `rule-${i}`, trigger, () => options.map((o) => ({ ...o, on: r.values.has(o.id), view: pill(t, o.name, o.color) })),
+            (o) => { if (!r.values.delete(o.id)) r.values.add(o.id); }, true))
+          .when(!r.values.size, (el) => el.child(div().text_size(11.5).text_color(t.muted).child("Pick a value, or this rule is left out.")));
+      };
+      const unused = (this.fields ?? []).filter((f) => !this.rules.some((r) => r.property === f.name));
+      body = v_flex().gap(8)
+        .child(note("Tasks matching every rule appear on the board by themselves; a rule matches any of its values. Done and Released ones already on the board stay until removed."))
+        .children(this.rules.map(rule))
+        .child(this.fields
+          ? v_flex().px(10).pt(4).gap(6).child(div().text_size(12).text_color(t.muted).child(this.rules.length ? "Add a property" : "No rules: every task in the databases. Add a property"))
+            .child(h_flex().gap(5).flex_wrap().children(unused.map((f) => chip(`add-${f.name}`, f.name, false,
+              (_e, cx) => { this.rules.push({ property: f.name, values: new Set() }); state.open = `rule-${this.rules.length - 1}`; cx.notify(); }, "plus"))))
+          : note(this.fieldsError ?? "Loading properties…", this.fieldsError ? t.blocked : t.muted));
+    }
 
-    const tabs = this.configured ? [["databases", "Databases"], ["connection", "Connection"], ["branches", "Branches"]]
-      : [["databases", "Set up"], ["branches", "Branches"]];
+    const tabs = this.configured ? [["databases", "Databases"], ["filter", "Filter"], ["connection", "Connection"], ["branches", "Branches"]]
+      : [["databases", "Set up"], ["filter", "Filter"], ["branches", "Branches"]];
     const tabBar = h_flex().px(14).pb(8).gap(2).flex_none().children(tabs.map(([id, title]) =>
       h_flex().id(`tab-${id}`).h(26).px(10).rounded(6).items_center().cursor_pointer()
         .text_color(id === this.tab ? t.foreground : t.muted)
@@ -183,6 +242,7 @@ export class Setup {
         .child(button("cancel", "Cancel", () => closeOverlay(props().overlay)))
         .when(picking, (el) => el.child(button("save", this.settings ? "Save" : "Show on board",
           this.picked.size ? (_e, cx) => this.attempt(cx, () => this.save(ids())) : null, true)))
+        .when(this.tab === "filter" && Boolean(this.rules && this.provider[1].filterFields), (el) => el.child(button("save", "Save", (_e, cx) => this.attempt(cx, () => this.saveFilter()), true)))
         .when(this.tab === "branches", (el) => el.child(button("save", "Save", (_e, cx) => cx.spawn(async () => this.branch.save()), true))));
   }
 }
