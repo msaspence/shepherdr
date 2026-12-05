@@ -742,7 +742,7 @@ export default class HerdrChat extends View {
     if (this.sub && !this.peekMode && !this.embedded) this.publishSub();
     if ((this.store.loaded || this.pendingSends.length) && !this.sub) this.renameTab();
     const me = this.myPane();
-    let changed = false;
+    let changed = Boolean(this.preview && !this.previewLoaded); // its loading gate waits on time, too
     const zk = `${Boolean(me?.zoomed)}:${panes().find((p) => p.tab === me?.tab && p.zoomed)?.pane ?? ""}`;
     if (zk !== this.lastZoomed) { this.lastZoomed = zk; this.debug.mark(); } // the dump shows it
     // Layout moves only while this tab is the shown one: a chat in a
@@ -2961,10 +2961,14 @@ export default class HerdrChat extends View {
     // Local edit: a preview stays on its loading spinner (agents-sidebar-agents' archived.js draws the same one before
     // the chat exists) until its host has loaded the history, not through connecting and an empty chat on the way.
     if (this.preview && !this.previewLoaded) {
-      // "stopped" only once its host is gone: until the new host writes the registry, the old entry's dead host reads
-      // as "The sub-agent ended". Connected, only once the history (the snapshot) is in, not the empty chat before it.
-      const ended = this.conn.status === "failed" || (this.conn.status === "stopped" && this.subTerm()?.state !== "live");
-      if (s.error || ended || (this.conn.status === "connected" && this.store.loaded && s.phase !== "starting")) this.previewLoaded = true;
+      // Until the new host writes the registry, the old entry's dead host reads as "stopped" (The sub-agent ended),
+      // and terminals() lists the new host only a moment after hc run: so "stopped" counts only after a while. The
+      // host's first snapshot comes before its history: so connected counts once there are items, or after a while
+      // (an empty session).
+      const age = Date.now() - (this.previewSince ??= Date.now());
+      const ended = this.conn.status === "failed" || (this.conn.status === "stopped" && age > 5000);
+      const ready = this.conn.status === "connected" && this.store.loaded && s.phase !== "starting" && (this.store.items.length > 0 || age > 5000);
+      if (s.error || ended || ready) this.previewLoaded = true;
       else return v_flex().id("herdr-chat").size_full().items_center().justify_center().gap(10).bg(t.background)
         .child(spinner(16, t.muted)).child(div().text_size(12.5).text_color(t.muted).child("Opening the conversation…"));
     }
