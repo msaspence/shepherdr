@@ -11,8 +11,14 @@ import { WebSocket } from "websocket";
 import { Buffer } from "buffer";
 import { message } from "./util.js";
 
-const LINKS = Symbol.for("herdr-chat.links");
-const BUILDS = Symbol.for("herdr-chat.builds");
+// Per copy: other mods load this one from a copy (agents-sidebar-agents, subagents-shepherdr, project-board: their
+// chat-<sum>/), all on one globalThis. A shared registry let any copy's new link retire every other copy's links,
+// each chat "Reconnecting…" in turn. Keyed by the mod the copy belongs to, so a re-copied chat-<sum> still retires its
+// predecessor. This file's path from a stack trace: Herdr's import.meta.url is empty.
+const HERE = /\((\/[^?:)]*)/.exec(String(new Error().stack))?.[1] ?? "";
+const COPY = HERE.replace(/\/chat-\d+\/[^/]*$/, "/").replace(/[^/]*$/, "");
+const LINKS = Symbol.for(`herdr-chat.links:${COPY}`);
+const BUILDS = Symbol.for(`herdr-chat.builds:${COPY}`);
 const BUILD = (globalThis[BUILDS] = (globalThis[BUILDS] ?? 0) + 1);
 
 function retireOlderBuilds(links) {
