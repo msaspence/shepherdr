@@ -1,7 +1,8 @@
 // The Notion provider: Tech Tasks-shaped databases. Needed: Assignee (people) and Status (status); used if
 // there: the title, ID (unique id), In Flight (status), Priority (select), Blocked by (relation). A space's config, which the setup dialog writes:
 //   { "provider": "notion", "tokenFile": "<path>", "assignee": "<Notion user id>", "projects": ["<data source id>", …],
-//     "filter": [{ "property": "Status", "values": ["Queued", …] }, …] }
+//     "filter": [{ "property": "Status", "values": ["Queued", …] }, …], "root": "OI-42" }
+// root (a space spun out from an agent): the board shows that task and its sub-tasks, theirs and so on, instead of filter.
 // filter is what appears on the board by itself (settings' Filter tab): tasks matching every rule, a rule matching
 // when its property has any of its values (people: user ids, "me" for the assignee). Defaults to DEFAULT_FILTER.
 // tokenFile defaults to ~/.config/notion-board/token (where notion-login.py saves when run by hand).
@@ -130,7 +131,19 @@ export default {
     const pages = [];
     let rules = [];
     const rulesOf = {}; // data source -> its rules
-    for (const dataSource of projects) for (let cursor; ; ) {
+    if (config.root) {
+      // The root's tree, a level at a time. A relation lists at most 25 pages in a page object: a task with more
+      // sub-tasks than that shows its first 25 (page through pages/<id>/properties/<id> if one ever has more).
+      const root = await this.find(config, config.root);
+      if (!root) throw new Error(`no task ${config.root} in the space's databases`);
+      const seen = new Set([root.id]);
+      for (let level = [root]; level.length; ) {
+        pages.push(...level);
+        const ids = level.flatMap((p) => p.properties["Sub-tasks"]?.relation?.map((r) => r.id) ?? []).filter((id) => !seen.has(id) && seen.add(id));
+        level = (await Promise.all(ids.map((id) => notion(token, `pages/${id}`).catch(() => null)))).filter((p) => p && !p.in_trash);
+      }
+    }
+    if (!config.root) for (const dataSource of projects) for (let cursor; ; ) {
       // Each database's own property types; a rule on a property it lacks is left out of its query.
       if (!cursor) {
         const props = (await notion(token, `data_sources/${dataSource}`)).properties ?? {};

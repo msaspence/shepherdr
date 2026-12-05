@@ -5,6 +5,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { drawerFade, sidebarIdle } from "./drawer.js";
 import { openArchive } from "./archive.js";
+import { canSpinOut, spinOut } from "./spinout.js";
 import { labelOf } from "./labels.js";
 import { PR_LOOK, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking } from "herdr";
@@ -488,6 +489,23 @@ export default class Agents extends View {
           cx.notify();
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
+      // Its tab into a new space of its own (spinout.js): only with another tab to leave behind.
+      const spin = div()
+        .id(`spin-${a.address}`)
+        .flex_none()
+        .p(2)
+        .rounded(4)
+        .text_color(t.dim)
+        .cursor_pointer()
+        .hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
+        .tooltip("Spin out into its own space")
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          spinOut(a, name);
+          this.hovered = null;
+          cx.notify();
+        })
+        .child(svg("mods/agents-sidebar-agents/square-arrow-out-up-right.svg").size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       // The list is one space's: rows never need to name it.
@@ -538,6 +556,7 @@ export default class Agents extends View {
           .child(svg("mods/agents-sidebar-agents/git-fork.svg").size(12).text_color(t.dim))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
+        .when(this.hovered === a.address && !a.pending && canSpinOut(a), el => el.child(spin))
         .when(this.hovered === a.address && !a.pending, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(div()

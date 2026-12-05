@@ -211,7 +211,11 @@ export class Setup {
           .when(!r.values.size, (el) => el.child(div().text_size(11.5).text_color(t.muted).child("Pick a value, or this rule is left out.")));
       };
       const unused = (this.fields ?? []).filter((f) => !this.rules.some((r) => r.property === f.name));
-      body = v_flex().gap(8)
+      const root = this.draft?.root;
+      body = root ? v_flex().gap(8)
+        .child(note(`The board shows ${root} and its sub-tasks (and theirs), since this space was spun out from its agent.`))
+        .child(h_flex().px(10).child(chip("by-rules", "Show tasks by rules instead", false, (_e, cx) => { delete this.draft.root; cx.notify(); }, "x")))
+      : v_flex().gap(8)
         .child(note("Tasks matching every rule appear on the board by themselves, and leave it when they stop matching; a rule matches any of its values. One added by hand stays until removed, or until it has matched and then stops."))
         .children(this.rules.map(rule))
         .child(this.fields
