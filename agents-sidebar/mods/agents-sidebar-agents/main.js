@@ -397,17 +397,21 @@ export default class SideAgents extends Agents {
   top(t, collapsed) {
     const space = spaces().find((s) => s.active);
     const activeTab = space?.tabs.find((tab) => tab.active)?.id;
-    // The rail is the expanded row with its label hidden: same margin, padding and height.
-    const row = (id, icon, label, on, click) => h_flex().id(id).h(30).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
+    return v_flex().flex_none().py(6).gap(2).px(8).text_size(13)
+      .children(shownItems().map((it) => this.itemRow(t, collapsed, `item-${it.key}`, it.icon, it.title,
+        Boolean(activeTab) && itemTab(it, space)?.id === activeTab, () => openItem(it))));
+  }
+
+  // An item row (the slot above the list, and Archived agents below it). The rail is the expanded row with its
+  // label hidden: same margin, padding and height.
+  itemRow(t, collapsed, id, icon, label, on, click) {
+    return h_flex().id(id).h(30).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
       .text_color(t.foreground)
       .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => (sidebarIdle() ? s.bg(t.hover) : s)))
       .when(collapsed, (el) => el.tooltip(label))
       .overflow_hidden()
-      .on_click(click).child(icon).child(drawerFade(div().flex_1().min_w(0).truncate().child(label), true));
-    const glyph = (path) => svg(path).size(15).flex_none().text_color(t.muted);
-    return v_flex().flex_none().py(6).gap(2).px(8).text_size(13)
-      .children(shownItems().map((it) => row(`item-${it.key}`, it.icon ? glyph(it.icon) : div().w(15), it.title,
-        Boolean(activeTab) && itemTab(it, space)?.id === activeTab, () => openItem(it))));
+      .on_click(click).child(icon ? svg(icon).size(15).flex_none().text_color(t.muted) : div().w(15))
+      .child(drawerFade(div().flex_1().min_w(0).truncate().child(label), true));
   }
 
   // The rule between the item slot and the list: only when the slot has items.
@@ -415,21 +419,27 @@ export default class SideAgents extends Agents {
     return shownItems().length > 0;
   }
 
-  // After the agent rows (agents-base.js): New agent, then Archived agents (its tab: archived.js).
+  // After the agent rows (agents-base.js): New agent, selected while the shown tab is an unsent chat.
   extraRows(t, collapsed) {
-    const row = (id, icon, label, on, click) => h_flex().id(id).h(30).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
+    return [this.navRow(t, collapsed, "new-agent", "plus", "New agent", unsentTab(focused()?.tab), () => newAgent()).mt(4)];
+  }
+
+  // Archived agents (its tab: archived.js), held at the bottom of the list's box whatever its scroll.
+  archivedRow(t, collapsed) {
+    const f = focused()?.tab;
+    const on = Boolean(f) && archiveTab(spaces().find((s) => s.active), panes())?.id === f;
+    return v_flex().flex_none().py(6).px(8).text_size(13).bg(t.chrome).border_t(1).border_color(t.border)
+      .child(this.itemRow(t, collapsed, "archived-agents", "mods/workspace-chrome/archive.svg", TAB_NAME, on, () => openArchiveTab(panes())));
+  }
+
+  navRow(t, collapsed, id, icon, label, on, click) {
+    return h_flex().id(id).h(30).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
       .when(on, (el) => el.bg(t.selected).text_color(t.foreground))
       .when(!on, (el) => el.text_color(t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s)))
       .when(collapsed, (el) => el.tooltip(label))
       .on_click(click).child(h_flex().w(14).flex_none().justify_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none()))
       .overflow_hidden()
       .child(drawerFade(div().child(label)));
-    // Selected while the shown tab is an unsent chat, clicked open or stepped to.
-    const f = focused()?.tab;
-    const allPanes = panes();
-    const archOn = Boolean(f) && archiveTab(spaces().find((s) => s.active), allPanes)?.id === f;
-    return [row("new-agent", "plus", "New agent", unsentTab(f), () => newAgent()).mt(4),
-      row("archived-agents", "archive", TAB_NAME, archOn, () => openArchiveTab(panes()))];
   }
 
   // The panel's base: the shipped sidebar footer's Settings and Add machine.
@@ -463,6 +473,7 @@ export default class SideAgents extends Agents {
         .on_window_mouse_up("left", (e, cx) => this.endDrag(e, cx)))
       .when(shownItems().length > 0, (el) => el.child(this.top(t, collapsed)))
       .child(v_flex().flex_1().min_h(0).child(el))
+      .child(this.archivedRow(t, collapsed))
       .child(this.footer(t, collapsed)), { split: "agents" });
   }
 }

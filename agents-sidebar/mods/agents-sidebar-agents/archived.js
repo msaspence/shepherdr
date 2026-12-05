@@ -215,11 +215,15 @@ export function archiveList(view, cx) {
       .when(Boolean(store) && all.length > 0 && !list.length, (el) => el.child(note("No matches")))
       .children(list.map(row)));
   const pv = view.preview;
+  // As shepherdr-chat's preview draws it until its history is in, so the hand-over doesn't show.
+  const loading = v_flex().size_full().items_center().justify_center().gap(10)
+    .child(svg("mods/shepherdr-chat/icons/spinner.svg").size(16).flex_none().text_color(t.muted).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 }))
+    .child(div().text_size(12.5).text_color(t.muted).child("Opening the conversation…"));
   const right = v_flex().flex_1().min_w(0).h_full().min_h(0).bg(t.background)
     .child(!pv ? note(all.length ? "Pick an archived agent to see its conversation" : "")
       : pv.error ? note(pv.error)
       : view.restoring ? note("Restoring…")
       : pv.entity ? div().size_full().min_h(0).child(pv.entity)
-      : note("Opening the conversation…"));
+      : loading);
   return h_flex().id("archived-agents").size_full().min_h(0).text_color(t.foreground).child(left).child(right);
 }
