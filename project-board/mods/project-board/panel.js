@@ -1317,7 +1317,12 @@ const register = {
 (globalThis.contextPanel ??= {})[MOD] = register;
 // The task's page is fetched again on its next render (a draft's agent changed it).
 export const staleTask = (key) => { const e = entries.get(key); if (e) e.at = 0; };
-export const taskPage = register.render; // the board's side panel: ctx with task (key) and space
+export const taskPage = register.render;
+// What the side panel's page shows of task key, and whether it's due a refetch: re-rendered when this changes.
+export const taskSig = (key) => {
+  const e = entries.get(key);
+  return JSON.stringify([e?.at, Boolean(e?.busy), e?.saving, e?.error, e && Date.now() - e.at > POLL, shared(TASK_LOCAL), shared(CHAT_QUEUE), shared(ATTACHED)]);
+}; // the board's side panel: ctx with task (key) and space
 
 // Run under `herdr-app check`.
 export function check() {

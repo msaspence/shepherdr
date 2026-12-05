@@ -6,8 +6,8 @@ import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
-import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskMenu, taskPage } from "./panel.js"; // also registers the context panel's Task tab
-import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
+import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -97,6 +97,36 @@ function mix(a, b, amount) {
 
 /** Whiteboard of project tasks (from providers/): draggable cards, orthogonal "Blocked by" arrows,
  *  glowing avatars for agents working each task, and green curves for recent agent-to-agent messages. */
+// The side panel's page, its own view so the board's renders (one a frame while panning) don't rebuild it: the
+// whole task page each frame made panning jerky. Nothing else re-renders it, so once a second it checks whether
+// its task or draft changed, or is due a refetch (sideSig).
+class SidePanel extends View {
+  init(props, cx) {
+    this.key = props.key;
+    this.space = props.space;
+    this.state = {};
+    this.scroll = ScrollHandle.new();
+    const sig = () => (isDraft(this.key) ? draftSig(this.key) : taskSig(this.key));
+    cx.timer.every(1000, (cx) => { if (sig() !== this.sig) cx.notify(); });
+    this.sig = null;
+    this.sigOf = sig;
+  }
+
+  render(cx) {
+    this.sig = this.sigOf();
+    const t = theme(), key = this.key;
+    // flat: the task page comes as parts (its head, each top-level block, the rest): part i is the scroll area's
+    // child 1 + i, after the key's line.
+    const ctx = { t, cx, task: key, space: this.space, state: this.state, split: false, flat: true, show: () => {},
+      scrollToEnd: () => this.scroll.scroll_to_item(1 + parts.length) }; // the spacer after the page
+    const parts = [].concat(isDraft(key) ? draftPage(ctx) : taskPage(ctx));
+    return v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.scroll)
+      // Lined up with the page's text, which is inset 4px; the right side clears the close button.
+      .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
+      .children(parts).child(div().h(8).flex_none());
+  }
+}
+
 export default class ProjectBoard extends View {
   init(_props, cx) {
     // The context panel's loader window: importing panel.js was all it needed.
@@ -120,8 +150,7 @@ export default class ProjectBoard extends View {
     this.selected = new Set();
     this.marquee = null; // { x0, y0, x1, y1, add }, screen px within the board
     this.focus = cx.focus_handle(); // for Delete on the selection
-    this.side = null; // { key, state }: the task open in the side panel
-    this.sideScroll = ScrollHandle.new();
+    this.side = null; // { key, view }: the task open in the side panel (showSide)
     // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
@@ -787,7 +816,6 @@ export default class ProjectBoard extends View {
 
   // The task open in the side panel: the context panel's Task tab view (or a draft's form), over the board's right side.
   renderSide(t, cx) {
-    const { key, state } = this.side;
     const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
     const target = Math.min(W - 120, (this.sideW ??= shared(SIDE_W_KEY) ?? 480));
     // Slides to its width (as the chat starts, say): eased a quarter of the way each frame.
@@ -797,28 +825,18 @@ export default class ProjectBoard extends View {
       cx.timer.after(16, (cx) => cx.notify());
     } else this.sideShown = target;
     const w = Math.round(this.sideShown);
-    // flat: the task page comes as parts (its head, each top-level block, the rest): part i is the scroll area's
-    // child 1 + i, after the key's line.
-    const ctx = { t, cx, task: key, space: this.space, state, width: w, split: false, flat: true, show: () => {},
-      scrollToEnd: () => this.sideScroll.scroll_to_item(1 + parts.length) }; // the spacer after the page
-    const parts = [].concat(isDraft(key) ? draftPage(ctx) : taskPage(ctx));
-    const page = v_flex().id("side-body").h_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
-      .size_full()
-      // Lined up with the page's text, which is inset 4px; the right side clears the close button.
-      .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
-      .children(parts).child(div().h(8).flex_none());
     return h_flex().id("side").absolute().top(0).right(0).bottom(0).w(w).bg(t.background).border_l(1).border_color(t.border)
       // Its fields and buttons get presses first; the cards and notes under it don't (they'd select, and take the keyboard).
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
-      .child(page)
+      .child(this.side.view)
       // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
       .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = "side"; cx.notify(); }))
       // Ghost: no fill or border until hovered. Last, so it stays above the scrolling content.
       .child(div().id("side-close").absolute().top(8).right(10).size(26).rounded(6).flex().items_center().justify_center()
         .cursor_pointer().hover((st) => st.bg(t.hover))
-        .on_click((_e, cx) => { this.side = null; this.sideShown = null; cx.notify(); })
+        .on_click((_e, cx) => { this.showSide(null, cx); this.sideShown = null; })
         .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)));
   }
 
@@ -832,7 +850,13 @@ export default class ProjectBoard extends View {
   openSide(key, cx) {
     watchDrafts(cx, (draft, task, cx) => this.draftCreated(draft, task, cx), (task, cx) => this.startAgent(task, cx));
     if (isDraft(key)) openDraft(key, cx);
-    this.side = { key, state: {} };
+    this.showSide(key, cx);
+  }
+
+  // Puts task (or draft) key in the side panel, null closes it. Its own view, made afresh for each key.
+  showSide(key, cx) {
+    this.side?.view.release();
+    this.side = key ? { key, view: cx.new(SidePanel, { key, space: this.space }) } : null;
     cx.notify();
   }
 
@@ -851,9 +875,8 @@ export default class ProjectBoard extends View {
     if (key) addToBoard(shared(DRAFTS)?.[draft]?.space ?? this.space, key); // shown even if it doesn't match the board's query (and reloads it)
     delete pos[draft];
     setPos(this.space, pos);
-    this.side = key ? { key, state: {} } : null;
+    this.showSide(key, cx);
     setShared(REV_KEY, Date.now()); // reload now
-    cx.notify();
   }
 
   // Whether a board event's pointer is over the side panel (which sits over the board, so the board sees it too).

@@ -454,6 +454,9 @@ const status = (t, key) => (el) => el
     .when(!busy.has(key), (el) => el.child(button(t, "draft-retry", "Retry", (cx) => (drafts()[key]?.task ? run(key, cx) : startConversion(key, cx)), false)))));
 
 // The draft's form (ctx.task: its key): the card to write, before it's made in Notion.
+// What a draft's form shows: the side panel re-renders when this changes.
+export const draftSig = (key) => JSON.stringify([busy.get(key), errors.get(key), drafts()[key], states.has(key)]);
+
 export function draftPage(ctx) {
   const { t, task: key } = ctx;
   const d = drafts()[key];
