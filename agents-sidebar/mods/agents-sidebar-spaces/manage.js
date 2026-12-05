@@ -38,7 +38,8 @@ export function initManage(view, cx) {
 // A space's project folder: its "space.dirs" entry, else where it was made.
 const projectDir = (w) => shared("space.dirs")?.[w.id] || w.folder || "";
 
-const openForm = (p) => openOverlay({ mod: "agents-sidebar-spaces", kind: "dialog", width: 460,
+// The New space form takes { create: true, machine } to start on that machine.
+export const openForm = (p) => openOverlay({ mod: "agents-sidebar-spaces", kind: "dialog", width: 460,
   height: p.create && machines().length > 1 ? 330 : 260, props: p });
 
 const confirmClose = (w) => openOverlay({ mod: "confirm", kind: "dialog", width: 380, height: 170,
@@ -116,7 +117,7 @@ const editing = () => spaces().find((s) => s.id === props()?.edit);
 
 export function initCreate(view, cx) {
   const w = editing();
-  view.machine = null; // null: this computer
+  view.machine = props()?.machine ?? null; // null: this computer
   view.newName = input(view, "name", "Automatic name", w?.named ? w.name : "");
   view.newFolder = input(view, "folder", "~ (home)", w ? tildify(projectDir(w)) : "");
   view.newName.focus();

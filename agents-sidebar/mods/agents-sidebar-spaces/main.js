@@ -7,7 +7,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, closeOverlay, exec, hc, theme, shared, setShared, watchFolder, window, props, settings, home } from "herdr";
 import { drawerFade, drawerHover, loadMods, sidebarIdle } from "./drawer.js";
-import { initManage, renderManage, initCreate, renderCreate } from "./manage.js";
+import { initManage, renderManage, initCreate, renderCreate, openForm } from "./manage.js";
 
 const openManage = () => openOverlay({ mod: "agents-sidebar-spaces", kind: "dialog", width: 520, height: 560, props: { manage: true } });
 
@@ -396,12 +396,12 @@ export default class Spaces extends View {
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
+            .on_click((_e, cx) => { cx.stop_propagation(); openForm({ create: true, machine: m ?? null }); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none());
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
+        .on_click(() => openForm({ create: true, machine: m ?? null }))
         .child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there");
       if (rebuilt) { before += 1; return [head]; }
       const guidance = login ? [v_flex().px(8).pb(6).gap(3).flex_none()
@@ -509,7 +509,7 @@ export default class Spaces extends View {
       .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }))))
       .child(div().h(1).mx(4).my(3).flex_none().bg(t.border))
       .child(pick("pick-new", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/plus.svg").size(14)),
-        "New space", false, () => run("space.new")))
+        "New space…", false, () => openForm({ create: true })))
       .child(pick("pick-manage", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/settings.svg").size(13)),
         "Manage spaces…", false, openManage));
   }
@@ -585,7 +585,7 @@ export default class Spaces extends View {
           .hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
           .on_click(() => openManage()).child(svg("mods/workspace-chrome/settings.svg").size(13))).absolute().right(38).top(2))
         .child(div().id("space-new").absolute().right(10).top(2).size(26).flex().items_center().justify_center().rounded(6).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+          .on_click(() => openForm({ create: true })).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().gap(2).flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
