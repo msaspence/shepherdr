@@ -1,20 +1,19 @@
 // Draft cards: board cards with a title and description that belong to no project tool yet (the board's card
 // tool, C). Opened in the side panel, Create in Notion makes the task in Notion from the card (the card becomes the
-// task's) and starts a drafting chat with it: the panel widens and splits, a full shepherdr-chat on the left (on a
-// Claude Code host with no pane or parent, so it isn't in the agents list), the task's page on the right, as the side
-// panel shows any task. The chat stays with the task until End chat.
+// task's) and opens its drafting agent: a shepherdr-chat tab named after the task, as an implementation agent's is
+// (so it's one of the card's agents), with the card in its composer, read-only tools and the drafting brief.
 //
 // The agent works on the task's spec through task.sh (get, save): it writes a request next to its spec file and
 // waits for this board's answer (watchDrafts), so every Notion write is the board's own code.
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, Popover, Textarea, TextareaState } from "gpui-base";
-import { appHome, exec, hc, home, readTextFile, setShared, shared, spaces, terminals } from "herdr";
+import { h_flex, v_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
+import { agents, appHome, exec, hc, home, notify, readTextFile, run as herdrRun, setShared, shared, spaces, terminals } from "herdr";
 import { randomBytes } from "crypto";
 import { keyOf, notion, readToken } from "./providers/notion.js";
-import { configsFor, editableMd, lineComments, mdBlock, plainRich, staleTask } from "./panel.js";
+import { configsFor, editableMd, mdBlock, plainRich, staleTask } from "./panel.js";
 
 // key -> { space, title, body, task?: its Notion task's key once created, page?: that page's id, chat?: { id (its
-// shepherdr-chat), cwd }, sent?: the card went to the agent }
+// shepherdr-chat), cwd } }
 export const DRAFTS = "project-board.drafts";
 export const isDraft = (k) => k.startsWith("draft-");
 const drafts = () => shared(DRAFTS) ?? {};
@@ -25,11 +24,11 @@ const chatOf = (key) => (drafts()[key]?.chat?.id ? drafts()[key].chat : null); /
 export const draftTasks = (space) => Object.entries(drafts()).filter(([, d]) => d.space === space && !d.task)
   .map(([key, d]) => ({ id: key, key, title: d.title || "Untitled", icon: null, status: null, rank: [9, 0], people: [], blockedBy: [], url: "", draft: true }));
 
-// The draft whose chat goes with a side panel task: the one it was made from (End chat forgets it).
+// The draft a task was made from, if it has had a drafting chat.
 export const chatDraft = (key) => (isDraft(key) ? null : Object.keys(drafts()).find((k) => drafts()[k].task === key) ?? null);
 
-// The drafting agent working on task `key`: its draft and its live host terminal (null while it isn't running), or
-// null when the task has no drafting chat.
+// The drafting agent of task `key`: its draft and its live host terminal (null while it isn't running), or null
+// when the task has no drafting chat.
 export function draftHost(key) {
   const draft = chatDraft(key);
   const chat = draft && chatOf(draft);
@@ -62,8 +61,6 @@ export function openDraft(key, cx) {
 }
 
 // ---- The drafting agent ----
-// A shepherdr-chat host (as subagents-shepherdr's side chats start theirs: a terminal with no pane and no parent),
-// its chat drawn in the side panel. Its role isn't "host", so shepherdr-chat's orphan sweep leaves it alone.
 
 const FIELD_TYPES = ["rich_text", "number", "select", "status", "multi_select", "people", "checkbox", "url", "email", "phone_number", "date", "relation"];
 const specPath = (key) => `${appHome()}/data/project-board/drafts/${key}.json`;
@@ -119,6 +116,18 @@ async function servers(claude, cwd) {
   return kept[cwd] ?? (await refresh);
 }
 
+// An implementation agent's extra Claude arguments (main.js startAgent, as shepherdr-chat's props.agentArgs): what
+// the drafting agent has that a normal agent lacks, the board tool (outside the sandbox, as openAgent runs it). A
+// normal agent already has every MCP server, the code and the web; its task it reads and changes with Notion's tools.
+export const implementArgs = (task) => ["--append-system-prompt", `You're implementing ${task.key}${task.title ? ` (${task.title})` : ""}, a task on the person's project board${task.url ? ` (${task.url} in Notion)` : ""}. Read it with the Notion MCP tools first.
+
+The project board, where ${task.key}'s card sits: \`${BOARD_SH()}\` puts things on it, beside a card with \`--near <ID>\` (\`--near ${task.key}\` for this task's).
+- \`board.sh draft "<title>" "<description>"\`: a draft card for work you find that belongs in its own task (a follow-up, a split-off part). The person turns it into a Notion task from the board.
+- \`board.sh add <ID>\`: an existing task's card, such as one ${task.key} depends on.
+- \`board.sh sticky "<text>"\`: a sticky note; \`board.sh text "<text>"\`: a heading or label written on the board.
+Use it when the person asks, or to put down a related task you've found. Say what you added.`,
+  "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${BOARD_SH()}:*`] } })];
+
 // The space's first Notion database: its fields, and the workspace's people.
 async function target(space) {
   const config = (await configsFor(space)).find((c) => c.projects?.length);
@@ -141,48 +150,52 @@ export function describeFields(schema, people) {
 
 const hostOf = (chat) => terminals().find((t) => t.state === "live" && t.labels?.["herdr-chat.chat"] === chat);
 
-// Starts the draft's chat host on its chat (made now, the first time), and sends it the card unless it has had it.
-// A host that's gone (Herdr restarted, say) starts again this way, on the same chat id, which resumes its session.
-async function startHost(key) {
+// Opens the draft's drafting agent: its chat tab (the chat made now, the first time), or back to it if it's open.
+// The card is typed in, not sent, while the chat has never run (as startAgent leaves an implementation agent's),
+// so the model can be picked first. A closed one opens again on the same chat id, which resumes its session.
+async function openAgent(key) {
   const d = drafts()[key];
+  const chat = d.chat ?? { id: `c-${randomBytes(4).toString("hex")}`, cwd: shared("space.dirs")?.[d.space] || spaces().find((s) => s.id === d.space)?.folder || home() };
+  if (!d.chat) update(key, { chat });
+  const host = hostOf(chat.id);
+  const pane = host && agents().find((a) => a.address === host.address)?.pane;
+  if (pane) return herdrRun("pane.focus", { pane });
+  if (host) await hc(["kill", host.address]); // an older draft's host, with no pane (the side panel drew its chat)
   const cfg = JSON.parse((await readTextFile(`${appHome()}/mods/shepherdr-chat/config.json`)) ?? "null");
-  if (!cfg?.host) throw new Error('mods/shepherdr-chat/config.json has no "host"');
   const { config, token, schema, people } = await target(d.space);
   const me = people.find((u) => u.id === config.assignee)?.name;
   const page = await notion(token, `pages/${d.page}`);
-  const chat = d.chat ?? { id: `c-${randomBytes(4).toString("hex")}`, cwd: shared("space.dirs")?.[d.space] || spaces().find((s) => s.id === d.space)?.folder || home() };
-  if (!d.chat) update(key, { chat, sent: false }); // first: the split panel, and its errors, show from here on
-  // Running already: terminals() can miss it (a first render, before Herdr's list has come in), so ask the core.
-  const name = `draft-${chat.id.slice(2)}`;
-  const live = await hc(["get", name, "--json"]).catch(() => null);
-  if (live?.code === 0 && JSON.parse(live.stdout || "{}").state === "live") return;
   const file = specPath(key);
   await exec("mkdir", ["-p", file.replace(/\/[^/]+$/, "")]);
-  const env = ["/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : [])];
-  const state = ["--chat", chat.id, "--state-dir", `${appHome()}/data/herdr-chat`];
-  const r = await hc(["run", "--bg", "--json", "--no-notify", "--no-parent", "--name", name, "--cwd", chat.cwd,
-    "--label", `herdr-chat.chat=${chat.id}`, "--label", "herdr-chat.role=draft", "--label", "herdr-chat.provider=claude", "--label", `project-board.draft=${key}`,
-    "--", ...env, cfg.host, "serve", ...state, "--cwd", chat.cwd, "--app-home", appHome(), "--provider", "claude", ...(cfg.claude ? ["--claude", cfg.claude] : []),
-    // It writes a spec, not the work: reading tools only (allowed), and dontAsk refuses everything else rather than
-    // asking. The host's own --permission-mode comes first; the last one counts.
-    "--", "--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file, await servers(cfg.claude, chat.cwd)),
-    // Outside Claude Code's sandbox, if it has one on: task.sh writes its request in Herdr's data, gh reaches GitHub.
-    "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"] } }),
-    "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), board: BOARD_SH(), source: config.projects[0], cwd: chat.cwd,
-      fields: describeFields(schema, people), today: new Date().toISOString().slice(0, 10),
-      me: me ? `Leave the people fields out to assign it to ${me}, who is the person you're talking to.` : "" })]);
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-  if (d.chat && d.sent !== false) return; // the card's been sent (an older draft has no flag: it had it too)
-  // The card, sent as the person (the host's send waits for it to come up), framed so it isn't read as the work to do.
+  const ran = (await exec("test", ["-f", `${appHome()}/data/herdr-chat/chats/${chat.id}.json`]).catch(() => null))?.code === 0;
+  // The card, framed so it isn't read as the work to do.
   const card = `Spec out ${d.task} from this card. Dig through everything you can reach first and draft the whole thing, then take me through what's left.\n\nTitle: ${d.title || "(none)"}\n\n${d.body || "(no description)"}`;
-  const s = await exec(env[0], [...env.slice(1), cfg.host, "send", ...state, "--timeout", "120", card], { timeout: 150_000 });
-  if (s.code !== 0) throw new Error(`sending the card: ${(s.stderr || s.stdout).trim()}`);
-  update(key, { sent: true });
+  const name = `${d.task} ${d.title}`;
+  herdrRun("tab.new", { name: name.length > 32 ? name.slice(0, 31) + "…" : name, space: d.space, mod: "shepherdr-chat",
+    props: { chat: chat.id, provider: "claude", task: d.task, cwd: chat.cwd, readOnly: true, ...(ran ? {} : { text: card }),
+      // It writes a spec, not the work: reading tools only (allowed), and dontAsk refuses everything else rather than
+      // asking. The host's own --permission-mode comes first; the last one counts (readOnly keeps the chat from
+      // changing it).
+      agentArgs: ["--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file, await servers(cfg?.claude, chat.cwd)),
+        // Outside Claude Code's sandbox, if it has one on: task.sh writes its request in Herdr's data, gh reaches GitHub.
+        "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"] } }),
+        "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), board: BOARD_SH(), source: config.projects[0], cwd: chat.cwd,
+          fields: describeFields(schema, people), today: new Date().toISOString().slice(0, 10),
+          me: me ? `Leave the people fields out to assign it to ${me}, who is the person you're talking to.` : "" })] },
+  });
 }
 
-// Create in Notion: the task, made from the card (the card becomes the task's), then its drafting chat.
+// The task's drafting agent, opened (from its avatar on the board).
+export function openDraftAgent(task, cx) {
+  const draft = chatDraft(task);
+  if (draft) run(draft, cx);
+}
+
+// Create in Notion: the task, made from the card (the card becomes the task's), then its drafting chat, or with
+// `implement`, an implementation agent on it instead (watchDrafts' implement: the board's startAgent).
 let onCreated = null; // watchDrafts': the board's draftCreated
-export function startConversion(key, cx) {
+let onImplement = null;
+export function startConversion(key, cx, implement = false) {
   const st = states.get(key);
   if (st) update(key, { title: st.title.value().trim(), body: st.body.value() });
   const d = drafts()[key];
@@ -197,7 +210,8 @@ export function startConversion(key, cx) {
       update(key, { task: id, page: page.id });
       busy.delete(key);
       onCreated?.(key, id, cx);
-      run(key, cx);
+      if (implement) onImplement?.({ key: id, title: drafts()[key].title, url: page.url }, cx);
+      else run(key, cx);
     } catch (e) {
       busy.delete(key);
       errors.set(key, `Couldn't create the task: ${e?.message ?? e}`);
@@ -211,9 +225,10 @@ function run(key, cx) {
   errors.delete(key);
   cx.spawn(async (cx) => {
     try {
-      await startHost(key);
+      await openAgent(key);
     } catch (e) {
       errors.set(key, String(e?.message ?? e));
+      notify({ title: `Couldn't open ${drafts()[key]?.task ?? "the"} drafting agent`, body: errors.get(key), level: "error" });
     }
     busy.delete(key);
     cx.notify();
@@ -228,8 +243,9 @@ let polling = false;
 const result = (key, text) => exec("sh", ["-c", 'printf "%s\\n" "$1" > "$2"', "sh", text, `${specPath(key)}.result`]);
 
 // created(draftKey, taskKey | null, cx): the agent made the task, so the card becomes the task's.
-export function watchDrafts(cx, created) {
+export function watchDrafts(cx, created, implement) {
   onCreated = created;
+  onImplement = implement;
   if (polling) return;
   polling = true;
   cx.timer.every(1000, (cx) => cx.spawn(async (cx) => {
@@ -417,64 +433,9 @@ export function removeDrafts(keys) {
   setShared(DRAFTS, all);
 }
 
-// ---- The chat, embedded ----
-
-// shepherdr-chat's view, nested here (cx.new) as subagents-shepherdr nests it (see its chatView: a mod imports only
-// its own folder, so the chat's .js files are copied into chat-<checksum>/, git-ignored, a new path when they change).
-const chatView = (async () => {
-  const src = `${appHome()}/mods/shepherdr-chat`, here = `${appHome()}/mods/project-board`;
-  const sum = await exec("sh", ["-c", 'cat "$1"/*.js | cksum | cut -d" " -f1', "sh", src]);
-  if (sum.code !== 0 || !sum.stdout.trim()) throw new Error(`reading shepherdr-chat: ${sum.stderr.trim()}`);
-  const dir = `chat-${sum.stdout.trim()}`;
-  const r = await exec("sh", ["-c", 'mkdir -p "$2/$3" && rsync -a --delete --include="*.js" --exclude="*" "$1/" "$2/$3/" && for d in "$2"/chat-*; do [ "$d" = "$2/$3" ] || rm -rf "$d"; done',
-    "sh", src, here, dir]);
-  if (r.code !== 0) throw new Error(`copying shepherdr-chat: ${r.stderr.trim()}`);
-  return (await import(`./${dir}/main.js`)).default;
-})();
-let Chat = null, chatError = null;
-chatView.then((C) => { Chat = C; }, (e) => { chatError = String(e?.message ?? e); });
-
-// Each draft's chat view, by chat id and host (a restarted host is a new view). Made in a timer, not while rendering.
-const views = new Map(); // "chat:addr" -> { entity, error }
-const tried = new Set(); // chats whose host was started again, once until it shows running
-function embed(t, key, chat, cx) {
-  const host = hostOf(chat.id);
-  if (!host) {
-    if (!busy.has(key) && !errors.has(key) && !tried.has(chat.id)) { tried.add(chat.id); run(key, cx); }
-    return note(t, busy.has(key) ? "Starting the chat again…" : "The chat isn't running");
-  }
-  tried.delete(chat.id);
-  const id = `${chat.id}:${host.address}`;
-  let v = views.get(id);
-  if (!v) {
-    views.set(id, (v = { entity: null, error: null }));
-    const make = (cx) => {
-      if (!Chat && !chatError) return void cx.timer.after(100, make); // still copying in
-      try {
-        if (chatError) throw new Error(chatError);
-        v.entity = cx.new(Chat, { embedded: true, chat: chat.id, subagent: host.address, provider: "claude", cwd: chat.cwd });
-      } catch (e) {
-        v.error = String(e?.message ?? e);
-      }
-      cx.notify();
-    };
-    cx.timer.after(0, make);
-  }
-  if (!v.entity) return note(t, v.error ?? "Opening the chat…");
-  try {
-    return v_flex().flex_1().min_h(0).child(v.entity);
-  } catch (e) {
-    if (!/released/.test(String(e?.message ?? e))) throw e;
-    views.delete(id);
-    cx.timer.after(0, (cx) => cx.notify());
-    return note(t, "Opening the chat…");
-  }
-}
-
 // ---- The side panel ----
 
 const label = (t, text) => div().text_size(12.5).text_color(t.muted).child(text);
-const note = (t, text) => div().px(14).py(16).text_size(12.5).text_color(t.muted).child(text);
 // Sized to its label (and icon, if given, before it).
 const button = (t, id, text, on, primary = true, icon = null) => h_flex().id(id).flex_none().h(30).px(12).gap(6).items_center().rounded(8).cursor_pointer().text_size(13)
   .map((el) => (primary ? el.bg(t.solid).text_color(t.solid_foreground).hover((s) => s.opacity(0.9))
@@ -485,7 +446,7 @@ const button = (t, id, text, on, primary = true, icon = null) => h_flex().id(id)
 const spinner = (t, text) => h_flex().gap(8).items_center().text_size(12.5).text_color(t.muted)
   .child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.muted).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 }))
   .child(text);
-const STATUS = { starting: "Starting the chat…", saving: "Saving to Notion…", creating: "Creating the task in Notion…" };
+const STATUS = { starting: "Opening the chat…", saving: "Saving to Notion…", creating: "Creating the task in Notion…" };
 const status = (t, key) => (el) => el
   .when(busy.has(key), (el) => el.child(spinner(t, STATUS[busy.get(key)])))
   .when(errors.has(key), (el) => el.child(h_flex().gap(8).items_center()
@@ -502,65 +463,10 @@ export function draftPage(ctx) {
   return v_flex().gap(12).px(4).pb(20)
     .child(field(Input.new(st.title)).text_size(17).font_bold())
     .child(field(Textarea.new(st.body)).text_size(13.5))
-    .when(!busy.has(key), (el) => el.child(h_flex().child(button(t, "draft-notion", "Create in Notion", (cx) => { startConversion(key, cx); cx.notify(); },
-      true, "mods/project-board/notion.svg"))))
+    .when(!busy.has(key), (el) => el.child(h_flex().gap(8)
+      .child(button(t, "draft-notion", "Create in Notion", (cx) => { startConversion(key, cx); cx.notify(); }, true, "mods/project-board/notion.svg"))
+      .child(button(t, "draft-implement", "Implement", (cx) => { startConversion(key, cx, true); cx.notify(); }, false))))
     .map(status(t, key));
-}
-
-// The task's local comments (panel.js lineComments): their count (or which one was last jumped to), a click on it
-// listing them all, and previous / next. Each jumps the page beside the chat to the comment's line (reveal(top), its
-// top-level block). `navAt`: task key -> the one last jumped to; `navOpen`: the task whose list is open.
-const navAt = new Map();
-let navOpen = null;
-function commentNav(t, task, reveal) {
-  const list = lineComments(task);
-  if (!list.length) return div();
-  const i = list.findIndex((c) => c.id === navAt.get(task));
-  const jump = (c, cx) => { navAt.set(task, c.id); navOpen = null; reveal(c.top); cx.notify(); };
-  const go = (dir) => (_e, cx) => jump(list[i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length], cx);
-  const btn = (id, icon, tip, dir) => div().id(id).w(18).h(22).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer()
-    .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(go(dir))
-    .child(svg(`mods/project-board/icons/${icon}.svg`).size(14));
-  const one = (s) => s.replace(/\s+/g, " ").trim();
-  const open = navOpen === task;
-  const label = h_flex().id("draft-comments").h(22).px(6).gap(6).items_center().rounded(6).cursor_pointer()
-    .text_size(12).text_color(open ? t.foreground : t.muted).when(open, (el) => el.bg(t.hover))
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .child(svg("mods/project-board/icons/message.svg").size(12).flex_none().text_color(t.accent))
-    .child(i < 0 ? `${list.length} comment${list.length === 1 ? "" : "s"}` : `Comment ${i + 1} of ${list.length}`);
-  return h_flex().flex_none().items_center()
-    .child(Popover.new("draft-comments-list").anchor("top_right").open(open)
-      .on_open_change((o, cx) => { navOpen = o ? task : null; cx.notify(); })
-      .trigger(label)
-      .content(!open ? div() : div().pt(4).child(v_flex().id("draft-comments-items").w(320).max_h(360).overflow_y_scrollbar().p(4).gap(2)
-        .rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_lg()
-        .children(list.map((c, n) => v_flex().id(`draft-comment-${c.id}`).px(8).py(6).gap(2).rounded(6).cursor_pointer()
-          .when(n === i, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => jump(c, cx))
-          .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
-            .child(div().flex_none().child(`${n + 1}`))
-            .child(div().flex_1().min_w(0).truncate().child(one(c.line) || "(empty line)"))
-            .when(c.resolved, (el) => el.child(div().flex_none().child("Resolved"))))
-          .child(div().min_w(0).truncate().text_size(12.5).text_color(c.resolved ? t.dim : t.foreground).child(one(c.text))))))))
-    .child(btn("draft-comment-prev", "chevron-up", "Previous comment", -1))
-    .child(btn("draft-comment-next", "chevron-down", "Next comment", 1));
-}
-
-// The chat half of the split panel (key: the draft, from chatDraft). reveal(top): scroll the page beside it to its
-// top-level block `top` (the comment navigator's jumps).
-export function draftChat(t, key, cx, reveal = () => {}) {
-  const d = drafts()[key];
-  const chat = chatOf(key);
-  return v_flex().size_full().min_h(0)
-    .child(h_flex().flex_none().h(44).px(14).gap(8).items_center()
-      .child(svg("mods/project-board/notion.svg").size(13).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(`Drafting ${d.task}`))
-      .child(commentNav(t, d.task, reveal))
-      .child(div().id("draft-end").flex_none().px(8).py(3).rounded(6).text_size(12).text_color(t.muted).cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("End the chat; the task stays")
-        .on_click((_e, cx) => { endChat(key); cx.notify(); }).child("End chat")))
-    .child(div().flex_none().px(14).map(status(t, key)))
-    .child(div().h(1).flex_none().bg(t.border))
-    .child(chat ? embed(t, key, chat, cx) : div());
 }
 
 // Run under `herdr-app check`.

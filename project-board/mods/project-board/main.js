@@ -7,7 +7,7 @@ import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
 import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskMenu, taskPage } from "./panel.js"; // also registers the context panel's Task tab
-import { DRAFTS, addDraft, chatDraft, draftHost, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
+import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -21,8 +21,6 @@ const GRID_FROZEN_KEY = "project-board.grid-frozen";
 const NEW_CARD_H = 150; // a new card's height before it has been measured
 const GAP = 24;
 const SIDE_W_KEY = "project-board.side-w"; // the task side panel's width, dragged by its left edge
-const SPLIT_W_KEY = "project-board.split-w"; // its width while split around a draft's chat (draft.js)
-const SPLIT_RIGHT_KEY = "project-board.split-right"; // the split's right side (the task) as a share of its width, dragged by the divider
 const REMOVED_KEY = "project-board.removed"; // task key -> true: taken off the board by hand, kept off
 const NOTES_KEY = "project-board.notes"; // note key -> { space, x, y, text }: text written on the board (the text tool)
 const NOTE_W = 440; // a note's widest, before its text wraps
@@ -35,6 +33,7 @@ const STICKY_FG = "#3d2f00";
 const isNote = (k) => k.startsWith("note-");
 const SPAWN_KEY = "project-board.spawn"; // space -> { x, y }: the board point new cards are placed around (its center)
 const SPAWN_R = 16; // the spawn marker's radius, board units
+const OPEN_DRAFT_KEY = "project-board.open-draft"; // task key: a drafting agent picked in the agents menu, for the board to open
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 2.5;
@@ -42,6 +41,7 @@ const TASK_ID = /\b([A-Z]{2}-\d+)\b/i;
 const GREEN = "#3fb950";
 const CACHE = "mods/project-board/.cache";
 const REQUESTS = () => `${appHome()}/data/project-board/requests`; // board.sh's: <id>.go in, <id>.result out // hidden, so downloads don't hot-reload the mod
+
 // A space's card positions (task key -> { x, y }). Positions, removed cards, the view and the frozen grid are kept
 // per space (key.<space id>), so two spaces on one database each have their own board.
 const posOf = (space) => shared(`${POS_KEY}.${space}`) ?? {};
@@ -54,7 +54,6 @@ function adoptShared(space) {
     setShared(key, null);
   }
 }
-
 
 // Where an icon url is cached: the url's last part (names could collide across hosts; hash the url if a provider ever mixes them).
 const iconFile = (url) => `icons/${url.split("/").pop()}`;
@@ -126,8 +125,8 @@ export default class ProjectBoard extends View {
     // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
-    this.view = { x: 0, y: 0, z: 1 }; // the space's own, once it's known (showSpace)
     this.widths = kept.widths ??= {}; // notes' measured widths, board units
+    this.view = { x: 0, y: 0, z: 1 }; // the space's own, once it's known (showSpace)
     this.tool = null; // "text": the next press on the board writes a note there
     this.editing = null; // { key, state }: the note being written
     this.cached = kept.cached;
@@ -165,8 +164,8 @@ export default class ProjectBoard extends View {
     exec("sh", ["-c", 'test -f "$2" || cp "$1" "$2"', "_", `${appHome()}/mods/project-board/fonts/PatrickHand-Regular.ttf`, `${home()}/Library/Fonts/PatrickHand-Regular.ttf`]).catch(() => null);
     // The last board loaded for this space, so it's there at once while the refresh runs.
     const space = spaces().find((s) => s.active);
-    this.showSpace(space?.id);
     if (kept.spaces[space?.id]) Object.assign(this, { space: space.id, spaceName: space.name, ...kept.spaces[space.id] });
+    this.showSpace(space?.id);
     this.load(cx);
     this.readLinks(cx);
     cx.timer.every(60_000, (cx) => this.load(cx));
@@ -179,11 +178,11 @@ export default class ProjectBoard extends View {
     this.loadChecks(cx);
     cx.timer.every(30_000, (cx) => this.loadChecks(cx));
   }
+
   // The space's own view (pan, zoom).
   showSpace(id) {
     this.view = shared(`${VIEW_KEY}.${id}`) ?? { x: 0, y: 0, z: 1 };
   }
-
 
   load(cx) {
     // A Notion request can hang with no timeout (fetch has none here), which would block every later load;
@@ -200,11 +199,11 @@ export default class ProjectBoard extends View {
     cx.spawn(async (cx) => {
       try {
         const { all } = await readConfig();
+        const config = all[space?.id];
         if (shared(POS_KEY) != null && Object.keys(all)[0]) {
           adoptShared(Object.keys(all)[0]);
           if (space?.id === this.space) this.showSpace(this.space);
         }
-        const config = all[space?.id];
         const provider = config ? providers[config.provider] : null;
         // Set before loading, so a failed load shows its error rather than the setup call.
         if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
@@ -269,7 +268,7 @@ export default class ProjectBoard extends View {
       const exists = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
       for (const [key, list] of Object.entries(this.agentsByTask())) {
         for (const a of list) {
-          if (a.stub) continue;
+          if (a.stub || a.drafting) continue;
           const chat = labels[a.address]?.["herdr-chat.chat"];
           if (!chat) {
             if (!saved[key]) { saved[key] = { tab: a.tab_name }; changed = true; } // a chat's record (resumable) wins
@@ -362,7 +361,8 @@ export default class ProjectBoard extends View {
       name: rec.tab || task.key,
       space: space?.id,
       mod: "shepherdr-chat",
-      props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: rec.provider, ...(rec.cwd ? { cwd: rec.cwd } : {}), session: rec.sessionFile },
+      props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: rec.provider, ...(rec.cwd ? { cwd: rec.cwd } : {}), session: rec.sessionFile,
+        ...(rec.provider === "claude" ? { agentArgs: implementArgs(task) } : {}) },
     });
   }
 
@@ -646,6 +646,15 @@ export default class ProjectBoard extends View {
       if (unsent.has(tab.id)) { this.unsentChats[m[1].toUpperCase()] = pane.pane; continue; }
       (out[m[1].toUpperCase()] ??= []).push({ address: `starting-${tab.id}`, pane: pane.pane, tab_name: tab.name, status: started[pane.pane] ? "starting" : "idle", stub: true, program: { icon: "icons/claude.svg", tint: false, name: "Claude" } });
     }
+    // A task's drafting agent (draft.js) whose chat isn't open in a tab (closed, or an older draft's paneless host):
+    // one of its agents, archived-looking; opening it opens its chat tab again (openAgent), resuming its session. In
+    // a tab, it's found by the tab's name like any agent.
+    for (const d of Object.values(shared(DRAFTS) ?? {})) {
+      const h = d.task && d.space === here && !this.unsentChats[d.task] && draftHost(d.task);
+      if (!h || (h.host && agents().find((x) => x.address === h.host.address)?.pane)) continue;
+      (out[d.task] ??= []).push({ address: `drafting-${h.draft}`, drafting: d.task, tab_name: "Drafting agent", status: "idle", archived: true,
+        program: { icon: "mods/project-board/notion.svg", tint: true, name: "Drafting agent" } });
+    }
     // Most pressing first (Herdr's own order for a tab: blocked > done > working > idle), archived last.
     for (const list of Object.values(out)) list.sort((a, b) => agentRank(a) - agentRank(b));
     return out;
@@ -681,7 +690,8 @@ export default class ProjectBoard extends View {
         const [color] = statusLook(t, a, checks);
         return h_flex().id(`menu-${a.address}`).h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
           .hover((s) => s.bg(t.hover))
-          .on_click(() => { closeOverlay(props().overlay); run("pane.focus", { pane: a.pane }); })
+          // The menu is its own view, closing now: a drafting agent is opened by the board (render).
+          .on_click(() => { closeOverlay(props().overlay); a.drafting ? setShared(OPEN_DRAFT_KEY, a.drafting) : run("pane.focus", { pane: a.pane }); })
           .child(a.archived
             ? div().size(8).flex_none().rounded_full().border(1).border_color(color)
             : div().size(8).flex_none().rounded_full().bg(color))
@@ -707,6 +717,8 @@ export default class ProjectBoard extends View {
     if (this.agentMenu) return this.renderAgentMenu();
     if (this.cardMenu) return this.renderCardMenu();
     if (this.setup) return this.setup.render(cx);
+    const openDraft = shared(OPEN_DRAFT_KEY);
+    if (openDraft && !props()?.peek) cx.timer.after(0, () => { if (shared(OPEN_DRAFT_KEY) !== openDraft) return; setShared(OPEN_DRAFT_KEY, null); openDraftAgent(openDraft, cx); });
     const t = theme();
     // Before any tasks have loaded an error is all there is to show; after, a failed refresh keeps the last cards.
     if (this.unconfigured) return this.blankSlate(t);
@@ -747,32 +759,23 @@ export default class ProjectBoard extends View {
       .when(Boolean(this.sideDrag), (el) => el.cursor_col_resize()
         .on_mouse_move((e, cx) => {
           const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
-          if (this.sideDrag === "divider") {
-            const w = this.sideShown ?? 1;
-            this.splitRight = Math.min(w - 320, Math.max(320, W - e.local_position.x)) / w;
-            return cx.notify();
-          }
-          const w = Math.round(Math.min(W - 120, Math.max(this.sideDrag === "split" ? 640 : 320, W - e.local_position.x)));
-          if (this.sideDrag === "split") this.splitW = w; else this.sideW = w;
+          const w = Math.round(Math.min(W - 120, Math.max(320, W - e.local_position.x)));
+          this.sideW = w;
           this.sideShown = w;
           cx.notify();
         })
         .on_mouse_up("left", (_e, cx) => {
-          if (this.sideDrag === "divider") setShared(SPLIT_RIGHT_KEY, this.splitRight);
-          else if (this.sideDrag === "split") setShared(SPLIT_W_KEY, this.splitW);
-          else setShared(SIDE_W_KEY, this.sideW);
+          setShared(SIDE_W_KEY, this.sideW);
           this.sideDrag = false;
           cx.notify();
         }));
   }
 
-  // The task open in the side panel: the context panel's Task tab view, over the board's right side. A card with a
-  // drafting chat (draft.js) splits it, wider: the chat on the left, the draft's form or its task's page on the right.
+  // The task open in the side panel: the context panel's Task tab view (or a draft's form), over the board's right side.
   renderSide(t, cx) {
     const { key, state } = this.side;
-    const draft = chatDraft(key);
     const W = (this.size?.width ?? 1e4) / (settings()?.zoom || 1);
-    const target = Math.min(W - 120, draft ? (this.splitW ??= shared(SPLIT_W_KEY) ?? Math.max(960, Math.round(W * 0.7))) : (this.sideW ??= shared(SIDE_W_KEY) ?? 480));
+    const target = Math.min(W - 120, (this.sideW ??= shared(SIDE_W_KEY) ?? 480));
     // Slides to its width (as the chat starts, say): eased a quarter of the way each frame.
     this.sideShown ??= this.sideW ?? target;
     if (Math.abs(this.sideShown - target) > 1 && !this.sideDrag) {
@@ -780,14 +783,13 @@ export default class ProjectBoard extends View {
       cx.timer.after(16, (cx) => cx.notify());
     } else this.sideShown = target;
     const w = Math.round(this.sideShown);
-    const right = draft ? Math.round(Math.min(w - 320, Math.max(320, w * (this.splitRight ??= shared(SPLIT_RIGHT_KEY) ?? 0.45)))) : w;
-    // flat: the task page comes as parts (its head, each top-level block, the rest), so the draft chat's comment
-    // navigator can reveal a block: part i is the scroll area's child 1 + i, after the key's line.
-    const ctx = { t, cx, task: key, space: this.space, state, width: right, split: false, flat: true, show: () => {},
+    // flat: the task page comes as parts (its head, each top-level block, the rest): part i is the scroll area's
+    // child 1 + i, after the key's line.
+    const ctx = { t, cx, task: key, space: this.space, state, width: w, split: false, flat: true, show: () => {},
       scrollToEnd: () => this.sideScroll.scroll_to_item(1 + parts.length) }; // the spacer after the page
     const parts = [].concat(isDraft(key) ? draftPage(ctx) : taskPage(ctx));
     const page = v_flex().id("side-body").h_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.sideScroll)
-      .map((el) => (draft ? el.w(right).flex_none() : el.size_full()))
+      .size_full()
       // Lined up with the page's text, which is inset 4px; the right side clears the close button.
       .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
       .children(parts).child(div().h(8).flex_none());
@@ -795,15 +797,10 @@ export default class ProjectBoard extends View {
       // Its fields and buttons get presses first; the cards and notes under it don't (they'd select, and take the keyboard).
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
-      .when(Boolean(draft), (el) => el.child(div().flex_1().min_w(0).h_full().child(draftChat(t, draft, cx, (top) => this.sideScroll.scroll_to_item(2 + top))))
-        // The divider: a 1px line, dragged by a wider strip over it (the move and release are the board's, as the edge's).
-        .child(div().relative().w(1).h_full().flex_none().bg(this.sideDrag === "divider" ? t.accent : t.border)
-          .child(div().id("side-divider").absolute().top(0).bottom(0).left(-3).w(7).cursor_col_resize()
-            .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = "divider"; cx.notify(); }))))
       .child(page)
       // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
       .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
-        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = draft ? "split" : "side"; cx.notify(); }))
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = "side"; cx.notify(); }))
       // Ghost: no fill or border until hovered. Last, so it stays above the scrolling content.
       .child(div().id("side-close").absolute().top(8).right(10).size(26).rounded(6).flex().items_center().justify_center()
         .cursor_pointer().hover((st) => st.bg(t.hover))
@@ -811,9 +808,15 @@ export default class ProjectBoard extends View {
         .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)));
   }
 
+  // Opens one of a task's agents: its pane, or a closed drafting agent's chat tab.
+  openAgent(a, cx) {
+    if (a.drafting) openDraftAgent(a.drafting, cx);
+    else run("pane.focus", { pane: a.pane });
+  }
+
   // Shows a card in the side panel (from an event handler: a draft's text fields are made here).
   openSide(key, cx) {
-    watchDrafts(cx, (draft, task, cx) => this.draftCreated(draft, task, cx));
+    watchDrafts(cx, (draft, task, cx) => this.draftCreated(draft, task, cx), (task, cx) => this.startAgent(task, cx));
     if (isDraft(key)) openDraft(key, cx);
     this.side = { key, state: {} };
     cx.notify();
@@ -964,7 +967,6 @@ export default class ProjectBoard extends View {
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
           ...(task.draft ? [this.draftOutline(t, task, pos[task.key])] : []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
-          ...(task.draft ? [] : [this.draftCorner(t, task, pos[task.key])].filter(Boolean)),
         ])
       )
       // After the cards, so notes stuck on a card sit over it.
@@ -1313,7 +1315,7 @@ export default class ProjectBoard extends View {
       space: space?.id,
       mod: "shepherdr-chat",
       // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-      props: { chat, provider: "claude", task: task.key, text: name, branch: await branchFor(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+      props: { chat, provider: "claude", task: task.key, text: name, branch: await branchFor(task), agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
     }));
   }
 
@@ -1347,10 +1349,10 @@ export default class ProjectBoard extends View {
       .top(p.y + this.height(task.key) * z + u(5) - u(22))
       .child(
         task.draft
-          ? this.notionAvatar(t, task, u, dragging)
+          ? h_flex().gap(u(6)).ml(u(-28)).child(this.startAvatar(t, task, u, dragging)).child(this.notionAvatar(t, task, u, dragging))
           : top
           ? menu(top.archived
-              ? this.closedAvatar(t, `archived-${top.address}`, u, this.checks[task.key], () => run("pane.focus", { pane: top.pane })) // unarchives it
+              ? this.closedAvatar(t, `archived-${top.address}`, u, this.checks[task.key], (cx) => this.openAgent(top, cx)) // unarchives it
               : this.avatar(t, top, u, this.checks[task.key]))
           : session
             ? menu(this.closedAvatar(t, `closed-${task.key}`, u, this.checks[task.key], (cx) => this.resumeSession(task, cx)))
@@ -1409,34 +1411,12 @@ export default class ProjectBoard extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.startAgent(task, cx);
+        // A draft has no ID for an agent to go by: it's made in Notion first, then the agent starts on that task.
+        task.draft ? startConversion(task.key, cx, true) : this.startAgent(task, cx);
       })
+      .tooltip(task.draft ? "Create in Notion and implement" : "Start an agent")
       .child(svg("mods/project-board/dotted-ring.svg").absolute().size_full().text_color(t.muted))
       .child(image("icons/claude.svg").size(u(12)));
-  }
-
-  // The task's drafting agent (draft.js), over the card's top-right corner as agentCorner is over the bottom-right:
-  // Notion's icon in a ring of its status (dashed while its host isn't running); clicking opens its split panel.
-  draftCorner(t, task, p) {
-    const d = draftHost(task.key);
-    if (!d) return null;
-    const u = (n) => n * this.view.z;
-    const a = d.host && agents().find((x) => x.address === d.host.address);
-    const [color, spinning] = statusLook(t, a ?? { status: "idle" }, null);
-    const ring = (file) => svg(file).absolute().left(u(-6)).top(u(-6)).size(u(34)).text_color(color);
-    return div()
-      .absolute()
-      .left(p.x + u(CARD_W) + u(5) - u(22))
-      .top(p.y - u(5))
-      .child(
-        div().id(`drafter-${task.key}`).relative().size(u(22)).cursor_pointer().tooltip("Drafting agent")
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => { cx.stop_propagation(); this.openSide(task.key, cx); })
-          .child(div().absolute().left(u(-4.5)).top(u(-4.5)).size(u(31)).rounded_full().bg(t.background))
-          .child(spinning ? ring("mods/workspace-chrome/spinner.svg").spin(900) : ring(d.host ? "mods/project-board/ring.svg" : "mods/project-board/dashed-ring.svg"))
-          .child(div().absolute().size_full().rounded_full().bg(mix(color, t.background, 0.25)).flex().items_center().justify_center()
-            .child(svg("mods/project-board/notion.svg").size(u(11)).text_color(t.foreground)))
-      );
   }
 
   // A draft card's corner: the no-agent avatar's look with Notion's icon; it opens the draft and starts turning it
@@ -1444,7 +1424,7 @@ export default class ProjectBoard extends View {
   notionAvatar(t, task, u, dragging) {
     const shown = dragging || this.hovered === task.key || this.startHovered === task.key;
     return div().id(`notion-${task.key}`).relative().size(u(22)).flex().items_center().justify_center().rounded_full()
-      .bg(t.background).cursor_pointer().opacity(shown ? 1 : 0)
+      .bg(t.background).cursor_pointer().opacity(shown ? 1 : 0).tooltip("Create in Notion and draft its spec")
       .on_hover((hovered, cx) => {
         this.startHovered = hovered ? task.key : this.startHovered === task.key ? null : this.startHovered;
         cx.notify();
@@ -1473,7 +1453,7 @@ export default class ProjectBoard extends View {
       // As the agents list does: focusing the agent's pane shows its tab (a chat's, for chat sessions).
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        run("pane.focus", { pane: a.pane });
+        this.openAgent(a, cx);
       })
       // Solid backing out to the ring's outer edge, so nothing behind shows between the ring and the avatar.
       .child(div().absolute().left(u(-4.5)).top(u(-4.5)).size(u(31)).rounded_full().bg(t.background))
@@ -1568,7 +1548,7 @@ function statusLook(t, a, checks) {
     : a.status === "starting" ? [t.idle, true]
     : a.status === "blocked" ? [t.blocked, false]
     // A chat with no agent yet (agentsByTask's stand-in) doesn't take on the PR's checks: it hasn't done anything.
-    : a.stub ? [t.idle, false]
+    : a.stub || a.drafting ? [t.idle, false]
     : checks === "failed" ? [t.ansi1, false]
     : checks === "pending" ? [t.ansi4, true]
     : checks === "passed" ? [t.ansi2, false]

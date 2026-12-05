@@ -766,7 +766,6 @@ const MARKUP = /[*_`~[\]<>\\]|https?:\/\//;
 // globalThis.contextPanel): their buttons are drawn, not wired, so a press is placed by x (actionHit, formHit).
 const TASK_LOCAL = "project-board.task-local";
 const CHAT_QUEUE = "chat.comments";
-const DRAFTS = "project-board.drafts"; // draft.js's: it imports this file, so it isn't imported back
 const SEND = "Send to chat";
 const changes = () => globalThis.contextPanel?.["changes-shepherdr"]; // null while that mod isn't loaded
 let lineDraft = null; // the open form: { block, replying (thread id), editing (thread id), state }
@@ -774,12 +773,10 @@ const lineW = new Map(); // block id -> its comments' width, measured (the card 
 let pressX = -1; // the last press on a card or form, from its left
 
 // The chat queue key of the agent working on task `key`: the context panel's own agent; on the board's side panel,
-// the task's drafting chat ("chat:<id>", as shepherdr-chat keys an embedded chat's queue), else a live agent attached
-// to it, else one in the board's space with the ID in its tab, pane or branch name. Null: none.
+// a live agent attached to it, else one in the board's space with the ID in its tab, pane or branch name (its
+// drafting agent's tab included). Null: none.
 function agentTab(ctx, key) {
   if (!ctx.task) return ctx.agent?.tab ?? ctx.tab ?? null;
-  const draft = Object.values(shared(DRAFTS) ?? {}).find((d) => d.task === key && d.chat?.id);
-  if (draft) return `chat:${draft.chat.id}`;
   const all = spaces(), attached = shared(ATTACHED) ?? {};
   const settled = new Set(all.flatMap((s) => s.tabs).filter((tb) => tb.settled).map((tb) => tb.id));
   const tabs = all.find((s) => s.id === ctx.space)?.tabs ?? [];
@@ -855,21 +852,6 @@ function sendLine(e, b, tab, text, cx, submit = false) {
 }
 
 // A line's threads as Changes draws comments, and the form (a reply's joined under its card).
-// The task's local comments in page order, for the drafting chat's navigator: [{ id, top, text, line, resolved }], `top` the index of its
-// line's top-level block (what the board's side panel can scroll to, ctx.flat).
-export function lineComments(key) {
-  const blocks = entries.get(key)?.blocks;
-  if (!blocks) return [];
-  const threads = Object.entries(threadsAll()).filter(([, th]) => th.task === key);
-  const out = [];
-  const walk = (list, top) => list.forEach((b, i) => {
-    for (const [id, th] of threads) if (th.block === b.id) out.push({ id, top: top ?? i, text: th.replies[0]?.text ?? "", line: th.text, resolved: Boolean(th.resolved) });
-    if (b.children) walk(b.children, top ?? i);
-  });
-  walk(blocks, null);
-  return out;
-}
-
 function lineThreads(ctx, e, b, tab) {
   const { t } = ctx, ch = changes();
   if (!ch) return null;
