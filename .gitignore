@@ -19,3 +19,6 @@ agents-sidebar/mods/subagents-shepherdr/chat*/
 
 # project-board copies shepherdr-chat in at run time for a draft's chat (as subagents-shepherdr does)
 project-board/mods/project-board/chat-*/
+
+# agents-sidebar-agents copies shepherdr-chat in at run time for the Archived agents preview
+agents-sidebar/mods/agents-sidebar-agents/chat-*/

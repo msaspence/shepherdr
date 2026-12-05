@@ -8,6 +8,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 
+import { forgetArchived, keepArchived } from "./archived.js";
+
 const MOD = "agents-sidebar-agents";
 const prMod = () => globalThis.contextPanel?.["github-pr"];
 
@@ -31,6 +33,7 @@ const UNDO = "agents-sidebar.archived";
 const archived = (arch, job = {}) => {
   prMod()?.forgetAgent?.(arch.terminal); // its cached PRs
   if (arch.session) setShared(UNDO, [...(shared(UNDO) ?? []).filter((r) => r.session).slice(-19), arch.session]);
+  keepArchived(arch.session); // the Archived agents tab's list (archived.js)
   // Queued for the sidebar's own copy (takeCleanUps): the dialog's copy would cancel the execs that stop the processes.
   setShared(QUEUE, [...(shared(QUEUE) ?? []), { ...job, close: arch }]);
 };
@@ -68,13 +71,14 @@ async function sessionOf(arch) {
   if (!chat) return null;
   const entry = JSON.parse((await readTextFile(`${appHome()}/data/herdr-chat/chats/${chat}.json`).catch(() => null)) || "{}");
   if (!entry.sessionFile) return null;
-  return { session: entry.sessionFile, provider: entry.provider || "claude", cwd: entry.cwd ?? null, name: arch.name, space: arch.space };
+  return { chat, session: entry.sessionFile, provider: entry.provider || "claude", cwd: entry.cwd ?? null, name: arch.name, space: arch.space };
 }
 export async function undoArchive() {
   const stack = [...(shared(UNDO) ?? [])];
   const rec = stack.pop();
   setShared(UNDO, stack);
   if (!rec?.session) return;
+  forgetArchived(rec.session);
   const there = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
   if (!(await there("-f", rec.session)) || (rec.cwd && !(await there("-d", rec.cwd)))) {
     return notify({ title: "Can't bring it back", body: `${rec.name ?? "The agent"}'s ${rec.cwd ? "folder or " : ""}session is gone.`, level: "error" });

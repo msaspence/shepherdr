@@ -11,6 +11,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { archiveDialog, initArchive, takeCleanUps, undoArchive } from "./archive.js";
+import { TAB_NAME, archiveList, archiveTab, initArchiveList, openArchiveTab, stopStrayPreview } from "./archived.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, modNames, sidebarIdle } from "./drawer.js";
 
 let shown = null; // the chat dialog this list opened last
@@ -182,6 +183,8 @@ function autoFix(cx) {
 
 export default class SideAgents extends Agents {
   init(p, cx) {
+    // The Archived agents tab (archived.js): none of the list's own work.
+    if (props()?.archivedList) return initArchiveList(this, cx);
     super.init(p, cx);
     if (props()?.archive) initArchive(this, cx);
     if (popup()) return;
@@ -198,6 +201,7 @@ export default class SideAgents extends Agents {
       cx.timer.every(30000, refresh);
       cx.timer.every(1000, (cx) => revs() !== itemsRev && refresh(cx)); // a needs file was saved
       if (!inDrawer) cx.timer.every(10000, autoFix);
+      if (!inDrawer) cx.timer.every(3000, () => stopStrayPreview(panes()));
       const machine = spaces().find((s) => s.active)?.machine;
       cx.spawn(async (cx) => {
         try { setShared(KNOWN, { ...shared(KNOWN), [machine ?? ""]: await knownAgents({ on: machine }) }); } catch {}
@@ -411,18 +415,21 @@ export default class SideAgents extends Agents {
     return shownItems().length > 0;
   }
 
-  // After the agent rows (agents-base.js): New agent.
+  // After the agent rows (agents-base.js): New agent, then Archived agents (its tab: archived.js).
   extraRows(t, collapsed) {
-    const plus = svg("mods/workspace-chrome/plus.svg").size(14).flex_none();
-    // Selected while the shown tab is an unsent chat, clicked open or stepped to.
-    const on = unsentTab(focused()?.tab);
-    return [h_flex().id("new-agent").h(30).mt(4).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
+    const row = (id, icon, label, on, click) => h_flex().id(id).h(30).px(8).gap(9).rounded(8).items_center().flex_none().cursor_pointer()
       .when(on, (el) => el.bg(t.selected).text_color(t.foreground))
       .when(!on, (el) => el.text_color(t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s)))
-      .when(collapsed, (el) => el.tooltip("New agent"))
-      .on_click(() => newAgent()).child(h_flex().w(14).flex_none().justify_center().child(plus))
+      .when(collapsed, (el) => el.tooltip(label))
+      .on_click(click).child(h_flex().w(14).flex_none().justify_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none()))
       .overflow_hidden()
-      .child(drawerFade(div().child("New agent")))];
+      .child(drawerFade(div().child(label)));
+    // Selected while the shown tab is an unsent chat, clicked open or stepped to.
+    const f = focused()?.tab;
+    const allPanes = panes();
+    const archOn = Boolean(f) && archiveTab(spaces().find((s) => s.active), allPanes)?.id === f;
+    return [row("new-agent", "plus", "New agent", unsentTab(f), () => newAgent()).mt(4),
+      row("archived-agents", "archive", TAB_NAME, archOn, () => openArchiveTab(panes()))];
   }
 
   // The panel's base: the shipped sidebar footer's Settings and Add machine.
@@ -445,6 +452,7 @@ export default class SideAgents extends Agents {
     const t = theme();
     if (props()?.harness) return this.harnessMenu(t);
     if (props()?.archive) return archiveDialog(this, t);
+    if (props()?.archivedList) return archiveList(this, cx);
     if (!props()?.peek) focusNewChat();
     if (!props()?.peek && !checking()) takeCleanUps(cx);
     const el = super.render(cx);
