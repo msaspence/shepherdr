@@ -3013,10 +3013,18 @@ export default class HerdrChat extends View {
       .when(Boolean(menu), (e) => e.content(div().w(this.colW()).pb(8).child(menu)));
     // Its height is in the dump: an open menu must not change it (an overlay, not the flow).
     const trays = [widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean);
-    const bottom = this.preview ? h_flex().id("chat-bottom").w_full().pb(14).justify_center()
+    // Local edit: a preview's bar in the composer's place: what it was (preview.title, preview.detail, the model) and Restore.
+    // In a wrapper: column() sets its own side padding on what it's given, which would replace the box's.
+    // px 14: the text is a little taller than the button, so 14 to its sides matches the ~14 above and below it.
+    const bottom = this.preview ? div().id("chat-bottom").w_full().child(h_flex().w_full().mb(8).px(14).py(12).gap(12).items_center()
+      .rounded(14).border_1().border_color(t.input).bg(t.surface)
       .on_size_change((sz) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
-      .child(h_flex().id("chat-restore").h(32).px(18).rounded(8).items_center().cursor_pointer().bg(t.accent).text_color(t.background)
-        .text_size(13).font_semibold().hover((st) => st.opacity(0.9)).on_click(() => this.preview.restore()).child(this.preview.label ?? "Restore"))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_size(13).text_color(t.foreground).child(this.preview.title ?? "Archived"))
+        .child(div().truncate().text_size(11.5).text_color(t.dim)
+          .child([this.preview.detail, s.model?.name ?? s.model?.id].filter(Boolean).join(" · "))))
+      .child(h_flex().id("chat-restore").flex_none().h(30).px(14).rounded(6).items_center().cursor_pointer().bg(t.accent).text_color(t.background)
+        .text_size(13).font_semibold().hover((st) => st.opacity(0.9)).on_click(() => this.preview.restore()).child(this.preview.label ?? "Restore")))
       : v_flex().id("chat-bottom").w_full().gap(8)
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
