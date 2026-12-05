@@ -136,8 +136,12 @@ function load(ctx) {
   if (!f) return null;
   let e = entries.get(f.key);
   if (!e) entries.set(f.key, (e = { key: f.key, at: 0, saving: 0 }));
-  if (!e.busy && !e.saving && !editing && !composer && !e.comments?.some((c) => c.pending) && !checking() && Date.now() - e.at > POLL) {
-    e.busy = true;
+  // Refetching waits while this task is being written to; its first fetch only waits for its own comment box
+  // (the editor and comment box are module-wide, so one left open on another task kept this one loading forever).
+  // A fetch that never answered gives up holding busy after 90s.
+  const held = e.at ? editing || composer || e.comments?.some((c) => c.pending) : composer?.key === f.key;
+  if ((!e.busy || Date.now() - e.busy > 90_000) && !e.saving && !held && !checking() && Date.now() - e.at > POLL) {
+    const busy = (e.busy = Date.now());
     ctx.cx.spawn(async (cx) => {
       try {
         Object.assign(e, await fetchTask(f), { error: null });
@@ -145,7 +149,7 @@ function load(ctx) {
         e.error = String(err?.message ?? err);
       }
       e.at = Date.now();
-      e.busy = false;
+      if (e.busy === busy) e.busy = false; // a newer fetch took over
       cx.notify();
     });
   }
