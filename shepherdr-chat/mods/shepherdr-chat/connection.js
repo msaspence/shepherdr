@@ -322,7 +322,8 @@ export class Connection {
         ...(this.o.handOver.thinking ? ["--thinking", this.o.handOver.thinking] : [])] : []),
       // The agent's command and arguments (readConfig).
       ...(agent.command ? [`--${provider}`, agent.command] : []),
-      ...(agent.args.length ? ["--", ...agent.args] : []),
+      // Local edit: plus the chat's own (props.agentArgs: project-board's implementation agents' brief and tools).
+      ...(agent.args.length || this.o.agentArgs?.length ? ["--", ...agent.args, ...(this.o.agentArgs ?? [])] : []),
     ];
     const r = await hc(args);
     this.o.log?.(`hc run host: code ${r.code} ${r.stdout.trim()} ${r.stderr.trim()}`);

@@ -211,6 +211,12 @@ export default class HerdrChat extends View {
     this.embedded = Boolean(p.embedded);
     // Local edit: a side chat (subagents-shepherdr's side.js): read-only, so its permission mode is fixed.
     this.side = Boolean(p.side);
+    // Local edit: a read-only chat (project-board's drafting agent: dontAsk in props.agentArgs): its permission mode
+    // is fixed, and it never makes a worktree.
+    this.readOnly = Boolean(p.readOnly);
+    // Local edit: an archived chat's preview (agents-sidebar-agents' Archived agents tab, embedded): its composer is
+    // a button, { label, restore() }, that brings the chat back.
+    this.preview = p.preview ?? null;
     this.provider = p.provider ?? null; // an id of PROVIDERS; null: the registry's, else DEFAULT_PROVIDER
     this.cwd = p.cwd || null;
     this.store = new Store();
@@ -293,6 +299,7 @@ export default class HerdrChat extends View {
       fork: p.forkFrom ? { from: p.forkFrom, at: p.forkAt ?? null, of: p.forkOf ?? null } : null,
       provider: this.provider,
       hostEnv: p.hostEnv ?? null,
+      agentArgs: Array.isArray(p.agentArgs) ? p.agentArgs : null, // local edit: extra agent arguments (connection.js)
       // Continue as chat on a top-level Pi TUI (shepherdr-new-chat's continueInPlace): its pid, model and thinking.
       handOver: p.afterPid ? { pid: p.afterPid, model: p.model ?? null, thinking: p.thinking ?? null } : null,
       // Local edit: a new chat's host waits for its first message (launch).
@@ -321,9 +328,9 @@ export default class HerdrChat extends View {
       const seed = {};
       if (last.model?.id) seed.set_model = { provider: last.model.provider, modelId: last.model.id };
       if (last.thinking) seed.set_thinking = { level: last.thinking };
-      if (last.permissionMode) seed.set_permission_mode = { mode: last.permissionMode };
+      if (last.permissionMode && !this.readOnly) seed.set_permission_mode = { mode: last.permissionMode };
       this.picks = { ...seed, ...this.picks };
-      if (worktree != null) this.worktreeWanted = worktree;
+      if (worktree != null && !this.readOnly) this.worktreeWanted = worktree;
       const chosen = Object.fromEntries(Object.entries(last).filter(([, x]) => x != null));
       this.store.state = { ...this.store.state, capabilities: this.pre.caps ?? null, commands: this.pre.commands?.[this.cwd] ?? [], ...this.pre.defaults, ...chosen };
       this.debug.mark();
@@ -1230,7 +1237,7 @@ export default class HerdrChat extends View {
     this.ops.push(entry);
     if (this.ops.length > 40) this.ops.shift();
     // Local edit: a held chat answers what it can itself (offline); anything else starts it first (launch).
-    if (this.side && op === "set_permission_mode") return Promise.reject(new Error("A side chat stays read-only"));
+    if ((this.side || this.readOnly) && op === "set_permission_mode") return Promise.reject(new Error(this.side ? "A side chat stays read-only" : "This chat stays read-only"));
     const local = this.conn.hold ? this.offline(op, args) : undefined;
     if (local === undefined && this.conn.hold && !this.launching) {
       this.log(`launch: for ${op}`);
@@ -1633,7 +1640,7 @@ export default class HerdrChat extends View {
   // Local edit: the footer's Worktree box (chrome.js), in a git repo, until the chat's first message starts it
   // (launch). null: not shown. Ticked: launch makes a new worktree and starts the chat there.
   worktreeBox() {
-    if (this.sub || !this.inRepo || !this.conn.hold || this.launching) return null;
+    if (this.sub || this.readOnly || !this.inRepo || !this.conn.hold || this.launching) return null;
     return { on: this.worktreeWanted };
   }
 
@@ -1651,7 +1658,7 @@ export default class HerdrChat extends View {
     const s = this.store.state;
     const worktree = this.inRepo ? this.worktreeWanted : null; // outside a repo the box wasn't offered: keep the last choice
     const space = this.spaceId();
-    rememberPrefill(this.providerId(), (p) => {
+    if (!this.readOnly) rememberPrefill(this.providerId(), (p) => { // a read-only chat's choices aren't the next chat's
       const pick = (prev) => ({ ...prev, model: s.model ?? null, thinking: s.thinking ?? null, permissionMode: s.permissionMode ?? null, ...(worktree != null ? { worktree } : {}) });
       p.last = pick(p.last);
       if (space) (p.spaces ??= {})[space] = pick(p.spaces[space]);
@@ -2977,7 +2984,11 @@ export default class HerdrChat extends View {
       .when(Boolean(menu), (e) => e.content(div().w(this.colW()).pb(8).child(menu)));
     // Its height is in the dump: an open menu must not change it (an overlay, not the flow).
     const trays = [widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean);
-    const bottom = v_flex().id("chat-bottom").w_full().gap(8)
+    const bottom = this.preview ? h_flex().id("chat-bottom").w_full().pb(14).justify_center()
+      .on_size_change((sz) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
+      .child(h_flex().id("chat-restore").h(32).px(18).rounded(8).items_center().cursor_pointer().bg(t.accent).text_color(t.background)
+        .text_size(13).font_semibold().hover((st) => st.opacity(0.9)).on_click(() => this.preview.restore()).child(this.preview.label ?? "Restore"))
+      : v_flex().id("chat-bottom").w_full().gap(8)
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
       .children(trays)
