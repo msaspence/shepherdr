@@ -7,6 +7,9 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, closeOverlay, exec, hc, theme, shared, setShared, watchFolder, window, props, settings, home } from "herdr";
 import { drawerFade, drawerHover, loadMods, menuMod, sidebarIdle } from "./drawer.js";
+import { initManage, renderManage, initCreate, renderCreate } from "./manage.js";
+
+const openManage = () => openOverlay({ mod: "agents-sidebar-spaces", kind: "dialog", width: 520, height: 560, props: { manage: true } });
 
 const GIT = {}; // the git details every copy shows (see init)
 
@@ -70,6 +73,8 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    if (props()?.manage) return initManage(this, cx);
+    if (props()?.create || props()?.edit) return initCreate(this, cx);
     if (props()?.picker) return;
     // shared by every copy (module scope), so the sidebar drawer's fresh copy shows the
     // branch at once instead of after its own git reads. Each copy still refreshes it.
@@ -512,7 +517,9 @@ export default class Spaces extends View {
       .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }), w)))
       .child(div().h(1).mx(4).my(3).flex_none().bg(t.border))
       .child(pick("pick-new", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/plus.svg").size(14)),
-        "New space", false, () => run("space.new")));
+        "New space", false, () => run("space.new")))
+      .child(pick("pick-manage", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/settings.svg").size(13)),
+        "Manage spaces…", false, openManage));
   }
 
   // Only the picker copy: when it closed, so the dropdown row's click that closed it doesn't reopen it.
@@ -529,6 +536,8 @@ export default class Spaces extends View {
 
   render() {
     const t = theme();
+    if (props()?.manage) return renderManage(this, t);
+    if (props()?.create || props()?.edit) return renderCreate(this, t);
     if (props()?.picker) return this.picker(t);
     if ((this.height ?? Infinity) < DROPDOWN_BELOW) {
       const sp = spaces();
@@ -540,7 +549,7 @@ export default class Spaces extends View {
         const b = this.dropdownBounds;
         openOverlay({ mod: "agents-sidebar-spaces", kind: "popup", props: { picker: true },
           ...(b ? { at: { x: b.x, y: b.y + b.height + 4 }, width: Math.max(200, b.width) } : { at: "pointer", width: 260 }),
-          height: Math.min(400, 17 + (sp.length + 1) * 32) });
+          height: Math.min(400, 17 + (sp.length + 2) * 32) });
       };
       return this.trackHeight(h_flex().size_full().min_h(0).px(8).items_center().bg(t.chrome).text_size(13)
         .child(h_flex().id("space-dropdown").flex_1().min_w(0).h(30).px(8).gap(9).rounded(8).items_center().cursor_pointer()
@@ -581,6 +590,9 @@ export default class Spaces extends View {
       // The + is pinned 10px from the right, so on the rail it sits over the icon column.
       .child(h_flex().relative().h(31).pl(16).pr(10).items_center().text_size(11.5).text_color(t.dim)
         .child(div().flex_1().min_w(0).child(drawerFade(div().child("Spaces"))))
+        .child(drawerFade(div().id("space-manage").size(26).flex().items_center().justify_center().rounded(6).tooltip("Manage spaces")
+          .hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
+          .on_click(() => openManage()).child(svg("mods/workspace-chrome/settings.svg").size(13))).absolute().right(38).top(2))
         .child(div().id("space-new").absolute().right(10).top(2).size(26).flex().items_center().justify_center().rounded(6).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().gap(2).flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
@@ -593,4 +605,4 @@ export default class Spaces extends View {
 
 // the sidebar drawer (drawer.js).
 const baseRender = Spaces.prototype.render;
-Spaces.prototype.render = function (cx) { return props()?.picker ? baseRender.call(this, cx) : drawerHover(baseRender.call(this, cx), { split: "spaces" }); };
+Spaces.prototype.render = function (cx) { return props()?.picker || props()?.manage || props()?.create || props()?.edit ? baseRender.call(this, cx) : drawerHover(baseRender.call(this, cx), { split: "spaces" }); };

@@ -108,7 +108,10 @@ themselves (Herdr's dividers can't snap, and can't be dragged inside a window ov
 - `agents-sidebar-titlebar`: the bar. With `props.peek`, the drawer's transparent title bar spacer;
   with `props.cursor` (`"row"`/`"col"`), a full-window cursor layer during a drag.
 - `agents-sidebar-spaces`: the spaces panel, started from Herdr's shipped `spaces` mod (machine groups,
-  worktree nesting and git reads come from there).
+  worktree nesting and git reads come from there). Its header's gear (and the dropdown's Manage spaces…)
+  opens `manage.js`, the same mod as a dialog with props { manage: true }: drag to reorder, close, and New space… /
+  Edit (the mod again on top, props { create: true } or { edit: id }) for the name and project folder. The project
+  folder is shared `space.dirs`, which new agents, chats and board drafts start in (Herdr can't change a space's own folder).
 - `agents-sidebar-agents`: the agents panel (`agents-base.js`, started from Herdr's shipped `agents` mod)
   and `main.js`, which adds the item slot, New agent, the footer, and runs the sidebar: the collapse
   toggle, the drawer, and both drags.
