@@ -24,6 +24,9 @@ function mono(text, c, color, size = 12) {
   return div().font_family(c.mono).text_size(size).line_height("18px").text_color(color ?? c.t.muted).child(text);
 }
 
+// What was typed keeps its line breaks: markdown would join single newlines into one line.
+// Trailing spaces are a hard break (inside a code fence they add only invisible spaces).
+const hardBreaks = (text) => (text ?? "").replace(/([^\n])\n(?=[^\n])/g, "$1  \n");
 const asLines = (text) => (text ?? "").replace(/\n$/, "").split("\n").map((l) => [{ text: l }]);
 
 // A row of the timeline (rows.js) → its element, before the column wrapper.
@@ -145,7 +148,7 @@ function user(it, c) {
   if (it.images) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
   // The actions sit under the bubble, right-aligned (space.js counts the row as its slot).
   const b = SPACE.bubble;
-  const body = (key) => div().text_size(14).line_height(`${SPACE.lineH}px`).child(prose(`md-${it.id}${key}`, text || " "));
+  const body = (key) => div().text_size(14).line_height(`${SPACE.lineH}px`).child(prose(`md-${it.id}${key}`, hardBreaks(text) || " "));
   const skills = skillsOf(it);
   // What the agent got for each skill opened, under the pills.
   const skillBody = skills.flatMap((s, i) => (s.body && c.expanded.has(skillKey(it, i))
