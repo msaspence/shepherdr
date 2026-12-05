@@ -8,13 +8,14 @@
 // Local spaces only: a remote space's session isn't on this machine.
 
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState } from "gpui-base";
+import { h_flex, v_flex, h_resizable, resizable_panel, Input, InputState } from "gpui-base";
 import { appHome, exec, hc, home, notify, panes, readTextFile, run, setShared, shared, spaces, terminals, theme, writeTextFile } from "herdr";
 
 const MOD = "agents-sidebar-agents";
 export const TAB_NAME = "Archived agents";
 const PATH = () => `${appHome()}/data/${MOD}/archived.json`;
-const PREVIEW = "agents-sidebar.archive-preview"; // { addr, tab }: the running preview host
+const PREVIEW_LABEL = "agents-sidebar.preview"; // on each preview host's terminal, so every one can be found and stopped
+const previewHosts = () => terminals().filter((t) => t.state === "live" && t.labels?.[PREVIEW_LABEL]);
 const REV = "agents-sidebar.archived-rev"; // bumped on each write, so every copy rereads
 
 // ---- The store ----
@@ -57,24 +58,23 @@ export function openArchiveTab(allPanes) {
   else run("tab.new", { name: TAB_NAME, space: space?.id, mod: MOD, props: { archivedList: true } });
 }
 
-// The preview host outliving its tab (closed, or the app reloaded the view): stopped. The sidebar's copy calls it.
+// Preview hosts outliving every Archived agents tab (closed, or the app reloaded the view): stopped. The sidebar's
+// copy calls it. By label, not a remembered address: a reload forgets addresses, and a left-over host holds its chat,
+// so the next preview of it would exit at once ("chat taken") and the preview would show a dead host.
 export function stopStrayPreview(allPanes) {
-  const p = shared(PREVIEW);
-  if (!p) return;
-  if (spaces().some((s) => s.tabs.some((t) => t.id === p.tab)) && allPanes.some((x) => x.tab === p.tab && x.mod === MOD)) return;
-  setShared(PREVIEW, null);
-  hc(["kill", p.addr]).catch(() => {});
+  const hosts = previewHosts();
+  if (!hosts.length || spaces().some((s) => archiveTab(s, allPanes))) return;
+  for (const t of hosts) hc(["kill", t.address]).catch(() => {});
 }
 
 // ---- The embedded chat ----
 
 // shepherdr-chat's view, copied into this mod's folder (a mod imports only its own files) under a checksum-named
-// folder (chat-<sum>/, git-ignored), as subagents-shepherdr does: a changed chat needs a new path to load.
-let Chat = null, chatError = null, chatLoading = false;
+// folder (chat-<sum>/, git-ignored), as subagents-shepherdr does: a changed chat needs a new path to load. Again on
+// each pick, so a preview runs the current chat, not the one the tab opened with.
+let Chat = null, chatError = null, chatLoad = null;
 function loadChat() {
-  if (chatLoading) return;
-  chatLoading = true;
-  (async () => {
+  return (chatLoad ??= (async () => {
     const src = `${appHome()}/mods/shepherdr-chat`, here = `${appHome()}/mods/${MOD}`;
     const sum = await exec("sh", ["-c", 'cat "$1"/*.js | cksum | cut -d" " -f1', "sh", src]);
     if (sum.code !== 0 || !sum.stdout.trim()) throw new Error(`reading shepherdr-chat: ${sum.stderr.trim()}`);
@@ -83,17 +83,19 @@ function loadChat() {
       "sh", src, here, dir]);
     if (r.code !== 0) throw new Error(`copying shepherdr-chat: ${r.stderr.trim()}`);
     return (await import(`./${dir}/main.js`)).default;
-  })().then((C) => { Chat = C; }, (e) => { chatError = String(e?.message ?? e); });
+  })().then((C) => { Chat = C; chatError = null; }, (e) => { chatError = String(e?.message ?? e); }).finally(() => { chatLoad = null; }));
 }
 
-// Starts e's host (paneless, no parent) on its session: its terminal's address.
+// e's host (paneless, no parent) on its session: its terminal's address. One already running for the chat is used.
 async function startPreview(e) {
+  const live = terminals().find((t) => t.state === "live" && t.labels?.["herdr-chat.chat"] === e.chat && !dying.has(t.address));
+  if (live) return live.address;
   const cfg = JSON.parse((await readTextFile(`${appHome()}/mods/shepherdr-chat/config.json`)) ?? "{}");
   if (!cfg.host) throw new Error("shepherdr-chat's config.json names no host");
   const there = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
   if (!(await there("-f", e.session))) throw new Error("Its session is gone.");
   const cwd = e.cwd && (await there("-d", e.cwd)) ? e.cwd : appHome();
-  const labels = [`herdr-chat.chat=${e.chat}`, "herdr-chat.role=subagent", `herdr-chat.provider=${e.provider}`];
+  const labels = [`herdr-chat.chat=${e.chat}`, "herdr-chat.role=subagent", `herdr-chat.provider=${e.provider}`, `${PREVIEW_LABEL}=1`];
   const cmd = ["env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : []), cfg.host,
     "serve", "--chat", e.chat, "--cwd", cwd, "--state-dir", `${appHome()}/data/herdr-chat`, "--provider", e.provider,
     "--session", e.session, ...(cfg[e.provider] ? [`--${e.provider}`, cfg[e.provider]] : [])];
@@ -101,11 +103,17 @@ async function startPreview(e) {
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
   return JSON.parse(r.stdout).address;
 }
-async function stopPreview(addr) {
-  if (!addr) return;
-  await hc(["kill", addr]).catch(() => {});
-  // Until it's gone: its session's lock is released as it exits, and the restored chat takes the session.
-  for (let i = 0; i < 30 && terminals().some((t) => t.address === addr); i++) await exec("sleep", ["0.1"]).catch(() => {});
+// Stops preview hosts (all of them, or all but the chat `keep`'s). With `wait`, until they're gone: a session's lock is
+// released as its host exits, and a restored chat takes the session. A pick doesn't wait (about a second): another
+// chat's host doesn't hold its session. `dying`: killed and maybe still listed, so not reused for the same chat.
+const dying = new Set();
+async function stopPreviews(keep = null, wait = true) {
+  const addrs = previewHosts().filter((t) => t.labels["herdr-chat.chat"] !== keep).map((t) => t.address);
+  for (const a of addrs) dying.add(a);
+  const killed = Promise.all(addrs.map((a) => hc(["kill", a]).catch(() => {})));
+  if (!wait) return;
+  await killed;
+  for (let i = 0; i < 30 && terminals().some((t) => addrs.includes(t.address) && t.state === "live"); i++) await exec("sleep", ["0.1"]).catch(() => {});
 }
 
 // ---- The tab's view (SideAgents with props.archivedList) ----
@@ -129,23 +137,27 @@ export function initArchiveList(view, cx) {
 function pick(view, e, cx) {
   if (view.sel === e.session) return;
   view.sel = e.session;
-  const old = view.preview;
   const pv = (view.preview = { session: e.session, addr: null, entity: null, error: null });
   cx.notify();
   cx.spawn(async (cx) => {
-    await stopPreview(old?.addr);
+    const chat = e.chat ?? `c-${Math.random().toString(16).slice(2, 10)}`;
+    const loading = loadChat();
+    stopPreviews(chat, false);
+    // This chat's own host, killed by a pick just before (back to it at once): gone first, or the new one can't take the chat.
+    const mine = () => terminals().some((t) => dying.has(t.address) && t.state === "live" && t.labels?.["herdr-chat.chat"] === chat);
+    for (let i = 0; i < 30 && mine(); i++) await exec("sleep", ["0.1"]).catch(() => {});
     try {
-      const chat = e.chat ?? `c-${Math.random().toString(16).slice(2, 10)}`;
       pv.addr = await startPreview({ ...e, chat });
-      if (view.preview !== pv) return stopPreview(pv.addr); // another was picked meanwhile
-      setShared(PREVIEW, { addr: pv.addr, tab: archiveTab(spaces().find((s) => s.active), panes())?.id ?? null });
+      // Another was picked meanwhile, and its pick may have looked before this one started.
+      if (view.preview !== pv) return void (view.preview?.session !== e.session && hc(["kill", pv.addr]).catch(() => {}));
+      await loading;
       const make = (cx) => {
         if (view.preview !== pv) return;
         if (!Chat && !chatError) return void cx.timer.after(100, make); // still copying in
         try {
           if (chatError) throw new Error(chatError);
           pv.entity = cx.new(Chat, { embedded: true, chat, subagent: pv.addr, provider: e.provider, ...(e.cwd ? { cwd: e.cwd } : {}),
-            preview: { label: "Restore", restore: () => restore(view, e) } });
+            preview: { label: "Restore", title: `Archived ${ago(e.at)}`, detail: tilde(e.cwd), restore: () => restore(view, e) } });
         } catch (err) { pv.error = String(err?.message ?? err); }
         cx.notify();
       };
@@ -164,8 +176,7 @@ function restore(view, e) {
   const pv = view.preview;
   (async () => {
     try {
-      await stopPreview(pv?.addr);
-      setShared(PREVIEW, null);
+      await stopPreviews();
       const space = spaces().find((s) => s.active);
       run("tab.new", {
         name: e.name ?? undefined, space: space?.id, mod: "shepherdr-chat",
@@ -182,18 +193,18 @@ function restore(view, e) {
   })();
 }
 
+const tilde = (p) => (p && p.startsWith(home()) ? `~${p.slice(home().length)}` : p ?? "");
 const ago = (ms) => {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
 };
-const tilde = (p) => (p && p.startsWith(home()) ? `~${p.slice(home().length)}` : p ?? "");
 
 export function archiveList(view, cx) {
   const t = theme();
   const space = spaces().find((s) => s.active);
   const q = view.query.value().trim().toLowerCase();
   const all = store?.[space?.id] ?? [];
-  const list = q ? all.filter((e) => `${e.name ?? ""} ${e.cwd ?? ""}`.toLowerCase().includes(q)) : all;
+  const list = q ? all.filter((e) => (e.name ?? "").toLowerCase().includes(q)) : all;
   const note = (s) => div().px(18).py(16).text_size(12.5).text_color(t.muted).child(s);
   const row = (e) => {
     const on = view.sel === e.session;
@@ -202,12 +213,10 @@ export function archiveList(view, cx) {
       .on_click((_e, cx) => pick(view, e, cx))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(e.name || "Agent"))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(e.at))))
-      .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(tilde(e.cwd)));
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(e.at))));
   };
-  const left = v_flex().w(300).flex_none().h_full().min_h(0).border_r(1).border_color(t.border).bg(t.chrome)
+  const left = v_flex().size_full().min_h(0).bg(t.chrome)
     .child(h_flex().flex_none().p(10).gap(8).items_center()
-      .child(svg("mods/workspace-chrome/archive.svg").size(14).flex_none().text_color(t.muted))
       .child(Input.new(view.query).flex_1().min_w(0).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5)))
     .child(v_flex().id("arch-list").flex_1().min_h(0).px(6).pb(8).gap(1).overflow_y_scrollbar()
       .when(!store, (el) => el.child(note("Loading…")))
@@ -225,5 +234,8 @@ export function archiveList(view, cx) {
       : view.restoring ? note("Restoring…")
       : pv.entity ? div().size_full().min_h(0).child(pv.entity)
       : loading);
-  return h_flex().id("archived-agents").size_full().min_h(0).text_color(t.foreground).child(left).child(right);
+  // The split's width is the window's (kept under the group's id), so a drag survives repaints.
+  return h_resizable("archived-agents").size_full().min_h(0).text_color(t.foreground)
+    .child(resizable_panel().size(300).size_range(200, 600).child(left))
+    .child(resizable_panel().child(right));
 }
