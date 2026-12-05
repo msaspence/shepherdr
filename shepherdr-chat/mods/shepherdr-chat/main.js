@@ -419,6 +419,7 @@ export default class HerdrChat extends View {
           this.place = { pane: live.pane, tab: live.tab, space: live.space };
           this.placeFrom = "doc";
           this.log(`place: pane ${live.pane} in tab ${live.tab} (layout document)`);
+          this.publishStarted(); // now, not next tick: New agent's selected state and the tab strip wait on it
         } else this.placeMisses = (this.placeMisses ?? 0) + 1;
       } catch (e) {
         this.placeError = message(e);

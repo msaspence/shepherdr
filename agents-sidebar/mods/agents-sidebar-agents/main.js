@@ -36,14 +36,18 @@ const startAgent = (a, space) => CHAT.has(a.key) && !space?.machine && hasMod("s
 // The chat panes that existed before it started, so the main copy's render can hand it the keyboard on arrival.
 const NEW_CHAT = "agents-sidebar.new-chat";
 const chatPanes = () => panes().filter((p) => p.mod === "shepherdr-chat").map((p) => p.pane);
+// Once found, its pane stays in NEW_CHAT until the chat publishes itself as unsent (its place lookup lags), so New
+// agent shows selected from the moment the tab opens.
 function focusNewChat() {
   const want = shared(NEW_CHAT);
   if (!want) return;
   const late = Date.now() - want.at > 5000; // it never came; don't grab some later chat
-  const fresh = !late && panes().find((p) => p.mod === "shepherdr-chat" && p.focused && !want.from.includes(p.pane));
-  if (!fresh && !late) return;
-  setShared(NEW_CHAT, null);
-  if (fresh) run("shepherdr-chat.focus");
+  if (late || (want.pane && shared("chat.unsent")?.[want.pane])) return void setShared(NEW_CHAT, null);
+  if (want.pane) return;
+  const fresh = panes().find((p) => p.mod === "shepherdr-chat" && p.focused && !want.from.includes(p.pane));
+  if (!fresh) return;
+  setShared(NEW_CHAT, { ...want, pane: fresh.pane });
+  run("shepherdr-chat.focus");
 }
 const installed = () => (shared(KNOWN)?.[spaces().find((s) => s.active)?.machine ?? ""] ?? []).filter((a) => a.installed);
 
@@ -91,7 +95,8 @@ function unsentChat() {
   return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && space?.tabs.some((t) => t.id === p.tab));
 }
 // Whether a tab holds an unsent chat: New agent's selected state, however it was opened (a space can have several).
-const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "shepherdr-chat" && shared("chat.unsent")?.[p.pane]);
+const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "shepherdr-chat"
+  && (shared("chat.unsent")?.[p.pane] || shared(NEW_CHAT)?.pane === p.pane));
 
 function newAgent() {
   const list = installed();
