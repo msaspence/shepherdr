@@ -6,7 +6,7 @@ import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
-import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskPage } from "./panel.js"; // also registers the context panel's Task tab
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, check as checkPanel, statusPill, taskMenu, taskPage } from "./panel.js"; // also registers the context panel's Task tab
 import { DRAFTS, addDraft, chatDraft, draftHost, check as checkDraft, draftChat, draftPage, draftTasks, isDraft, openDraft, removeDrafts, startConversion, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
@@ -94,6 +94,7 @@ export default class ProjectBoard extends View {
     if (props()?.overlay && !props()?.variant) return (this.setup = new Setup()).init(cx);
     if (["attach", "add"].includes(props()?.variant)) return (this.setup = new AttachDialog()).init(cx);
     if (props()?.variant === "card") return (this.cardMenu = props().keys);
+    if (props()?.variant === "task-menu") return (this.taskMenu = true);
     if (props()?.variant === "agents") return (this.agentMenu = props().task, this.agentMenuTitle = props().title);
     // Carry over card positions, view and sessions saved while this mod was called notion-board.
     for (const key of [POS_KEY, SESSIONS_KEY, GRID_FROZEN_KEY, VIEW_KEY]) {
@@ -676,6 +677,7 @@ export default class ProjectBoard extends View {
 
   render(cx) {
     if (this.loader) return div();
+    if (this.taskMenu) return taskMenu(theme());
     if (this.agentMenu) return this.renderAgentMenu();
     if (this.cardMenu) return this.renderCardMenu();
     if (this.setup) return this.setup.render(cx);

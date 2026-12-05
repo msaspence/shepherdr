@@ -14,7 +14,7 @@
 // one) and is posted under the name of whoever connected Notion. Comments on blocks aren't shown.
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, CalendarState, Input, InputState, Popover, Textarea, TextareaState, TextView } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, notify, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
 import provider, { ICON_COLORS, keyOf, notion, readToken, toTask } from "./providers/notion.js";
 import { REV_KEY, readConfig } from "./setup.js";
 
@@ -354,8 +354,37 @@ function card(ctx, e) {
 const openButton = (t, e, id) => div().id(id).size(26).rounded(6).bg(t.background).cursor_pointer()
   .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
   .on_click((_e, cx) => { cx.stop_propagation(); provider.open(e.task); })
+  .when(Boolean(e.task.url), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openTaskMenu(e.task); }))
   .child(div().id(`${id}-face`).size_full().flex().items_center().justify_center().rounded(6).bg(t.raised).border(1).border_color(t.border)
     .hover((s) => s.bg(t.input)).tooltip("Open in Notion").child(svg(provider.icon).size(14).text_color(t.foreground)));
+
+// The Open in Notion button's right-click menu, as github-pr's PR button has.
+const openTaskMenu = (task) => openOverlay({ mod: MOD, kind: "popup", at: "pointer", width: 220, height: 104,
+  props: { variant: "task-menu", url: task.url, label: `${task.key} ${task.title}` } });
+// Puts an HTML link on the clipboard beside its plain text, so Slack (and docs) paste it as a link named label.
+// macOS only: osascript sets the pasteboard's HTML type, which write_to_clipboard can't. Copied from github-pr.
+const COPY_HTML = `ObjC.import('AppKit');
+function run(argv) {
+  const pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents;
+  pb.setStringForType($(argv[0]), $.NSPasteboardTypeHTML);
+  pb.setStringForType($(argv[1]), $.NSPasteboardTypeString);
+}`;
+const escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+async function copyLink(label, url) {
+  const r = await exec("osascript", ["-l", "JavaScript", "-e", COPY_HTML, `<a href="${escHtml(url)}">${escHtml(label)}</a>`, `${label} ${url}`])
+    .catch((e) => ({ code: 1, stderr: String(e.message ?? e) }));
+  if (r.code !== 0) notify({ title: "Couldn't copy the link", body: r.stderr.trim(), level: "error" });
+}
+export function taskMenu(t) {
+  const p = props() ?? {};
+  const item = (id, label, act) => h_flex().id(id).h(30).px(10).rounded(6).items_center().flex_none().cursor_pointer()
+    .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { closeOverlay(p.overlay); act(cx); }).child(label);
+  return v_flex().size_full().p(4).gap(2).text_size(13).bg(t.popover).text_color(t.foreground)
+    .child(item("task-open-browser", "Open in default browser", (cx) => cx.open_url(p.url)))
+    .child(item("task-link", "Copy link", () => copyLink(p.label, p.url)))
+    .child(item("task-url", "Copy URL", (cx) => cx.write_to_clipboard(p.url)));
+}
 
 // ---- The page ----
 
