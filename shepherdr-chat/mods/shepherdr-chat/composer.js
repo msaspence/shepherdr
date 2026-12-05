@@ -51,6 +51,9 @@ export function bindComposerKeys(cx) {
   b.push({ keystroke: "escape", action: "herdrchat_dialog_escape", context: "HerdrChatDialog" });
   b.push({ keystroke: "escape", action: "herdrchat_dialog_escape", context: "HerdrChatEditor" });
   b.push({ keystroke: PLATFORM.submitChord, action: "herdrchat_dialog_enter", context: "HerdrChatEditor > Input" });
+  // Cmd-Z with nothing typed is Herdr's (main.js herdrUndo: the agents sidebar reopens the last archived chat);
+  // with text typed it stays the field's own undo, as the field's binding wins inside HerdrChatComposer.
+  if (PLATFORM.mac) for (const context of ["HerdrChat", "HerdrChatEmpty > Input"]) b.push({ keystroke: "cmd-z", action: "herdrchat_herdr_undo", context });
   cx.bind_keys(b);
 }
 

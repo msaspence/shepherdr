@@ -28,7 +28,7 @@
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, hc, home, nextCommand, notify, openOverlay, props, settings, setShared, shared, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, closeOverlay, exec, hc, home, keys, nextCommand, notify, openOverlay, props, settings, setShared, shared, theme, updates, window as appWindow } from "herdr";
 import { focused, panes, run, spaces, terminals, withHeld, withTickHeld } from "./reads.js";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
@@ -3008,6 +3008,7 @@ export default class HerdrChat extends View {
       .children(this.sub && !this.embedded ? [this.subBar(t)] : []) // embedded: the Sub-agents list says whose it is
       .children(banner ? [div().flex_none().pt(10).child(this.column(div().child(banner)))] : []);
     for (const a of Object.keys(SHORTCUTS)) root = root.on_action(actionName(a), (_e, cx) => this.shortcut(a, cx));
+    root = root.on_action("herdrchat_herdr_undo", () => herdrUndo());
 
     if (empty) {
       // Startup notices (an extension's warning) don't end the empty state: they show under it.
@@ -3183,6 +3184,16 @@ export default class HerdrChat extends View {
       }
     });
   }
+}
+
+// Cmd-Z on the chat with nothing typed (composer.js): what Herdr's keys.json binds it to, the layout's first.
+// The chat's text field would take the key otherwise, so the agents sidebar's undo (reopen the last archived chat)
+// never ran while a chat had the keyboard.
+function herdrUndo() {
+  const lay = shared("layout");
+  const bound = keys().filter((k) => k.keys === "cmd-z");
+  const a = (bound.find((k) => k.section === `layout:${lay}`) ?? bound.find((k) => k.section === "global"))?.action;
+  if (a) run(a);
 }
 
 // The open picker in the debug dump: its first 12 rows.
