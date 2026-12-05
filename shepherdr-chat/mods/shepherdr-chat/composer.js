@@ -16,7 +16,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { alpha, attachmentChip, COMMENT_NOTE, commentLine, commentWhere, fileChip, fixBlock, icon, thumbnail } from "./util.js";
+import { alpha, attachmentChip, COMMENT_NOTE, commentLine, commentWhere, fileChip, fixBlock, icon, spinner, thumbnail } from "./util.js";
 import { follow } from "./menus.js";
 import { keyHint } from "./shortcuts.js";
 import { PLATFORM } from "./platform.js";
@@ -208,8 +208,9 @@ export class Composer {
   }
 
   // `pending`: a dropped file the host is still copying (main.js attachImage); it gets the thumbnail's box.
-  addChip(path, { pending = false, size = null } = {}) {
-    const chip = { path, size, label: path.split("/").pop(), pending };
+  // A paste's chip starts with no path (main.js pasteImage), so it takes `label`.
+  addChip(path, { pending = false, size = null, label = path.split("/").pop() } = {}) {
+    const chip = { path, size, label, pending };
     this.chips.push(chip);
     return chip;
   }
@@ -297,7 +298,7 @@ export class Composer {
         .on_click((_e, cx) => { cx.stop_propagation(); this.removeChip(i); cx.notify(); }).child(icon("x", 11));
       const thumb = ch.pending
         ? h_flex().id(`chip-${i}`).flex_none().rounded(10).border_1().border_color(t.border)
-          .child(h_flex().w(THUMB.w).h(THUMB.h).items_center().justify_center().text_color(t.muted).child(icon("image", 16)))
+          .child(h_flex().w(THUMB.w).h(THUMB.h).items_center().justify_center().text_color(t.muted).child(spinner(16)))
         : thumbnail(`chip-${i}`, ch, THUMB.w, THUMB.h, c);
       if (thumb) {
         return div().relative().flex_none().child(thumb.tooltip(ch.label))

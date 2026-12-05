@@ -19,7 +19,20 @@
  function mergeCommands(builtin, agentCommands) {
    const out = [...builtin];
    if (!Array.isArray(agentCommands)) return out;
-@@ -160400,7 +160401,7 @@
+@@ -150017,6 +150018,12 @@
+ function clipboardImage(path) {
+   if (OS === "linux") return linuxClipboardImage(path);
+   if (!IS_MAC) return Promise.resolve(null);
++  // local edit: a PNG on the clipboard (screenshots, browsers) is written as it is by JXA, ~0.05 s; AppleScript's
++  // coercion below (~0.7 s) only for other types (TIFF, JPEG...).
++  const jxa = 'function run(a){ObjC.import("AppKit");const d=$.NSPasteboard.generalPasteboard.dataForType("public.png");return !d.isNil()&&d.writeToFileAtomically(a[0],true)?"ok":""}';
++  return new Promise((resolve6) => execFile3("osascript", ["-l", "JavaScript", "-e", jxa, path], { timeout: 1e4 }, (err, out) => resolve6(!err && String(out).trim() === "ok"))).then((ok) => ok ? path : clipboardCoerced(path));
++}
++function clipboardCoerced(path) {
+   const script = [
+     "set png to (the clipboard as \xABclass PNGf\xBB)",
+     `set f to open for access (POSIX file ${JSON.stringify(path)}) with write permission`,
+@@ -160400,7 +160407,7 @@
  var MAX_SNAPSHOT_BYTES = 6 * 1024 * 1024;
  var SEND_REPLY_WAIT_MS = 1500;
  var STARTUP_DIALOG_HINT_MS = 1e4;
@@ -28,7 +41,7 @@
  var COMMAND_HINT_MS = 1e4;
  var diffLinesOf = (diff, path) => {
    const r2 = diffLines(diff, path);
-@@ -160749,7 +160750,7 @@
+@@ -160749,7 +160756,7 @@
        setTimeout(() => {
          if (gen !== this.generation || this.state.phase !== "starting") return;
          if (this.dialogs.length) return;
@@ -37,7 +50,7 @@
          this.set({ error: msg });
          this.notice("error", msg);
        }, STARTUP_TIMEOUT_MS)
-@@ -161241,7 +161242,8 @@
+@@ -161241,7 +161248,8 @@
            contextTokens: u.contextTokens,
            contextWindow: u.contextWindow ?? this.state.model?.contextWindow ?? null,
            percent: u.percent,
@@ -47,7 +60,7 @@
          }
        });
      }).catch(() => {
-@@ -161582,14 +161584,19 @@
+@@ -161582,14 +161590,19 @@
      return typedText(s.text, s.skills);
    }
    /** A new session holding what came before that message; its text goes back to the client's composer. */
@@ -69,7 +82,7 @@
      return { text: this.asTyped(text) };
    }
    /** /resume's list (host/sessions.ts): `here` sessions switch this chat; another folder's opens a chat there (the client's). */
-@@ -161856,7 +161863,7 @@
+@@ -161856,7 +161869,7 @@
        case "fork_points":
          return this.forkPoints();
        case "fork":
@@ -78,7 +91,7 @@
        case "sessions":
          return this.sessions(a);
        case "switch_session":
-@@ -163111,7 +163118,7 @@
+@@ -163111,7 +163124,7 @@
      rename: true,
      fork: true,
      images: true,
@@ -87,7 +100,7 @@
      tui: true
    };
    opts;
-@@ -164026,6 +164033,8 @@
+@@ -164026,6 +164039,8 @@
    sawStates = false;
    running = false;
    totalCost = 0;
@@ -96,7 +109,7 @@
    contextWindow = null;
    msg = null;
    compacting = false;
-@@ -164125,6 +164134,7 @@
+@@ -164125,6 +164140,7 @@
        }
        case "rate_limit_event": {
          const info = rec.rate_limit_info ?? {};
@@ -104,7 +117,7 @@
          if (!info.status || info.status === "allowed" || info.status === "allowed_warning") return [];
          const when = typeof info.resetsAt === "number" ? ` until ${new Date(info.resetsAt * 1e3).toLocaleTimeString()}` : "";
          return [{ type: "notice", level: "warning", source: "host", text: `Claude Code is rate limited (${info.rateLimitType ?? "limit"})${when}.`, once: "run" }];
-@@ -164820,7 +164830,7 @@
+@@ -164820,7 +164836,7 @@
      rename: true,
      fork: true,
      images: true,
@@ -113,7 +126,7 @@
      tui: true
    };
    opts;
-@@ -164915,11 +164925,11 @@
+@@ -164915,11 +164931,11 @@
        "summarized",
        ...this.modelValue ? ["--model", this.modelValue] : [],
        ...this.effort ? ["--effort", this.effort] : [],
@@ -127,7 +140,7 @@
      delete env.NODE_OPTIONS;
      const p = new ClaudeProcess({ command: this.opts.command, args: args2, cwd: this.opts.cwd, env });
      this.proc = p;
-@@ -164940,7 +164950,7 @@
+@@ -164940,7 +164956,7 @@
      };
      this.emit({ type: "session", id, file: this.file, ...resume || fork ? {} : { name: null } });
      this.startWatchdog();
@@ -136,7 +149,7 @@
      this.models = Array.isArray(init.models) ? init.models : [];
      this.commandList = Array.isArray(init.commands) ? init.commands : [];
      const version = typeof init.claude_code_version === "string" ? init.claude_code_version : null;
-@@ -165332,7 +165342,7 @@
+@@ -165332,7 +165348,7 @@
      const r2 = await this.require().control({ subtype: "get_context_usage", detail: "summary" }, 1e4);
      const n = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
      const cost = this.costBase + this.mapper.totalCost;
@@ -145,15 +158,16 @@
    }
    /** Claude Code's own guard: its live-process registry (~/.claude/sessions/<pid>.json). */
    sessionHolder(session) {
-@@ -165406,6 +165416,45 @@
+@@ -165405,7 +165421,46 @@
+    * Claude Code's fork: a restart with `--resume <this> --fork-session
     * --resume-session-at <the answer before that prompt>` (a new session id; the
     * original stays). Before the first prompt there is nothing to keep: a new session.
-    */
++   */
 +  /**
 +   * Local edit: start as a fork of another chat's session (serve --fork-from, a fork into its own worktree):
 +   * `at` the answer to keep up to, else all of it. claude --resume finds a session only in its own folder's
 +   * project dir, so the source is copied there first. The fork's own transcript, for start().
-+   */
+    */
 +  forkFrom(fromFile, at) {
 +    const fs = process.getBuiltinModule("node:fs");
 +    const from = sessionIdOf(fromFile);
@@ -191,7 +205,7 @@
    async fork(point) {
      const from = this.file && existsSync7(this.file) ? this.file : null;
      const p = from ? forkPoints(from).find((x) => x.id === point) : void 0;
-@@ -167986,6 +168035,21 @@
+@@ -167986,6 +168041,21 @@
      return `hc label ${plan.terminal}: ${(err.stderr?.toString() || err.message || String(e)).trim()}`;
    }
  }
@@ -213,7 +227,7 @@
  
  // host/settings.ts
  import { readFileSync as readFileSync14 } from "node:fs";
-@@ -167998,7 +168062,7 @@
+@@ -167998,7 +168068,7 @@
      return {};
    }
  }
@@ -222,7 +236,7 @@
  var settingsPath = (appHome) => join17(appHome, "data", "herdr-chat", "settings.json");
  var list = (v) => Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : null;
  var strings = (v) => v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)])) : {};
-@@ -168240,7 +168304,9 @@
+@@ -168240,7 +168310,9 @@
    const cwd = resolve5(a.flags.get("cwd")?.[0] ?? process.cwd());
    const stateDir = resolve5(a.flags.get("state-dir")?.[0] ?? defaultStateDir());
    const sessionArg = a.flags.get("session")?.[0];
@@ -233,7 +247,7 @@
    const terminalId = process.env.HC_TERMINAL_ID ?? null;
    const logDir = join19(stateDir, "logs");
    mkdirSync8(logDir, { recursive: true, mode: 448 });
-@@ -168271,7 +168337,21 @@
+@@ -168271,7 +168343,21 @@
    const handModel = handOver ? a.flags.get("model")?.[0] ?? null : null;
    const handThinking = handOver ? a.flags.get("thinking")?.[0] ?? null : null;
    const token = randomBytes4(32).toString("hex");
@@ -255,7 +269,7 @@
    log(`serve chat=${chatId} cwd=${cwd} session=${session ?? "-"} provider=${provider} cmd=${agentCommand ?? "(default)"} pid=${process.pid}`);
    rmSync3(join19(stateDir, "images", chatId), { recursive: true, force: true });
    const startedAt = Date.now();
-@@ -168289,6 +168369,7 @@
+@@ -168289,6 +168375,7 @@
      terminal: terminalId,
      startedAt,
      agentVersion: null,
@@ -263,7 +277,7 @@
      ...hostBuild()
    };
    let holding = true;
-@@ -168345,7 +168426,32 @@
+@@ -168345,7 +168432,32 @@
      bye: () => {
      }
    });
@@ -296,7 +310,7 @@
      chat.send({ text, source: "external", ...from ? { from } : {} }).catch((e) => term.line(`! ${e instanceof Error ? e.message : e}`));
    };
    term.onAbort = () => void chat.abort();
-@@ -168458,6 +168564,12 @@
+@@ -168458,6 +168570,12 @@
        }
        Object.assign(process.env, plan.env);
        const warning = labelSelf(plan);

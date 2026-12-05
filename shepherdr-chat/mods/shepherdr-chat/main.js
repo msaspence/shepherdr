@@ -173,6 +173,11 @@ async function clipboardPng(chat) {
   const dir = `${stateDir()}/attachments/${chat}`;
   const path = `${dir}/${Date.now()}-${randomBytes(3).toString("hex")}-paste.png`;
   await exec("mkdir", ["-p", dir]);
+  // A PNG on the clipboard (screenshots, browsers) written as it is by JXA, ~0.05 s; AppleScript's coercion (~0.7 s)
+  // only for other types. The host does the same (host.patch).
+  const jxa = 'function run(a){ObjC.import("AppKit");const d=$.NSPasteboard.generalPasteboard.dataForType("public.png");return !d.isNil()&&d.writeToFileAtomically(a[0],true)?"ok":""}';
+  const r = await exec("osascript", ["-l", "JavaScript", "-e", jxa, path], { timeout: 10000 });
+  if (r.code === 0 && r.stdout.trim() === "ok") return { path };
   const script = ["set png to (the clipboard as «class PNGf»)", `set f to open for access (POSIX file ${JSON.stringify(path)}) with write permission`,
     "set eof f to 0", "write png to f", "close access f"];
   await exec("osascript", script.flatMap((l) => ["-e", l]), { timeout: 10000 });
@@ -277,7 +282,7 @@ export default class HerdrChat extends View {
       onChange: (cx) => { this.updateMenu(cx); this.debug.mark(); cx.notify(); },
       onPasteOther: (cx) => this.pasteImage(cx),
       // req logs a failure. An older host has no detach_image: its chips aren't the chat's copies.
-      onRemoveChip: (ch) => this.req("detach_image", { path: ch.path }).catch(() => {}),
+      onRemoveChip: (ch) => ch.path && this.req("detach_image", { path: ch.path }).catch(() => {}),
       skills: () => this.commandList().filter((c) => c.source === "skill").map((c) => ({ command: c.name, name: c.name.replace(/^skill:/, "") })),
     });
     // Typed in but not sent (project-board's startAgent). Its draft is the task's (draftKey), not the folder's.
@@ -1279,6 +1284,7 @@ export default class HerdrChat extends View {
     if (mode === "auto" && this.editingQueued?.lane === "followUp") mode = "followUp";
     this.editingQueued = null;
     const text = this.composer.message().replace(/\s+$/, "");
+    if (this.composer.chips.some((c) => !c.path)) return this.flash("The pasted image is still loading", cx);
     const images = this.composer.chips.map((c) => c.path);
     const comments = this.comments();
     if (!text.trim() && !images.length && !comments.length) return;
@@ -1374,13 +1380,21 @@ export default class HerdrChat extends View {
 
   // A clipboard the host can't read at all (Linux: no wl-paste or xclip, no display) answers an
   // error that says why, shown as it is; an empty one, "no image".
+  // The chip shows at once, on a spinner (pending, no path) until the host has the clipboard's image.
   pasteImage(cx) {
+    const chip = this.composer.addChip(null, { pending: true, label: "Pasted image" });
+    cx.notify();
     cx.spawn(async (cx) => {
+      const drop = () => { const i = this.composer.chips.indexOf(chip); if (i >= 0) this.composer.chips.splice(i, 1); };
       try {
         const d = await this.req("clipboard_image", {}, cx);
-        if (d?.path) this.composer.addChip(d.path, { size: d.size ?? null });
-        else this.flash("The clipboard has no image", cx);
+        if (!d?.path) {
+          drop();
+          this.flash("The clipboard has no image", cx);
+        } else if (this.composer.chips.includes(chip)) Object.assign(chip, { path: d.path, size: d.size ?? null, label: d.path.split("/").pop(), pending: false });
+        else this.req("detach_image", { path: d.path }).catch(() => {});
       } catch (e) {
+        drop();
         this.flash(message(e), cx);
       }
       this.debug.mark();
