@@ -2947,7 +2947,10 @@ export default class HerdrChat extends View {
     // Local edit: a preview stays on its loading spinner (agents-sidebar-agents' archived.js draws the same one before
     // the chat exists) until its host has loaded the history, not through connecting and an empty chat on the way.
     if (this.preview && !this.previewLoaded) {
-      if (s.error || ["failed", "stopped"].includes(this.conn.status) || (this.conn.status === "connected" && s.phase !== "starting")) this.previewLoaded = true;
+      // "stopped" only once its host is gone: until the new host writes the registry, the old entry's dead host reads
+      // as "The sub-agent ended". Connected, only once the history (the snapshot) is in, not the empty chat before it.
+      const ended = this.conn.status === "failed" || (this.conn.status === "stopped" && this.subTerm()?.state !== "live");
+      if (s.error || ended || (this.conn.status === "connected" && this.store.loaded && s.phase !== "starting")) this.previewLoaded = true;
       else return v_flex().id("herdr-chat").size_full().items_center().justify_center().gap(10).bg(t.background)
         .child(spinner(16, t.muted)).child(div().text_size(12.5).text_color(t.muted).child("Opening the conversation…"));
     }
