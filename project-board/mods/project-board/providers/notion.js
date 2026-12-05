@@ -132,14 +132,26 @@ export default {
     let rules = [];
     const rulesOf = {}; // data source -> its rules
     if (config.root) {
-      // The root's tree, a level at a time. A relation lists at most 25 pages in a page object: a task with more
-      // sub-tasks than that shows its first 25 (page through pages/<id>/properties/<id> if one ever has more).
+      // The root's tree, a level at a time. A page object lists at most 25 of a relation's pages (has_more past
+      // that): the rest are paged from the property's own endpoint.
+      const subtasks = async (p) => {
+        const prop = p.properties["Sub-tasks"];
+        if (!prop?.relation) return [];
+        if (!prop.has_more) return prop.relation.map((r) => r.id);
+        const ids = [];
+        for (let cursor; ; ) {
+          const json = await notion(token, `pages/${p.id}/properties/${prop.id}?page_size=100${cursor ? `&start_cursor=${cursor}` : ""}`);
+          ids.push(...json.results.map((r) => r.relation.id));
+          if (!json.has_more) return ids;
+          cursor = json.next_cursor;
+        }
+      };
       const root = await this.find(config, config.root);
       if (!root) throw new Error(`no task ${config.root} in the space's databases`);
       const seen = new Set([root.id]);
       for (let level = [root]; level.length; ) {
         pages.push(...level);
-        const ids = level.flatMap((p) => p.properties["Sub-tasks"]?.relation?.map((r) => r.id) ?? []).filter((id) => !seen.has(id) && seen.add(id));
+        const ids = (await Promise.all(level.map(subtasks))).flat().filter((id) => !seen.has(id) && seen.add(id));
         level = (await Promise.all(ids.map((id) => notion(token, `pages/${id}`).catch(() => null)))).filter((p) => p && !p.in_trash);
       }
     }

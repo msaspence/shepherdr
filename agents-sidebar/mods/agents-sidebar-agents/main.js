@@ -9,8 +9,9 @@
 import Agents, { RAIL, focusAgent, toggleSidebar } from "./agents-base.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
-import { archiveDialog, initArchive, takeCleanUps, undoArchive } from "./archive.js";
+import { agents, appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { archiveDialog, initArchive, openArchive, takeCleanUps, undoArchive } from "./archive.js";
+import { canSpinOut, spinOut } from "./spinout.js";
 import { TAB_NAME, archiveList, archiveTab, initArchiveList, openArchiveTab, stopStrayPreview } from "./archived.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, modNames, sidebarIdle } from "./drawer.js";
 
@@ -171,7 +172,7 @@ export function openChatPeek(addr, asTab = false) {
   return true;
 }
 
-const popup = () => props()?.harness || props()?.archive;
+const popup = () => props()?.harness || props()?.archive || props()?.rowMenu;
 
 // The Repairs tab's Auto fix, for every agent whether its panel is open or not: github-pr's autoFixAll, here as this
 // copy is always shown. github-pr's code only runs once a copy of it is shown, so until it has registered (no panel
@@ -184,6 +185,27 @@ function autoFix(cx) {
   gpLoading = true;
   const id = openOverlay({ mod: "github-pr", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { "context-panel": "load" } });
   cx.timer.after(500, () => { closeOverlay(id); gpLoading = false; });
+}
+
+// A row's right-click menu: { address, name, from } in props().rowMenu. Each item runs as a row: command (above).
+const ROW_ITEMS = (a) => [
+  ["rename", "Rename", "square-pen"],
+  ["archive", "Archive", "archive"],
+  ["pin", a?.pinned ? "Unpin" : "Pin to the top", a?.pinned ? "pin-off" : "pin"],
+  ...(a && canSpinOut(a) ? [["spin", "Create space", "folder-plus"]] : []),
+];
+export const openRowMenu = (a, name, from) => openOverlay({ mod: "agents-sidebar-agents", kind: "popup", width: 200,
+  height: 10 + ROW_ITEMS(a).length * 31, props: { rowMenu: { address: a.address, name, from } } });
+function rowMenu(t) {
+  const m = props().rowMenu;
+  const a = agents().find((x) => x.address === m.address);
+  return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
+    .children(ROW_ITEMS(a).map(([action, label, icon]) => h_flex().id(`row-${action}`).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
+      .cursor_pointer().text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .when(action === "spin", (el) => el.tooltip("Move it into a new space of its own, with this space's settings and its task's board"))
+      .on_click(() => { closeOverlay(props().overlay); run(`agents-sidebar-agents.row:${JSON.stringify({ ...m, action })}`); })
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().child(label))));
 }
 
 export default class SideAgents extends Agents {
@@ -226,9 +248,26 @@ export default class SideAgents extends Agents {
         else if (c === "next" || c === "prev") { if (!inDrawer) this.step(c === "next" ? 1 : -1); }
         else if (c === "undo") { if (!inDrawer) undoArchive(); }
         else if (c.startsWith("peek:")) this.peek(c.slice(5));
+        // row:<json>: an item of a row's right-click menu (rowMenu): rename in the copy the menu was opened from,
+        // the rest in the sidebar's own copy, which outlives the menu and any drawer.
+        else if (c.startsWith("row:")) {
+          const { action, address, name, from } = JSON.parse(c.slice(4));
+          const a = agents().find((x) => x.address === address);
+          if (!a) continue;
+          if (action === "rename") { if (from === (inDrawer ? "drawer" : "main")) this.startRename(a, name, cx); }
+          else if (inDrawer) continue;
+          else if (action === "archive") openArchive(a);
+          else if (action === "pin") run("terminal.pin", { terminal: a.address, pinned: !a.pinned });
+          else if (action === "spin") spinOut(a, name);
+        }
         else if (c.startsWith("menu:")) openOverlay({ mod: menuMod(), kind: "popup", width: 240, props: { tab: "pane", target: { terminal: c.slice(5) } } });
       }
     });
+  }
+
+  // A row's right-click (agents-base.js).
+  rowMenu(a, name) {
+    openRowMenu(a, name, props()?.peek ? "drawer" : "main");
   }
 
   // Visiting a done agent makes it idle and re-sorts the list, so presses in quick succession
@@ -466,6 +505,7 @@ export default class SideAgents extends Agents {
   render(cx) {
     const t = theme();
     if (props()?.harness) return this.harnessMenu(t);
+    if (props()?.rowMenu) return rowMenu(t);
     if (props()?.archive) return archiveDialog(this, t);
     if (props()?.archivedList) return archiveList(this, cx);
     if (!props()?.peek) focusNewChat();

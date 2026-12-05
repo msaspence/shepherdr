@@ -534,7 +534,7 @@ export default class Agents extends View {
           // Already active: refocusing would only make a chat pull the keyboard into its composer.
           else if (!selected(a)) focusAgent(a);
         })
-        .on_mouse_down("right", (_e, cx) => this.startRename(a, name, cx))
+        .on_mouse_down("right", () => this.rowMenu?.(a, name))
         .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)))
         // Everything the rail hides, as one group that fades with it (drawer.js).
         .child(drawerFade(h_flex().flex_1().min_w(0).gap(9).items_center()

@@ -190,6 +190,15 @@ export default class ProjectBoard extends View {
       const around = route({ x: -100, y: 20, w: 100, h: 60 }, { x: 500, y: 20, w: 100, h: 60 }, wall);
       if (!around || !clear(around, wall, 15)) throw new Error("route crosses a card");
       if (mix("#ff0000", "#000000", 0.25) !== "#400000" || mix("nope", "#123456", 0.5) !== "#123456") throw new Error("mix is wrong");
+      const w = waterfall([{ id: "a", key: "A", blockedBy: [] }, { id: "b", key: "B", blockedBy: ["a"] }, { id: "c", key: "C", blockedBy: ["b", "c2"] },
+        { id: "c2", key: "C2", blockedBy: ["c"] }, { id: "d", key: "D", blockedBy: [] }]);
+      if (w.A.y !== 0 || w.D.y !== 0 || w.B.y <= w.A.y || w.C.y <= w.B.y || w.B.x !== w.A.x || w.D.x <= w.A.x) throw new Error("waterfall is wrong");
+      setPos(this.space, { "OI-1": { x: 0, y: 0 } });
+      this.tasks[1].blockedBy = ["a"];
+      this.placeNewCards();
+      if (posOf(this.space)["OI-2"].y <= 0) throw new Error("a new blocked card isn't under its blocker");
+      setPos(this.space, {});
+      this.tasks[1].blockedBy = [];
       this.placeNewCards();
       const [a, b] = this.tasks.map((t) => posOf(this.space)[t.key]);
       if (!a || !b || (Math.abs(a.x - b.x) < CARD_W && Math.abs(a.y - b.y) < NEW_CARD_H)) throw new Error("new cards overlap");
@@ -515,9 +524,10 @@ export default class ProjectBoard extends View {
   }
 
   // Once: cards never dragged sat in a grid by the provider's order; save that so they don't move.
+  // A board with no positions yet (new, or a spun-out space's) has no old grid: placeNewCards lays it out.
   freezeOldGrid() {
     if (shared(`${GRID_FROZEN_KEY}.${this.space}`)) return;
-    setPos(this.space, this.positions());
+    if (Object.keys(posOf(this.space)).length) setPos(this.space, this.positions());
     setShared(`${GRID_FROZEN_KEY}.${this.space}`, true);
   }
 
@@ -548,13 +558,24 @@ export default class ProjectBoard extends View {
 
   // Cards without a position go, highest ranked first, in the free spot nearest the spawn point that overlaps no
   // card, note or the marker itself (so they ring it rather than cover it).
+  // A board with none of its cards placed yet is laid out as a waterfall from the spawn point (waterfall()). After
+  // that a new card goes just under a blocker of its already on the board, if it has one.
   placeNewCards() {
     const saved = { ...posOf(this.space) };
     const fresh = this.tasks.filter((t) => !saved[t.key]);
     if (!fresh.length) return;
+    if (fresh.length === this.tasks.length) {
+      const sp = this.spawnPoint();
+      const at = waterfall(this.tasks);
+      for (const t of this.tasks) saved[t.key] = { x: Math.round(sp.x - CARD_W / 2 + at[t.key].x), y: Math.round(sp.y + SPAWN_R + GAP + at[t.key].y) };
+      return setPos(this.space, saved);
+    }
     const rects = this.rectsOf(this.space);
+    const byId = Object.fromEntries(this.tasks.map((t) => [t.id, t]));
     for (const task of fresh) {
-      saved[task.key] = this.freeSpot(rects, this.spawnPoint(), CARD_W, NEW_CARD_H);
+      const blocker = task.blockedBy.map((id) => saved[byId[id]?.key]).find(Boolean);
+      const center = blocker ? { x: blocker.x + CARD_W / 2, y: blocker.y + NEW_CARD_H * 1.5 + WATERFALL_GAP } : this.spawnPoint();
+      saved[task.key] = this.freeSpot(rects, center, CARD_W, NEW_CARD_H);
       rects.push({ ...saved[task.key], w: CARD_W, h: NEW_CARD_H });
     }
     setPos(this.space, saved);
@@ -1761,6 +1782,41 @@ function statusLook(t, a, checks) {
     : checks === "passed" ? [t.ansi2, false]
     : checks === "merged" ? [t.ansi5, false]
     : [t[a.status] ?? t.accent, false];
+}
+
+const WATERFALL_GAP = 70; // board px between a waterfall's rows (room for the arrows) and its cards
+// Card offsets (task key -> { x, y } from the layout's top left) for tasks in a waterfall: a card's row is one below
+// its lowest blocker on the board (blockers at the top), and it sits at its blockers' mean x, or else just right of
+// the card before it in its row, so each chain of dependencies flows down and to the right. Rows go in the tasks'
+// order (the provider's rank), blocked ones by their blockers' x. A blocking cycle is cut where it closes.
+function waterfall(tasks) {
+  const byId = Object.fromEntries(tasks.map((t) => [t.id, t]));
+  const depth = {};
+  const depthOf = (t, path = new Set()) => {
+    if (depth[t.key] != null) return depth[t.key];
+    path.add(t.key);
+    const up = t.blockedBy.map((id) => byId[id]).filter((b) => b && !path.has(b.key));
+    path.delete(t.key);
+    return (depth[t.key] = up.length ? 1 + Math.max(...up.map((b) => depthOf(b, new Set([...path, t.key])))) : 0);
+  };
+  tasks.forEach((t) => depthOf(t));
+  const at = {};
+  const step = CARD_W + WATERFALL_GAP;
+  for (let d = 0; d <= Math.max(0, ...Object.values(depth)); d++) {
+    const want = (t) => {
+      const xs = t.blockedBy.map((id) => at[byId[id]?.key]?.x).filter((x) => x != null);
+      return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+    };
+    const row = tasks.filter((t) => depth[t.key] === d).map((t, i) => ({ t, i, w: want(t) }))
+      .sort((a, b) => (a.w ?? -Infinity) - (b.w ?? -Infinity) || a.i - b.i);
+    let next = -Infinity;
+    for (const { t, w } of row) {
+      const x = Math.max(w ?? (next === -Infinity ? 0 : next), next);
+      at[t.key] = { x, y: d * (NEW_CARD_H + WATERFALL_GAP) };
+      next = x + step;
+    }
+  }
+  return at;
 }
 
 // Offsets on a GAP grid, nearest first: the spots tried around the spawn point.
