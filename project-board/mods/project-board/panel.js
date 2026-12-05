@@ -1238,8 +1238,8 @@ export const ADDED_KEY = "project-board.added"; // space -> [task key]: added by
 export function addToBoard(space, key) {
   const added = shared(ADDED_KEY) ?? {};
   if (!(added[space] ?? []).includes(key)) setShared(ADDED_KEY, { ...added, [space]: [...(added[space] ?? []), key] });
-  const { [key]: wasRemoved, ...removed } = shared("project-board.removed") ?? {};
-  if (wasRemoved) setShared("project-board.removed", removed);
+  const { [key]: wasRemoved, ...removed } = shared(`project-board.removed.${space}`) ?? {}; // main.js's REMOVED_KEY, per space
+  if (wasRemoved) setShared(`project-board.removed.${space}`, removed);
   setShared(REV_KEY, Date.now());
 }
 

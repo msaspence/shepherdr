@@ -42,26 +42,39 @@ const TASK_ID = /\b([A-Z]{2}-\d+)\b/i;
 const GREEN = "#3fb950";
 const CACHE = "mods/project-board/.cache";
 const REQUESTS = () => `${appHome()}/data/project-board/requests`; // board.sh's: <id>.go in, <id>.result out // hidden, so downloads don't hot-reload the mod
+// A space's card positions (task key -> { x, y }). Positions, removed cards, the view and the frozen grid are kept
+// per space (key.<space id>), so two spaces on one database each have their own board.
+const posOf = (space) => shared(`${POS_KEY}.${space}`) ?? {};
+const setPos = (space, pos) => setShared(`${POS_KEY}.${space}`, pos);
+// Before boards were per space they shared one copy: it goes to the first board set up (config order), which had it.
+function adoptShared(space) {
+  for (const key of [POS_KEY, REMOVED_KEY, GRID_FROZEN_KEY, VIEW_KEY]) {
+    if (shared(key) == null) continue;
+    if (shared(`${key}.${space}`) == null) setShared(`${key}.${space}`, shared(key));
+    setShared(key, null);
+  }
+}
+
 
 // Where an icon url is cached: the url's last part (names could collide across hosts; hash the url if a provider ever mixes them).
 const iconFile = (url) => `icons/${url.split("/").pop()}`;
 
 // Takes cards off the board for good: an active task would otherwise be placed again on the next load.
-function removeFromBoard(keys) {
+function removeFromBoard(space, keys) {
   const notes = { ...(shared(NOTES_KEY) ?? {}) };
   for (const k of keys.filter(isNote)) delete notes[k];
   if (keys.some(isNote)) setShared(NOTES_KEY, notes);
   keys = keys.filter((k) => !isNote(k));
   if (keys.some(isDraft)) removeDrafts(keys.filter(isDraft));
   if (!keys.length) return;
-  const pos = { ...(shared(POS_KEY) ?? {}) };
+  const pos = { ...posOf(space) };
   for (const k of keys) delete pos[k];
-  setShared(POS_KEY, pos);
+  setPos(space, pos);
   keys = keys.filter((k) => !isDraft(k));
   const added = shared(ADDED_KEY) ?? {};
   if (Object.values(added).some((ks) => ks.some((k) => keys.includes(k))))
     setShared(ADDED_KEY, Object.fromEntries(Object.entries(added).map(([s, ks]) => [s, ks.filter((k) => !keys.includes(k))])));
-  if (keys.length) setShared(REMOVED_KEY, { ...(shared(REMOVED_KEY) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
+  if (keys.length) setShared(`${REMOVED_KEY}.${space}`, { ...(shared(`${REMOVED_KEY}.${space}`) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
 }
 
 // One PR's checks: "failed" if any failed, else "pending" if any are still running, else "passed"; null if it has none.
@@ -113,10 +126,10 @@ export default class ProjectBoard extends View {
     // Kept through the view being rebuilt (navigating back to the board), in memory until the app quits.
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
+    this.view = { x: 0, y: 0, z: 1 }; // the space's own, once it's known (showSpace)
     this.widths = kept.widths ??= {}; // notes' measured widths, board units
     this.tool = null; // "text": the next press on the board writes a note there
     this.editing = null; // { key, state }: the note being written
-    this.view = shared(VIEW_KEY) ?? { x: 0, y: 0, z: 1 };
     this.cached = kept.cached;
     this.checks = kept.checks;
     if (checking()) {
@@ -142,7 +155,7 @@ export default class ProjectBoard extends View {
       if (!around || !clear(around, wall, 15)) throw new Error("route crosses a card");
       if (mix("#ff0000", "#000000", 0.25) !== "#400000" || mix("nope", "#123456", 0.5) !== "#123456") throw new Error("mix is wrong");
       this.placeNewCards();
-      const [a, b] = this.tasks.map((t) => shared(POS_KEY)[t.key]);
+      const [a, b] = this.tasks.map((t) => posOf(this.space)[t.key]);
       if (!a || !b || (Math.abs(a.x - b.x) < CARD_W && Math.abs(a.y - b.y) < NEW_CARD_H)) throw new Error("new cards overlap");
       const sp = this.spawnPoint();
       if (Math.hypot(a.x + CARD_W / 2 - sp.x, a.y + NEW_CARD_H / 2 - sp.y) > CARD_W + NEW_CARD_H) throw new Error("new cards aren't near the spawn point");
@@ -152,6 +165,7 @@ export default class ProjectBoard extends View {
     exec("sh", ["-c", 'test -f "$2" || cp "$1" "$2"', "_", `${appHome()}/mods/project-board/fonts/PatrickHand-Regular.ttf`, `${home()}/Library/Fonts/PatrickHand-Regular.ttf`]).catch(() => null);
     // The last board loaded for this space, so it's there at once while the refresh runs.
     const space = spaces().find((s) => s.active);
+    this.showSpace(space?.id);
     if (kept.spaces[space?.id]) Object.assign(this, { space: space.id, spaceName: space.name, ...kept.spaces[space.id] });
     this.load(cx);
     this.readLinks(cx);
@@ -165,6 +179,11 @@ export default class ProjectBoard extends View {
     this.loadChecks(cx);
     cx.timer.every(30_000, (cx) => this.loadChecks(cx));
   }
+  // The space's own view (pan, zoom).
+  showSpace(id) {
+    this.view = shared(`${VIEW_KEY}.${id}`) ?? { x: 0, y: 0, z: 1 };
+  }
+
 
   load(cx) {
     // A Notion request can hang with no timeout (fetch has none here), which would block every later load;
@@ -174,16 +193,23 @@ export default class ProjectBoard extends View {
     this.rev = shared(REV_KEY);
     cx.notify();
     const space = spaces().find((s) => s.active);
-    if (space?.id !== this.space) Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, ...globalThis.projectBoardKept.spaces[space?.id] });
+    if (space?.id !== this.space) {
+      Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, selected: new Set(), ...globalThis.projectBoardKept.spaces[space?.id] });
+      this.showSpace(space?.id);
+    }
     cx.spawn(async (cx) => {
       try {
         const { all } = await readConfig();
+        if (shared(POS_KEY) != null && Object.keys(all)[0]) {
+          adoptShared(Object.keys(all)[0]);
+          if (space?.id === this.space) this.showSpace(this.space);
+        }
         const config = all[space?.id];
         const provider = config ? providers[config.provider] : null;
         // Set before loading, so a failed load shows its error rather than the setup call.
         if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
-        const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(shared(POS_KEY) ?? {})), added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
+        const tasks = provider ? await provider.load({ config, onBoard: new Set(Object.keys(posOf(space?.id))), added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
         if (space?.id !== this.space || this.loading !== started) return; // switched space, or given up on
         // Tasks that left the query (status or assignee changed) lose their spot, so if they come back they appear at
         // the spawn point rather than where they used to sit. Only catches leaves seen while the app runs: one that
@@ -191,9 +217,9 @@ export default class ProjectBoard extends View {
         const now = new Set(tasks.map((t) => t.key));
         const gone = this.tasks.map((t) => t.key).filter((k) => !now.has(k));
         if (gone.length) {
-          const pos = { ...(shared(POS_KEY) ?? {}) };
+          const pos = { ...posOf(this.space) };
           for (const k of gone) delete pos[k];
-          setShared(POS_KEY, pos);
+          setPos(this.space, pos);
         }
         this.tasks = tasks;
         this.pruneRemoved();
@@ -368,7 +394,7 @@ export default class ProjectBoard extends View {
   }
 
   positions() {
-    const saved = shared(POS_KEY) ?? {};
+    const saved = posOf(this.space);
     const pos = {};
     this.cards().forEach((t, i) => {
       pos[t.key] = saved[t.key] ?? { x: 40 + (i % 4) * (CARD_W + 50), y: 40 + Math.floor(i / 4) * (CARD_H + 70) };
@@ -424,9 +450,9 @@ export default class ProjectBoard extends View {
 
   // Once: cards never dragged sat in a grid by the provider's order; save that so they don't move.
   freezeOldGrid() {
-    if (shared(GRID_FROZEN_KEY)) return;
-    setShared(POS_KEY, this.positions());
-    setShared(GRID_FROZEN_KEY, true);
+    if (shared(`${GRID_FROZEN_KEY}.${this.space}`)) return;
+    setPos(this.space, this.positions());
+    setShared(`${GRID_FROZEN_KEY}.${this.space}`, true);
   }
 
   // Where new cards go: the spawn marker's spot, dragged around the board; by default near the top left.
@@ -436,7 +462,7 @@ export default class ProjectBoard extends View {
 
   // The board rectangles of a space's cards and notes, and its spawn marker: what a new card mustn't overlap.
   rectsOf(space) {
-    const saved = shared(POS_KEY) ?? {};
+    const saved = posOf(space);
     const tasks = space === this.space ? this.cards() : [...(globalThis.projectBoardKept.spaces[space]?.tasks ?? []), ...draftTasks(space)];
     const rects = tasks.filter((t) => saved[t.key]).map((t) => ({ ...saved[t.key], w: CARD_W, h: this.heights[t.key] ?? NEW_CARD_H }));
     for (const [k, n] of Object.entries(shared(NOTES_KEY) ?? {})) if (n.space === space) rects.push({ x: n.x, y: n.y, w: this.width(k), h: this.height(k) });
@@ -457,7 +483,7 @@ export default class ProjectBoard extends View {
   // Cards without a position go, highest ranked first, in the free spot nearest the spawn point that overlaps no
   // card, note or the marker itself (so they ring it rather than cover it).
   placeNewCards() {
-    const saved = { ...(shared(POS_KEY) ?? {}) };
+    const saved = { ...posOf(this.space) };
     const fresh = this.tasks.filter((t) => !saved[t.key]);
     if (!fresh.length) return;
     const rects = this.rectsOf(this.space);
@@ -465,7 +491,7 @@ export default class ProjectBoard extends View {
       saved[task.key] = this.freeSpot(rects, this.spawnPoint(), CARD_W, NEW_CARD_H);
       rects.push({ ...saved[task.key], w: CARD_W, h: NEW_CARD_H });
     }
-    setShared(POS_KEY, saved);
+    setPos(this.space, saved);
   }
 
   // board.sh's requests, from agents: each taken by renaming it (so a second board view leaves it), done, and
@@ -508,7 +534,7 @@ export default class ProjectBoard extends View {
     const boards = Object.keys((await readConfig()).all);
     const space = boards.includes(own) ? own : boards.length === 1 ? boards[0] : null;
     if (!space) throw new Error("This agent's space has no project board (set one up from the Board tab)");
-    const pos = { ...(shared(POS_KEY) ?? {}) };
+    const pos = { ...posOf(space) };
     const nearKey = near && (TASK_ID.test(near) && !isNote(near) && !isDraft(near) ? near.toUpperCase() : near);
     const at = nearKey && (pos[nearKey] ?? shared(NOTES_KEY)?.[nearKey]);
     if (nearKey && !at) throw new Error(`${near} isn't on the board`);
@@ -523,7 +549,7 @@ export default class ProjectBoard extends View {
     if (cmd === "draft") {
       const key = addDraft(space);
       setShared(DRAFTS, { ...shared(DRAFTS), [key]: { ...shared(DRAFTS)[key], title: a, body: b ?? "" } });
-      setShared(POS_KEY, { ...pos, [key]: spot });
+      setPos(space, { ...pos, [key]: spot });
       return `Added draft card ${key}. The person makes it a Notion task from the board.`;
     }
     if (cmd !== "add") throw new Error(`Unknown command ${cmd}`);
@@ -534,8 +560,8 @@ export default class ProjectBoard extends View {
     let found = null;
     for (const config of await configsFor(space)) if ((found = await notion.find(config, key))) break;
     if (!found) throw new Error(`No task ${key} in the board's databases`);
-    // A spot it already has (positions are by task, not by space) stays.
-    if (!shared(POS_KEY)?.[key]) setShared(POS_KEY, { ...(shared(POS_KEY) ?? {}), [key]: spot });
+    // A spot it already has on this board stays.
+    if (!posOf(space)?.[key]) setPos(space, { ...posOf(space), [key]: spot });
     addToBoard(space, key);
     return `Added ${key} to the board.`;
   }
@@ -627,7 +653,7 @@ export default class ProjectBoard extends View {
 
   // Drops tasks removed from the board (here or from a card's menu, another copy) since they loaded.
   pruneRemoved() {
-    const removed = shared(REMOVED_KEY) ?? {};
+    const removed = shared(`${REMOVED_KEY}.${this.space}`) ?? {};
     if (this.tasks.some((t) => removed[t.key])) this.tasks = this.tasks.filter((t) => !removed[t.key]);
     for (const k of this.selected) if (removed[k]) this.selected.delete(k);
   }
@@ -639,7 +665,7 @@ export default class ProjectBoard extends View {
     return v_flex().size_full().p(4).text_size(13).bg(t.popover)
       .child(h_flex().id("menu-remove").h(30).px(10).rounded(6).items_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click(() => { closeOverlay(props().overlay); removeFromBoard(this.cardMenu); })
+        .on_click(() => { closeOverlay(props().overlay); removeFromBoard(this.space, this.cardMenu); })
         .child(div().flex_1().min_w(0).truncate().child(n > 1 ? `Remove ${n} from board` : "Remove from board")));
   }
 
@@ -796,18 +822,18 @@ export default class ProjectBoard extends View {
   // The card tool: a draft card where the board was pressed, open in the side panel to write in.
   addDraft(x, y, cx) {
     const key = addDraft(this.space);
-    setShared(POS_KEY, { ...(shared(POS_KEY) ?? {}), [key]: { x: Math.round(x), y: Math.round(y) } });
+    setPos(this.space, { ...posOf(this.space), [key]: { x: Math.round(x), y: Math.round(y) } });
     this.openSide(key, cx);
   }
 
   // A draft became a Notion task: its card's spot goes to the task (shown once the board reloads), and the side
   // panel shows the task.
   draftCreated(draft, key, cx) {
-    const pos = { ...(shared(POS_KEY) ?? {}) };
+    const pos = { ...posOf(this.space) };
     if (key && pos[draft]) pos[key] = pos[draft];
     if (key) addToBoard(shared(DRAFTS)?.[draft]?.space ?? this.space, key); // shown even if it doesn't match the board's query (and reloads it)
     delete pos[draft];
-    setShared(POS_KEY, pos);
+    setPos(this.space, pos);
     this.side = key ? { key, state: {} } : null;
     setShared(REV_KEY, Date.now()); // reload now
     cx.notify();
@@ -845,7 +871,7 @@ export default class ProjectBoard extends View {
           return cx.notify();
         }
         if (this.editing || !["backspace", "delete"].includes(e.keystroke) || !this.selected.size) return;
-        removeFromBoard([...this.selected]);
+        removeFromBoard(this.space, [...this.selected]);
         cx.notify();
       })
       // A press on the empty board starts a selection box.
@@ -1013,7 +1039,7 @@ export default class ProjectBoard extends View {
   setView(view, _phase, cx) {
     this.view = view;
     const rev = (this.viewRev = (this.viewRev ?? 0) + 1);
-    cx.timer.after(300, () => rev === this.viewRev && setShared(VIEW_KEY, this.view));
+    cx.timer.after(300, () => rev === this.viewRev && setShared(`${VIEW_KEY}.${this.space}`, this.view));
     cx.notify();
   }
 
@@ -1044,14 +1070,14 @@ export default class ProjectBoard extends View {
     }
     const keys = [key, ...Object.keys(group)];
     if (!wasSelected) this.selected = new Set();
-    const saved = { ...(shared(POS_KEY) ?? {}) };
+    const saved = { ...posOf(this.space) };
     const notes = { ...(shared(NOTES_KEY) ?? {}) };
     for (const k of keys) {
       const at = { x: Math.round(moved[k].x), y: Math.round(moved[k].y) };
       if (isNote(k)) notes[k] &&= { ...notes[k], ...at };
       else saved[k] = at;
     }
-    if (keys.some((k) => !isNote(k))) setShared(POS_KEY, saved);
+    if (keys.some((k) => !isNote(k))) setPos(this.space, saved);
     if (keys.some(isNote)) setShared(NOTES_KEY, notes);
     cx.notify();
   }
