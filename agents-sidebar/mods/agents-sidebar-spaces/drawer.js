@@ -21,8 +21,6 @@ export async function loadMods() {
 }
 export const modNames = () => [...MODS].sort();
 export const hasMod = (name) => MODS.has(name);
-// The right-click menu for a space or terminal: shepherdr-chat's when installed (more items), else Herdr's.
-export const menuMod = () => (hasMod("shepherdr-chat-menu") ? "shepherdr-chat-menu" : "menu");
 
 // The rail's width (agents-base.js RAIL) and the width below which the sidebar is the rail
 // (agents-sidebar-agents EXPANDED_MIN).

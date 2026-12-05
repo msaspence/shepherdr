@@ -2,7 +2,7 @@
 // Every space: drag a row to reorder, edit, close (asked first). New space and Edit open this mod
 // again on top, as a form (props { create: true } or { edit: <space id> }): name, project folder,
 // and for a new space its machine.
-// The project folder is shared "space.dirs" (also the space menu's Folder…): where new agents, chats
+// The project folder is shared "space.dirs": where new agents, chats
 // and board drafts in the space start, and what the Files and Changes panels show. Herdr can't change
 // a space's own folder after space.new, so the form sets that override and leaves the folder alone.
 
