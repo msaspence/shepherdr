@@ -126,6 +126,9 @@ export default class ProjectBoard extends View {
     const kept = (globalThis.projectBoardKept ??= { spaces: {}, heights: {}, cached: new Set(), checks: {} });
     this.heights = kept.heights; // measured, in board units
     this.widths = kept.widths ??= {}; // notes' measured widths, board units
+    // Sizes the arrows route around: a measurement's pixel rounding shifts with zoom, so they only follow one
+    // that moved by more than that (a line of text added, say), and the arrows hold still while zooming.
+    this.routeSizes = kept.routeSizes ??= {};
     this.view = { x: 0, y: 0, z: 1 }; // the space's own, once it's known (showSpace)
     this.tool = null; // "text": the next press on the board writes a note there
     this.editing = null; // { key, state }: the note being written
@@ -254,6 +257,17 @@ export default class ProjectBoard extends View {
 
   height(key) {
     return this.heights[key] ?? CARD_H;
+  }
+
+  // Records a card or note's measured screen size at zoom z. True when it changed.
+  measure(key, size, z, note) {
+    const w = size.width / z, h = size.height / z;
+    if (this.heights[key] === h && (!note || this.widths[key] === w)) return false;
+    this.heights[key] = h;
+    if (note) this.widths[key] = w;
+    const r = this.routeSizes[key], tol = Math.max(2, 4 / z);
+    if (!r || Math.abs(r.w - w) > tol || Math.abs(r.h - h) > tol) this.routeSizes[key] = { w, h };
+    return true;
   }
 
   // Remembers each task's last agent, so its card keeps a dashed ring once the agent's tab has closed (archiving
@@ -1138,9 +1152,7 @@ export default class ProjectBoard extends View {
       .when(dragging, (el) => el.shadow_lg())
       .map((el) => (dragging ? el.cursor_grabbing() : el.cursor_grab()))
       .on_size_change((size, cx) => {
-        if (this.heights[task.key] === size.height / z) return;
-        this.heights[task.key] = size.height / z;
-        cx.notify();
+        if (this.measure(task.key, size, z, false)) cx.notify();
       })
       // Right-clicking a selected card acts on the whole selection.
       .on_mouse_down("right", (_e, cx) => {
@@ -1237,10 +1249,7 @@ export default class ProjectBoard extends View {
     return h_flex().absolute().left(p.x).top(p.y).w(u(NOTE_W)).items_start().child(box.relative().left(0).top(0).flex_none().id(key).max_w(u(NOTE_W)).p(u(4)).rounded(u(4)).border_1().border_color(marked ? t.accent : t.canvas)
       .cursor_grab()
       .on_size_change((size, cx) => {
-        if (this.heights[key] === size.height / z && this.widths[key] === size.width / z) return;
-        this.heights[key] = size.height / z;
-        this.widths[key] = size.width / z;
-        cx.notify();
+        if (this.measure(key, size, z, true)) cx.notify();
       })
       .on_mouse_down("left", (e, cx) => this.press(key, e, cx))
       .on_click((e, cx) => e.click_count >= 2 && this.editNote(key, cx))
@@ -1256,10 +1265,7 @@ export default class ProjectBoard extends View {
       .bg(STICKY_BG).shadow_md().border(u(2)).border_color(marked || this.editing?.key === key ? STICKY_FG : STICKY_BG) // the accent is too faint on yellow
       .font_family(NOTE_FONT).text_size(u(STICKY_SIZE)).line_height(`${Math.round(u(STICKY_SIZE * 1.3))}px`).text_color(STICKY_FG)
       .on_size_change((size, cx) => {
-        if (this.heights[key] === size.height / z && this.widths[key] === size.width / z) return;
-        this.heights[key] = size.height / z;
-        this.widths[key] = size.width / z;
-        cx.notify();
+        if (this.measure(key, size, z, true)) cx.notify();
       });
     if (this.editing?.key === key)
       return box.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -1488,12 +1494,13 @@ export default class ProjectBoard extends View {
   // The arrow from blocker a to blocked b, routed around other cards and notes, between whichever sides suit
   // where the cards are (route.js), so dragging a card reroutes it. Board units; remembered until anything moves.
   arrowPath(world, a, b) {
-    const A = { ...world[a], w: CARD_W, h: this.height(a) }, B = { ...world[b], w: CARD_W, h: this.height(b) };
+    const rh = (k) => this.routeSizes[k]?.h ?? this.height(k), rw = (k) => this.routeSizes[k]?.w ?? this.width(k);
+    const A = { ...world[a], w: CARD_W, h: rh(a) }, B = { ...world[b], w: CARD_W, h: rh(b) };
     // Only what's near enough to matter to the route.
     const M = 400, x0 = Math.min(A.x, B.x) - M, x1 = Math.max(A.x, B.x) + CARD_W + M;
     const y0 = Math.min(A.y, B.y) - M, y1 = Math.max(A.y + A.h, B.y + B.h) + M;
     const others = Object.entries(world).filter(([k]) => k !== a && k !== b)
-      .map(([k, p]) => ({ x: p.x, y: p.y, w: this.width(k), h: this.height(k) }))
+      .map(([k, p]) => ({ x: p.x, y: p.y, w: isNote(k) ? rw(k) : CARD_W, h: rh(k) }))
       .filter((r) => r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0);
     const memo = (this.routes ??= new Map());
     const key = JSON.stringify([A, B, others]);
