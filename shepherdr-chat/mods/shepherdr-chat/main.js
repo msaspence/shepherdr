@@ -46,6 +46,8 @@ import { space } from "./space.js";
 import { branchChip, emptyState, footerControls, footerTier, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
 import { COMMENTS, Composer, FILE_COMMENTS, withComments } from "./composer.js";
+const PR_LOCAL = "agents-sidebar.pr-local"; // github-pr's local threads on PR comments: thread id -> { …, replies }
+const TASK_LOCAL = "project-board.task-local"; // project-board's local comments on a task's lines: id -> { task, text, replies }
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
 import { DialogCard } from "./dialogs.js";
 import { Debug } from "./debug.js";
@@ -574,14 +576,19 @@ export default class HerdrChat extends View {
     return this.place ? panes().find((p) => p.pane === this.place.pane) ?? null : null;
   }
 
-  // Code comments from the Changes and Files tabs for this chat's tab, sent with the next prompt.
+  // Code comments from the Changes and Files tabs for this chat's tab, sent with the next prompt. An embedded chat
+  // has no pane: its queue is keyed "chat:<chat id>" (project-board's task comments queue a draft's chat so).
+  queueKey() {
+    return this.myPane()?.tab ?? (this.embedded ? `chat:${this.chat}` : null);
+  }
+
   comments() {
-    const tab = this.myPane()?.tab;
+    const tab = this.queueKey();
     return (tab && shared(COMMENTS)?.[tab]) || [];
   }
 
   setComments(list) {
-    const tab = this.myPane()?.tab;
+    const tab = this.queueKey();
     if (tab) setShared(COMMENTS, { ...(shared(COMMENTS) ?? {}), [tab]: list });
   }
 
@@ -603,17 +610,37 @@ export default class HerdrChat extends View {
       splitReplies(it.text).forEach((p, j) => p.reply && add.set(`${it.id}:${j}`, { ...p.reply, at: it.ts ?? Date.now() }));
     }
     let changed = false;
-    const next = Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs, list.map((c) => {
-      const mine = [...add].filter(([k, r]) => r.id === c.id && !c.replies?.some((x) => x.key === k));
+    const withReplies = (c, id) => {
+      const mine = [...add].filter(([k, r]) => r.id === id && !c.replies?.some((x) => x.key === k));
       if (!mine.length) return c;
       changed = true;
       return { ...c, replies: [...(c.replies ?? []), ...mine.map(([key, r]) => ({ key, text: r.text, at: r.at }))] };
-    })]));
+    };
+    const next = Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs, list.map((c) => withReplies(c, c.id))]));
     if (changed) setShared(FILE_COMMENTS, next);
+    // PR comments' local threads (github-pr's PR_LOCAL), answered as id "pr-<thread id>".
+    changed = false;
+    const local = shared(PR_LOCAL) ?? {};
+    const nextLocal = Object.fromEntries(Object.entries(local).map(([k, th]) => [k, withReplies(th, `pr-${k}`)]));
+    if (changed) setShared(PR_LOCAL, nextLocal);
+    // Task lines' local comments (project-board's TASK_LOCAL), answered as id "task-<id>".
+    changed = false;
+    const task = shared(TASK_LOCAL) ?? {};
+    const nextTask = Object.fromEntries(Object.entries(task).map(([k, th]) => [k, withReplies(th, `task-${k}`)]));
+    if (changed) setShared(TASK_LOCAL, nextTask);
   }
 
-  // A code comment by id, from its file (for a reply's card): its absolute path as `path`.
+  // A code comment by id, from its file (for a reply's card): its absolute path as `path`. A PR comment's local
+  // thread ("pr-<thread id>"): `pr` set, its path as GitHub has it.
   commentOf(id) {
+    if (id.startsWith("pr-")) {
+      const th = (shared(PR_LOCAL) ?? {})[id.slice(3)];
+      return th ? { ...th, pr: true, path: th.path ?? "PR conversation" } : null;
+    }
+    if (id.startsWith("task-")) {
+      const th = (shared(TASK_LOCAL) ?? {})[id.slice(5)];
+      return th ? { ...th, pr: true, path: th.task } : null;
+    }
     for (const [abs, list] of Object.entries(shared(FILE_COMMENTS) ?? {})) {
       const c = list.find((x) => x.id === id);
       if (c) return { ...c, path: abs };

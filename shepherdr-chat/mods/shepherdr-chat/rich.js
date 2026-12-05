@@ -122,12 +122,12 @@ function replyCard(key, r, c) {
   const entry = (who, text, body) => v_flex().mt(4).pt(8).gap(2).border_t_1().border_color(t.border)
     .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).child(icon("corner-down-right", 11)).child(who))
     .child(div().text_color(t.foreground).child(body ?? text));
-  const lines = cm && (cm.start == null ? "Whole file"
+  const lines = cm && (cm.start == null ? (cm.pr ? null : "Whole file")
     : `${cm.end !== cm.start ? "Lines" : "Line"} ${cm.start === cm.end ? cm.start : `${cm.start}-${cm.end}`}${cm.old ? " (before the change)" : ""}`);
   return v_flex().min_w(0).px(12).pt(8).pb(12).gap(4).rounded(8).border_1().border_color(t.border).bg(t.chrome ?? t.surface)
     .text_size(12.5).line_height("20px")
     .child(h_flex().id(`${key}-head`).h(24).gap(8).items_center().text_size(11.5)
-      .when(Boolean(cm && c.revealComment), (e) => e.cursor_pointer().tooltip("Show in Changes").on_click(() => c.revealComment(cm)))
+      .when(Boolean(cm && !cm.pr && c.revealComment), (e) => e.cursor_pointer().tooltip("Show in Changes").on_click(() => c.revealComment(cm)))
       .child(icon("message-square", 12).text_color(cm?.resolved ? t.dim : t.accent))
       .child(div().flex_none().text_color(t.muted).child(cm ? cm.path.split("/").pop() : "Comment"))
       .when(Boolean(lines), (e) => e.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(lines))))

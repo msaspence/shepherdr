@@ -176,6 +176,7 @@ function attachmentBody(it, a, i, c) {
   const fix = Boolean(a.prompt);
   const gh = fix && a.url && /^https:\/\/github\.com\//.test(a.url);
   const label = a.kind === "pr-comment" ? a.url && "View the comment on GitHub"
+    : a.kind === "task-comment" ? a.url && "View the task in Notion"
     : fix ? (a.url && (gh ? "View the check on GitHub" : "View the check's details")) : "Show in Changes";
   const go = fix ? (a.url && ((_e, cx) => cx.open_url(a.url))) : c.revealComment && ((_e, cx) => c.revealComment(a, cx));
   // A fix prompt is plain lines (github-pr's fixPrompt): each its own paragraph, as markdown would join them.

@@ -249,7 +249,8 @@ export function commentCard(t, c, { w, ml = 0, bar = false, open = false }) {
         .when(canReply(c), (e) => e.child(textBtn("Reply"))).child(textBtn(resolveLabel(c)))))));
 }
 
-const linesLabel = (c) => c.start == null ? "Whole file"
+// `label`: a comment kept off a file says where it is itself (project-board's comments on a task's lines).
+const linesLabel = (c) => c.label ? c.label : c.start == null ? "Whole file"
   : `${c.end !== c.start ? "Lines" : "Line"} ${lineSpan(c.start, c.end)}${c.old ? " (before the change)" : ""}${c.outdated ? " (outdated)" : ""}`;
 
 // A resolved comment collapsed: one line, its lines, its first line of text, how many replies; a click opens it.

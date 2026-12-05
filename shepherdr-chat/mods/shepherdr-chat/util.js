@@ -192,9 +192,10 @@ export const commentWhere = (c) => c.start == null ? `${c.path} (whole file)`
 const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const unattr = (v) => v.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 // A PR comment (kind "pr-comment", github-pr's send-to-chat) goes in a <pr-comment> tag the same way: its prompt
-// points at the comment on GitHub, not its text, so the agent fetches the latest version.
-export const fixBlock = (f) => f.kind === "pr-comment"
-  ? `<pr-comment on="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</pr-comment>`
+// points at the comment on GitHub, not its text, so the agent fetches the latest version. A local comment on a
+// task's line (kind "task-comment", project-board's Task page) goes in a <task-comment> tag.
+export const fixBlock = (f) => f.kind === "pr-comment" || f.kind === "task-comment"
+  ? `<${f.kind} on="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</${f.kind}>`
   : `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
 
 // A code comment as the agent gets it: where, its id (for its reply), its text. A reply on a comment's thread
@@ -225,8 +226,8 @@ export function splitReplies(text = "") {
 // A sent message's own text, and the attachments withComments put after it.
 export function splitAttachments(text = "") {
   const fixes = [], comments = [];
-  let rest = text.replace(/\n*<(fix-request|pr-comment) (?:check|on)="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/\1>/g, (_m, tag, label, url, prompt) => {
-    fixes.push({ ...(tag === "pr-comment" && { kind: "pr-comment" }), label: unattr(label), url: url ? unattr(url) : null, prompt });
+  let rest = text.replace(/\n*<(fix-request|pr-comment|task-comment) (?:check|on)="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/\1>/g, (_m, tag, label, url, prompt) => {
+    fixes.push({ ...(tag !== "fix-request" && { kind: tag }), label: unattr(label), url: url ? unattr(url) : null, prompt });
     return "";
   });
   // The header may carry the reply instruction (COMMENT_NOTE) in brackets; each comment may carry its id ({#id}).
@@ -261,13 +262,13 @@ export function hov(el, key, style) {
 
 // open: true/false shows a chevron (a sent message's chip opens in place); undefined: none.
 export function attachmentChip(id, t, a, { onClick, onRemove, open } = {}) {
-  const fix = Boolean(a.prompt), prc = a.kind === "pr-comment";
+  const fix = Boolean(a.prompt), prc = a.kind === "pr-comment" || a.kind === "task-comment";
   return h_flex().id(id).flex_none().max_w(320).h(26).pl(8).pr(onRemove ? 6 : 8).gap(6).items_center().rounded(6).border_1().border_color(t.border)
     .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
     .when(Boolean(onClick), (el) => el.cursor_pointer().map((h) => hov(h, id, (s) => s.border_color(t.accent))).on_click(onClick))
     // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
     .child(icon(fix && !prc ? "wrench" : "message-square", 12))
-    .child(div().flex_none().text_color(t.accent).child(prc ? "PR comment" : fix ? "Fix" : `${a.reply || a.replyTo ? "Reply · " : ""}${commentWhere(a).split("/").pop()}`))
+    .child(div().flex_none().text_color(t.accent).child(prc ? (a.kind === "task-comment" ? "Task comment" : "PR comment") : fix ? "Fix" : `${a.reply || a.replyTo ? "Reply · " : ""}${commentWhere(a).split("/").pop()}`))
     .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
     .when(open != null, (el) => el.child(icon(open ? "chevron-up" : "chevron-down", 10)))
     .when(Boolean(onRemove), (el) => el.child(div().id(`${id}-x`).flex_none().cursor_pointer().rounded(4).map((h) => hov(h, `${id}-x`, (s) => s.text_color(t.foreground).bg(t.hover)))
