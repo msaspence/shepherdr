@@ -245,13 +245,13 @@ const chatState = (agent, pr, th) => {
 const sendToChat = (agent, pr, th, cx, submit) => { queue(chatTab(agent), chatItem(pr, th, submit)); cx.notify(); };
 // A thread's action (Reply, Resolve, Fix), outlined as the reply form's Cancel; `width` so a list row's click can be
 // placed. iconColor: the icon's, when not muted. off: shown but not pressable (dimmed).
-const act = (t, name, label, width, { iconColor = t.muted, off = false } = {}) => h_flex().w(width).h(26).px(8).gap(6).flex_none()
+const act = (t, name, label, width = null, { iconColor = t.muted, off = false } = {}) => h_flex().when(width != null, (e) => e.w(width)).h(26).px(8).gap(6).flex_none()
   .items_center().justify_center().rounded(6).border_1().border_color(t.border).when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
   .child(icon(name, off ? t.dim : iconColor, 12)).child(div().text_size(12).text_color(off ? t.dim : t.foreground).child(label));
 // The chat buttons, left to right, each [submit, label, icon]: Fix (attach and send) and Send to chat (attach only);
 // once queued, one dimmed Queued.
 const chatActs = (state) => (state === "queued" ? [[false, "Queued", "wrench"]] : [[true, "Fix", "wrench"], [false, "Send to chat", "message"]]);
-const chatAct = (t, state, [, label, name]) => act(t, name, label, actW(label), { iconColor: t.foreground, off: state === "queued" });
+const chatAct = (t, state, [, label, name], width = null) => act(t, name, label, width, { iconColor: t.foreground, off: state === "queued" });
 
 // A menu/list row.
 const entry = (t, id, onClick) => h_flex().id(id).min_h(28).px(6).gap(8).items_center().rounded(6)
@@ -482,14 +482,14 @@ const chatButtons = (t, id, agent, pr, th) => {
 function replyArea(t, store, pr, th, id, reveal, agent = null) {
   const r = store[th.id];
   const err = resolveErrors.get(th.id);
-  const replyBtn = (name, label, key, local) => act(t, name, label, actW(label)).id(`${key}-${id}`)
+  const replyBtn = (name, label, key, local) => act(t, name, label).id(`${key}-${id}`)
     .on_mouse_down("left", (e) => { pressedAt = e.bounds?.y ?? null; })
     .on_click((_e, cx) => { cx.stop_propagation(); if (reveal && pressedAt != null) reveal(pressedAt, FORM_H); startReply(store, pr, th, cx, local); });
   if (!r) return v_flex().pt(6).gap(4)
     .child(h_flex().gap(6).items_center().flex_wrap()
       .child(replyBtn("github", "Reply on PR", "reply", null))
       .when(Boolean(chatState(agent, pr, th)), (el) => el.child(replyBtn("message", "Reply locally", "reply-local", agent)))
-      .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th), actW(resolveLabel(th))).id(`resolve-${id}`)
+      .when(Boolean(th.threadId), (el) => el.child(act(t, "check", resolveLabel(th)).id(`resolve-${id}`)
         .on_click((_e, cx) => { cx.stop_propagation(); toggleResolved(th, cx); })))
       .children(chatButtons(t, `chat-${id}`, agent, pr, th)))
     .when(Boolean(err), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(err)));
@@ -505,9 +505,9 @@ function replyArea(t, store, pr, th, id, reveal, agent = null) {
 // list's left. They draw one card, as the PR tab's thread: its comments, then Reply and Resolve at its bottom left;
 // replying, the text box and Cancel / Reply at the right. w: the card's row width on screen; ml: its offset, to stay
 // on screen in a list scrolled sideways.
-// An action button's width: its padding, icon and gap, and its label at about 6.4px a character (12px Geist), so
-// it hugs its label and the click's x can be matched to it.
-const actW = (label) => Math.round(16 + 12 + 6 + label.length * 6.4);
+// An action button's width in a list row, where a click is placed by x: its padding, icon and gap, and its label at
+// about 6.4px a letter and 3px a space (12px Geist, as changes-shepherdr's btnW). Elsewhere buttons hug their label.
+const actW = (label) => Math.ceil(16 + 2 + 12 + 6 + label.replace(/ /g, "").length * 6.4 + (label.split(" ").length - 1) * 3);
 const CARD_PAD = 10, CARD_INNER = 12;
 // The reply form's buttons, as wide as their labels (12px text, 8px a side), like changes-shepherdr's comment form; the
 // same widths place their clicks.
