@@ -2967,16 +2967,17 @@ export default class HerdrChat extends View {
       .child(div().absolute().inset_0().rounded_full().bg(color).opacity(0.25))
       .child(div().absolute().inset(4).rounded_full().bg(darken(color, 0.45)).flex().items_center().justify_center()
         .child(icon(name, 14).text_color("#ffffff")));
-    // Joined to the composer above it (attached): no top border, square top corners.
+    // Joined to the composer above it (attached): no top border, square top corners, its border (focused or not).
+    // Plain until the agent is ready, then blue: the background, the stage and the button.
     return h_flex().w_full().px(12).py(10).gap(10).items_center().rounded_b(14).border_l_1().border_r_1().border_b_1()
-      .border_color(alpha(t.accent, 0.5)).bg(alpha(t.accent, 0.1))
+      .border_color(this.composer.focused ? alpha(t.accent, 0.55) : t.input).bg(ready ? alpha(t.accent, 0.1) : t.surface)
       .child(badge)
       .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(13).font_bold().text_color(t.accent).child("Discovery Mode"))
-        .child(div().truncate().text_size(12).text_color(ready ? t.foreground : t.muted).child(text)))
+        .child(div().truncate().text_size(13).line_height("16px").font_bold().text_color(t.foreground).child("Discovery Mode"))
+        .child(div().truncate().text_size(12).line_height("15px").text_color(ready ? t.accent : t.muted).child(text)))
       .child(h_flex().id("discovery-implement").flex_none().h(28).px(12).rounded(6).items_center().cursor_pointer().text_size(12.5)
         .map((e) => (ready ? e.bg(t.accent).text_color(t.background).font_semibold().hover((s) => s.opacity(0.9))
-          : e.border_1().border_color(alpha(t.accent, 0.5)).text_color(t.accent).hover((s) => s.bg(alpha(t.accent, 0.15)))))
+          : e.border_1().border_color(t.input).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))))
         .on_click(() => setShared("project-board.implement", { key: this.task, tab: this.myPane()?.tab, at: Date.now() }))
         .child("Make It So"));
   }
