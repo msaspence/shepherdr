@@ -1171,13 +1171,15 @@ function repairList(t, pr, s, sent = {}) {
     const seen = new Set();
     const children = requested.flatMap((r) => {
       const open = r.threads.filter((th) => !th.resolved && threadRoot(th));
-      if (!open.length) return r.url ? [{ id: `comment:${r.url}`, icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r),
+      if (!open.length) return r.url ? [{ id: `comment:${r.url}`, rabbit: isRabbit(r.login), icon: avatar(t, r.avatar, r.login, 16), label: `${r.login}: ${r.body ? snippet(r.body) : "Requested changes"}`, item: reviewItem(pr, r),
         go: { row: "reviews", exp: [`pr${pr.number}-rv-${r.login}`] } }] : [];
       // Its id (what's marked sent) holds the reviewer's latest review, so a new review lists it afresh: a thread
-      // sent before it isn't left showing in progress.
+      // sent before it isn't left showing in progress. A CodeRabbit thread's id also holds CodeRabbit's latest reply,
+      // so when it answers the agent the thread is listed afresh (and Auto fix carries the conversation on).
       return open.map((th) => {
-        const item = chatItem(pr, th, false), first = th.comments[0];
-        return { id: `${item.id}#${r.url}`, icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, item,
+        const item = chatItem(pr, th, false), first = th.comments[0], root = threadRoot(th);
+        const last = th.comments.filter((c) => c.url && !c.pending && isRabbit(c.login)).at(-1);
+        return { id: `${item.id}#${r.url}${last && last !== root ? `#${last.url}` : ""}`, rabbit: isRabbit(root.login), icon: avatar(t, first.avatar, first.login, 16), label: first.snippet, item,
           go: th.path ? { th } : { row: "comments", exp: [`pr${pr.number}-all-${th.id}`] } };
       });
     }).filter((x) => !seen.has(x.item.id) && seen.add(x.item.id));
@@ -1251,6 +1253,15 @@ function markSent(terminal, pairs) {
 const holdItem = (pr) => ({ id: `hold:${pr.url}`, label: `Hold the push for #${pr.number}'s checks`, url: pr.url,
   prompt: [`Don't push these fixes to PR #${pr.number} (${pr.url}) until every check on its currently pushed commit has reported: commit locally, then wait with \`gh pr checks ${pr.url} --watch\` (it returns once none are pending).`,
     "If more checks fail meanwhile, fix those too, then push everything together once."].join("\n") });
+// Sent by Auto fix alongside CodeRabbit's comments: the agent answers CodeRabbit on GitHub, fix or not, until it agrees
+// (its replies come back here as the thread listed afresh); what needs the person goes to them as a question.
+const rabbitItem = (pr) => ({ id: `rabbit:${pr.url}`, label: `Answer CodeRabbit on #${pr.number}`, url: pr.url,
+  prompt: [`CodeRabbit's comments here are on PR #${pr.number} (${pr.url}). Reply to CodeRabbit in each comment's own thread on GitHub (gh api repos/{owner}/{repo}/pulls/${pr.number}/comments/<comment id>/replies -f body=...), every time:`,
+    "- If you fixed it, say what you changed and in which commit.",
+    "- If you chose not to fix it, you must still reply: say why, with the evidence, and ask CodeRabbit to confirm. Don't resolve the thread yourself until CodeRabbit agrees.",
+    "- If CodeRabbit's latest reply accepts the fix or your reasoning, resolve the thread (gh api graphql, resolveReviewThread) and reply no further.",
+    "- If CodeRabbit pushes back, weigh its point again: fix it, or answer with more evidence. Its next reply comes back to you here.",
+    "If a comment needs a person's decision (a product or design choice, a trade-off, or a disagreement with CodeRabbit you can't settle), don't guess and don't reply to CodeRabbit on it: ask me with the AskUserQuestion tool, then act on my answer."].join("\n") });
 const AUTO_UI = "agents-sidebar.context-panel-ui"; // the context panel's per-agent UI: terminal -> { mods: { [mod]: prefs } }
 function autoFixAll(cx) {
   const ui = shared(AUTO_UI) ?? {}, seen = new Set();
@@ -1266,7 +1277,7 @@ function autoFixAll(cx) {
       if (!pr.sha) continue;
       const fresh = list.flatMap(leaves).filter((x) => !sentState(p.terminal, pr, x.id, sent));
       if (!fresh.length) continue;
-      items.push(...fresh.map((x) => x.item), holdItem(pr));
+      items.push(...fresh.map((x) => x.item), ...(fresh.some((x) => x.rabbit) ? [rabbitItem(pr)] : []), holdItem(pr));
       keys.push(...fresh.map((x) => [sentKey(pr, x.id), pr.sha]));
     }
     if (!items.length) continue;
