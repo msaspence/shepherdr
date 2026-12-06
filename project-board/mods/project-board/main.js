@@ -109,8 +109,9 @@ class SidePanel extends View {
     this.key = props.key;
     this.space = props.space;
     this.closable = props.closable; // the board's side panel: its close button (the board's) sits at the heading's left
-    this.state = {};
-    this.scroll = ScrollHandle.new();
+    // Given by the board, so a space's open page keeps its sub-task path and scroll when the view is made again.
+    this.state = props.state ?? {};
+    this.scroll = props.scroll ?? ScrollHandle.new();
     const sig = () => (isDraft(this.key) ? draftSig(this.key) : taskSig(shownKey(this.state, this.key)));
     cx.timer.every(1000, (cx) => { if (sig() !== this.sig) cx.notify(); });
     this.sig = null;
@@ -242,6 +243,9 @@ export default class ProjectBoard extends View {
   syncSpace() {
     const space = spaces().find((s) => s.active);
     if (space?.id === this.space) return false;
+    // The other space's side panel goes; this one's comes back on the next load (restoreSide needs a cx).
+    if (this.side) (this.staleSides ??= []).push(this.side);
+    this.side = null;
     Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, selected: new Set(), loading: false, ...globalThis.projectBoardKept.spaces[space?.id] });
     this.showSpace(space?.id);
     return true;
@@ -249,6 +253,7 @@ export default class ProjectBoard extends View {
 
   load(cx) {
     this.syncSpace();
+    if (this.sideFor !== this.space && !checking()) this.restoreSide(cx);
     const space = spaces().find((s) => s.active);
     // One load per space at a time: another space's load doesn't hold up this one. A Notion request can hang with
     // no timeout (fetch has none here), which would block every later load; one older than 90s is given up on.
@@ -1058,11 +1063,24 @@ export default class ProjectBoard extends View {
     this.showSide(key, cx);
   }
 
-  // Puts task (or draft) key in the side panel, null closes it. Its own view, made afresh for each key.
+  // Puts task (or draft) key in the side panel, null closes it. Its own view, made afresh for each key. What each
+  // space has open (with its page's state and scroll) is kept, so switching away and back reopens it as it was.
   showSide(key, cx) {
     if (key && this.picker) this.closePicker(cx, true);
+    const kept = (globalThis.projectBoardKept.side ??= {});
+    if (key && kept[this.space]?.key !== key) kept[this.space] = { key, state: {}, scroll: ScrollHandle.new() };
+    if (!key) delete kept[this.space];
+    this.restoreSide(cx);
+  }
+
+  // The side panel this space had open, if any.
+  restoreSide(cx) {
     this.side?.view.release();
-    this.side = key ? { key, view: cx.new(SidePanel, { key, space: this.space, closable: true }) } : null;
+    for (const old of this.staleSides ?? []) old.view.release();
+    this.staleSides = [];
+    const k = globalThis.projectBoardKept.side?.[this.space];
+    this.side = k ? { key: k.key, view: cx.new(SidePanel, { key: k.key, space: this.space, closable: true, state: k.state, scroll: k.scroll }) } : null;
+    this.sideFor = this.space;
     cx.notify();
   }
 
