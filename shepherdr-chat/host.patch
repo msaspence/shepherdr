@@ -285,7 +285,7 @@
 +  // its result: the last reply goes to that agent with hc send (a report card in a chat). Only the parent's
 +  // messages report: one typed into this terminal comes from hc, an envelope's from ("t7 name") or, without one
 +  // (hc run's task), the parent. The person writes in the chat, not here, and a sub-agent's own report reaching
-+  // its parent doesn't report back (that would loop).
++  // its parent doesn't report back (that would loop). Nor does a standalone agent (claude-standalone, HERDR_CHAT_STANDALONE).
 +  let reportTo = null;
 +  const showState = chat.onTerminalState;
 +  chat.onTerminalState = (s, m) => {
@@ -301,7 +301,7 @@
 +  };
    term.onSubmit = (text, from) => {
 +    const by = from?.split(" ")[0] ?? sub.parent;
-+    if (sub.parent && by === sub.parent) reportTo = by;
++    if (sub.parent && by === sub.parent && !process.env.HERDR_CHAT_STANDALONE) reportTo = by;
 +    // Another agent's message (an hc envelope's from) says so: the agent sees only the text, so it took one for the
 +    // person's. A report is headed already; the parent's own messages get their answer back by themselves.
 +    if (from && !/^\[Report from /.test(text)) text = by === sub.parent
@@ -325,7 +325,7 @@
      case "tui-session": {
 --- a/bin/herdr-chat-subagent
 +++ b/bin/herdr-chat-subagent
-@@ -12,7 +12,7 @@
+@@ -12,7 +12,8 @@
  done
  root="$(cd "$(dirname "$self")/.." && pwd)"
  if [ -z "${HERDR_CHAT_NODE:-}" ]; then
@@ -333,4 +333,5 @@
 +  cfg="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/shepherdr-chat/config.json" # local edit: was mods/chat (shepherdr-chat fork)
    HERDR_CHAT_NODE=$(sed -n 's/.*"node": *"\([^"]*\)".*/\1/p' "$cfg" 2>/dev/null | head -1)
  fi
++[ "${1:-}" = "--standalone" ] && { shift; export HERDR_CHAT_STANDALONE=1; } # local edit: claude-standalone, its turns don't report back
  main="$root/host/main.js"; [ -f "$main" ] || main="$root/host/main.ts"  # a release's build, else a clone's source
