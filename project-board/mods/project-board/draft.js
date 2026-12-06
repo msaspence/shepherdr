@@ -74,48 +74,6 @@ async function brief(vars) {
   return text.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
 }
 
-// What the agent may use: reading tools, its spec file, git's and gh's reading commands, task.sh, and every MCP server
-// a normal agent has, whole (`claude mcp list`, kept: see servers; each allowed by server, as allow rules take no
-// wildcard across servers).
-// dontAsk refuses everything else, other writes included. CONNECTORS: the read-only tools allowed when the list fails.
-const CONNECTORS = {
-  Notion: ["notion-search", "notion-fetch", "notion-query-data-sources", "notion-query-multiple-data-sources", "notion-get-comments",
-    "notion-list-page-backlinks", "notion-get-users", "notion-get-teams", "notion-query-meeting-notes", "notion-connector-search"],
-  Slack: ["slack_search_public_and_private", "slack_search_public", "slack_read_thread", "slack_read_channel", "slack_search_channels",
-    "slack_search_users", "slack_read_user_profile", "slack_read_canvas"],
-  Google_Drive: ["search_files", "read_file_content", "get_file_metadata"],
-  Meetings: ["list_meetings", "get_meeting", "get_meeting_transcript"],
-};
-const READS = ["git log", "git show", "git blame", "git grep", "gh pr list", "gh pr view", "gh issue list", "gh issue view"];
-const allowed = (file, servers) => ["Read", "Grep", "Glob", "WebSearch", "WebFetch", `Write(/${file})`, `Edit(/${file})`, `Bash(${TASK_SH()}:*)`, `Bash(${BOARD_SH()}:*)`,
-  ...READS.map((c) => `Bash(${c}:*)`),
-  ...(servers?.length ? servers.map((s) => `mcp__${s}`)
-    : Object.entries(CONNECTORS).flatMap(([server, tools]) => tools.map((tool) => `mcp__claude_ai_${server}__${tool}`)))];
-
-// The MCP servers' tool-name prefixes ("claude.ai Notion" -> claude_ai_Notion, "plugin:postman:postman" ->
-// plugin_postman_postman), from `claude mcp list` (a few seconds: it checks each). Null when it fails.
-export const mcpServers = (out) => [...out.matchAll(/^(.+?): \S.* - [✔!✘]/gm)].map((m) => m[1].replace(/[^\w-]/g, "_"));
-async function listServers(claude, cwd) {
-  try {
-    const r = await exec(claude ?? "claude", ["mcp", "list"], { cwd, timeout: 30_000 });
-    return r.code === 0 ? mcpServers(r.stdout) : null;
-  } catch { return null; }
-}
-// The list is kept (by folder: a project can add servers), so a host starts without waiting on those checks: the
-// last list now, a fresh one fetched in the background for next time. Only the first start in a folder waits.
-const SERVERS_FILE = () => `${appHome()}/data/project-board/mcp-servers.json`;
-async function servers(claude, cwd) {
-  let kept = {};
-  try { kept = JSON.parse((await readTextFile(SERVERS_FILE())) ?? "{}"); } catch {}
-  const refresh = listServers(claude, cwd).then(async (list) => {
-    if (!list) return null;
-    const next = { ...kept, [cwd]: list };
-    await exec("sh", ["-c", 'mkdir -p "$(dirname "$2")" && printf "%s" "$1" > "$2"', "sh", JSON.stringify(next), SERVERS_FILE()]).catch(() => {});
-    return list;
-  });
-  return kept[cwd] ?? (await refresh);
-}
-
 // An implementation agent's extra Claude arguments (main.js startAgent, as shepherdr-chat's props.agentArgs): what
 // the drafting agent has that a normal agent lacks, the board tool (outside the sandbox, as openAgent runs it). A
 // normal agent already has every MCP server, the code and the web; its task it reads and changes with Notion's tools.
@@ -163,7 +121,6 @@ async function openAgent(key) {
   const pane = host && agents().find((a) => a.address === host.address)?.pane;
   if (pane) return herdrRun("pane.focus", { pane });
   if (host) await hc(["kill", host.address]); // an older draft's host, with no pane (the side panel drew its chat)
-  const cfg = JSON.parse((await readTextFile(`${appHome()}/mods/shepherdr-chat/config.json`)) ?? "null");
   const { config, token, schema, people } = await target(d.space);
   const me = people.find((u) => u.id === config.assignee)?.name;
   const page = await notion(token, `pages/${d.page}`);
@@ -173,20 +130,12 @@ async function openAgent(key) {
   // The card, framed so it isn't read as the work to do.
   const card = `Spec out ${d.task} from this card. Dig through everything you can reach first and draft the whole thing, then take me through what's left.\n\nTitle: ${d.title || "(none)"}\n\n${d.body || "(no description)"}`;
   const name = `${d.task} ${d.title}`;
-  // The project's code, kept from its writes. Not when it fell back to the home folder: its spec file is in there.
-  const code = chat.cwd !== home() ? chat.cwd.replace(/\/+$/, "") : null;
   herdrRun("tab.new", { name: name.length > 32 ? name.slice(0, 31) + "…" : name, space: d.space, mod: "shepherdr-chat",
     props: { chat: chat.id, provider: "claude", task: d.task, cwd: chat.cwd, readOnly: true, ...(ran ? {} : { text: card }),
-      // It writes a spec, not the work. It starts in dontAsk: reading tools only (allowed), everything else refused
-      // rather than asked. The person can switch it to auto to let it explore (run things, write scratch files, use
-      // MCP writes), but never onto the code: deny rules keep Write/Edit off the project folder and the sandbox keeps
-      // Bash off it, in every mode. The host's own --permission-mode comes first; the last one counts.
-      agentArgs: ["--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file, await servers(cfg?.claude, chat.cwd)),
-        ...(code ? ["--disallowedTools", `Write(/${code}/**)`, `Edit(/${code}/**)`, `NotebookEdit(/${code}/**)`] : []),
-        // Outside Claude Code's sandbox, if it has one on: task.sh writes its request in Herdr's data, gh reaches GitHub.
-        // Nothing else leaves it (allowUnsandboxedCommands), so its Bash can't write the code either.
-        "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"],
-          ...(code ? { enabled: true, allowUnsandboxedCommands: false, filesystem: { denyWrite: [code] } } : {}) } }),
+      // It has a normal agent's tools and the host's permission mode: the brief, not tool limits, keeps it on the spec
+      // (temporary debug code in the project only to explore, reverted). task.sh and board.sh write in Herdr's data, so
+      // they run outside Claude Code's sandbox if it has one on.
+      agentArgs: ["--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`] } }),
         "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), board: BOARD_SH(), source: config.projects[0], cwd: chat.cwd,
           fields: describeFields(schema, people), today: new Date().toISOString().slice(0, 10),
           me: me ? `Leave the people fields out to assign it to ${me}, who is the person you're talking to.` : "" })] },
@@ -490,8 +439,6 @@ export function draftPage(ctx) {
 
 // Run under `herdr-app check`.
 export function check() {
-  const sv = mcpServers("Checking MCP server health…\n\nclaude.ai Google Drive: https://x/mcp - ✔ Connected\nplugin:postman:postman: https://y (HTTP) - ! Needs authentication\nchrome-devtools: /bin/npx -y a@1 - ✘ Failed\n").join("|");
-  if (sv !== "claude_ai_Google_Drive|plugin_postman_postman|chrome-devtools") throw new Error(`draft mcpServers is wrong: ${sv}`);
   const people = [{ id: "u1", name: "Ann Lee" }];
   if (propValue({ type: "people" }, ["ann lee"], people)?.people[0].id !== "u1" || propValue({ type: "people" }, "Bob", people) !== null) throw new Error("draft people value is wrong");
   if (propValue({ type: "multi_select" }, "x")?.multi_select[0].name !== "x" || propValue({ type: "date" }, "soon") !== null || propValue({ type: "number" }, "3")?.number !== 3) throw new Error("draft propValue is wrong");

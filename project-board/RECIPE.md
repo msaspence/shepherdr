@@ -85,16 +85,13 @@ shows for any task, editable as ever.
 The chat is a full shepherdr-chat, its view embedded as subagents-shepherdr embeds it (its `.js` copied into
 `chat-<checksum>/`, git-ignored). Its host is shepherdr-chat's, started with `hc run --no-parent` and no pane, labelled
 `herdr-chat.role=draft` (so shepherdr-chat's orphan sweep leaves it be) and `project-board.draft=<key>`, so it isn't in
-the agents list. Claude Code runs in the space's folder in `dontAsk` mode: everything not allowed is refused, writes included. It's
-allowed Read, Grep, Glob, WebSearch, WebFetch, git's and gh's reading commands, every MCP server a normal agent has, whole
-(`claude mcp list`, which takes seconds as it checks each, so the last list is kept per folder in
-`data/project-board/mcp-servers.json` and refreshed in the background as a host starts; each allowed by server name; if that fails, the connectors' reading tools in
-`CONNECTORS`), Write/Edit of its spec file and
-`task.sh` (the last and gh outside Claude Code's sandbox, via `--settings`). Its brief is `brief.md`, `{{placeholders}}`
+the agents list. Claude Code runs in the space's folder with a normal agent's tools and the host's permission mode;
+`task.sh` and `board.sh` run outside Claude Code's sandbox (via `--settings`). Nothing stops it writing the code: the
+brief does, allowing only temporary debug code to explore, reverted before it moves on. Its brief is `brief.md`, `{{placeholders}}`
 filled in. It's built on GitHub's Spec Kit (specify, clarify), Kiro's requirements phase and BMAD's product owner agent:
 gather from every source first, classify (bug, feature, improvement, refactor, spike), draft the whole spec with no TBDs
 (gaps as typed `Assumption:` / `Open question:` / `Source conflict:` lines, answers as dated `Decision:` lines), critique
-it (testability, contradictions, a pre-mortem), then ask one question at a time, ordered by impact and uncertainty,
+it (testability, contradictions, a pre-mortem), then ask one question at a time (AskUserQuestion), ordered by impact and uncertainty,
 with options and a recommendation, writing each answer back, until the bar is met.
 
 The agent works on the task's spec as JSON in `data/project-board/drafts/<key>.json` through `task.sh <get|save>
