@@ -692,9 +692,9 @@ function relatedPage(ctx, e, id) {
 const LISTED = [/^sub-?tasks$/i, /^blocked by$/i, /^(is )?blocking$/i];
 const listedRank = (name, p) => (p.type === "relation" ? LISTED.findIndex((re) => re.test(name)) : -1);
 
-// Each listed relation that has pages, as a list.
+// Each listed relation that has pages, as a list; Sub-tasks always, so one can be added.
 function relationLists(ctx, e) {
-  const lists = Object.entries(e.page.properties).filter(([name, p]) => listedRank(name, p) >= 0 && p.relation.length)
+  const lists = Object.entries(e.page.properties).filter(([name, p]) => listedRank(name, p) >= 0 && (p.relation.length || listedRank(name, p) === 0))
     .sort((a, b) => listedRank(...a) - listedRank(...b));
   return v_flex().gap(12).children(lists.map(([name, p]) => relationList(ctx, e, name, p.relation.map((r) => r.id))));
 }
@@ -715,8 +715,92 @@ function relationList(ctx, e, name, ids) {
   };
   return v_flex().gap(2)
     .child(h_flex().px(4).pb(2).gap(6).items_center().text_size(12.5).text_color(t.muted).child(name)
-      .child(div().px(6).rounded_full().bg(t.raised).text_size(11.5).text_color(t.foreground).child(String(ids.length))))
+      .child(div().px(6).rounded_full().bg(t.raised).text_size(11.5).text_color(t.foreground).child(String(ids.length)))
+      .when(listedRank(name, e.page.properties[name]) === 0, (el) => el.child(div().flex_1()).child(subtaskAdder(ctx, e, name))))
     .children(ids.map(row));
+}
+
+// Every page id in a relation: a page object lists only 25 (has_more past that), the rest are paged from its endpoint.
+async function relationIds(e, p) {
+  if (!p.has_more) return p.relation.map((r) => r.id);
+  const ids = [];
+  for (let cursor; ;) {
+    const json = await notion(e.token, `pages/${e.page.id}/properties/${p.id}?page_size=100${cursor ? `&start_cursor=${cursor}` : ""}`);
+    ids.push(...json.results.map((r) => r.relation.id));
+    if (!json.has_more) return ids;
+    cursor = json.next_cursor;
+  }
+}
+
+// "+" by Sub-tasks: a search of all tasks (as the attach dialog's); the one picked becomes a sub-task.
+function subtaskAdder(ctx, e, name) {
+  const { t, state } = ctx;
+  const id = "add-subtask";
+  const open = state.open === id;
+  const s = open ? state.subAdd : null;
+  const close = () => {
+    const q = state.subAdd?.query;
+    state.subAdd = null;
+    if (q) Promise.resolve().then(() => q.release());
+  };
+  const search = (cx, delay) => {
+    const me = state.subAdd;
+    const seq = ++me.seq;
+    cx.spawn(async (cx) => {
+      if (delay) await cx.sleep(delay);
+      if (seq !== me.seq) return;
+      let tasks;
+      try {
+        const config = (await configsFor(found(ctx).space))[0];
+        tasks = config ? await provider.search(config, me.query.value().trim()) : [];
+      } catch (err) { tasks = []; me.error = String(err?.message ?? err); }
+      if (seq !== me.seq) return;
+      me.tasks = tasks;
+      cx.notify();
+    });
+  };
+  const pick = (task, cx) => {
+    const p = e.page.properties[name];
+    state.open = null;
+    close();
+    related.set(task.id, { key: task.key, title: task.title, task });
+    save(e, cx, async () => {
+      const ids = await relationIds(e, p);
+      if (ids.includes(task.id)) return;
+      e.page = await notion(e.token, `pages/${e.page.id}`, { properties: { [name]: { relation: [...ids, task.id].map((id) => ({ id })) } } }, "PATCH");
+      e.task = toTask(e.page);
+      setShared(REV_KEY, Date.now()); // a root board shows the new sub-task
+    });
+    p.relation = [...p.relation, { id: task.id }]; // shown until Notion answers
+  };
+  const have = new Set([e.page.id, ...e.page.properties[name].relation.map((r) => r.id)]);
+  const tasks = (s?.tasks ?? []).filter((task) => !have.has(task.id));
+  return Popover.new(id).anchor("top_right").open(open)
+    .on_open_change((open, cx) => {
+      close();
+      state.open = open ? id : null;
+      if (open) {
+        const query = InputState.new({ placeholder: "Search tasks, or an ID (OI-42)" });
+        state.subAdd = { query, tasks: null, error: null, seq: 0 };
+        query.on("change", (_e, cx) => search(cx, 250));
+        query.focus();
+        search(cx, 0);
+      }
+      cx.notify();
+    })
+    .trigger(div().id(`${id}-button`).size(20).flex().items_center().justify_center().rounded(4).cursor_pointer().hover((st) => st.bg(t.hover))
+      .child(svg("mods/project-board/icons/plus.svg").size(13).text_color(t.muted)))
+    .content(!s ? div() : div().pt(4).child(v_flex().w(320).p(6).gap(4).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+      .child(Input.new(s.query).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5))
+      .child(v_flex().id(`${id}-list`).max_h(280).gap(1).overflow_y_scrollbar()
+        .when(!s.tasks, (el) => el.child(spinning(t, "Loading tasks…")))
+        .when(Boolean(s.error), (el) => el.child(msg(t, s.error, t.blocked)))
+        .when(Boolean(s.tasks) && !tasks.length && !s.error, (el) => el.child(msg(t, "No tasks match")))
+        .children(tasks.map((task, i) => h_flex().id(`${id}-${i}`).h(30).px(6).gap(8).items_center().rounded(6).cursor_pointer()
+          .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { pick(task, cx); cx.notify(); })
+          .child(div().flex_none().child(pageIcon(ctx, task.icon, 14)))
+          .child(div().flex_none().text_size(12).text_color(t.dim).child(task.key))
+          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(task.title)))))));
 }
 
 // The view's path, "OI-1 › OI-2 › OI-3": each task before the last goes back to it. size: the text's.
