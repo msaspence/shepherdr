@@ -8,6 +8,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 
+import { focusAgent } from "./agents-base.js";
 import { forgetArchived, keepArchived } from "./archived.js";
 
 const MOD = "agents-sidebar-agents";
@@ -48,6 +49,7 @@ async function endTab(arch) {
   // Closing a space's last tab closes the space: that one is only put away.
   if (tabs.some((t) => t.id !== arch.tab && !t.settled)) run("tab.close", { id: arch.tab, confirmed: true });
   else run("tab.settle", { id: arch.tab });
+  if (arch.next && panes().some((p) => p.tab === arch.next.tab)) focusAgent(arch.next);
   if (!pids.length) return;
   await exec("sleep", ["2"]).catch(() => {});
   await exec("kill", ["-KILL", ...pids]).catch(() => {}); // whatever ignored the TERM; the gone ones just error
@@ -90,7 +92,8 @@ export async function undoArchive() {
     props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: rec.provider, ...(rec.cwd ? { cwd: rec.cwd } : {}), session: rec.session },
   });
 }
-export async function openArchive(a) {
+// order: the sidebar's rows. The row below (else above) is selected once the tab has gone, not whatever tab herdr picks.
+export async function openArchive(a, order = []) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
   try {
@@ -98,7 +101,10 @@ export async function openArchive(a) {
     const terminal = panes().find((p) => p.pane === a.pane)?.terminal ?? null;
     const terminals = panes().filter((p) => p.tab === a.tab && p.terminal).map((p) => p.terminal);
     const on = spaces().find((s) => s.id === a.space)?.machine ?? null;
-    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal, terminals, on };
+    const i = order.findIndex((x) => x.address === a.address);
+    const pick = (x) => x.tab !== a.tab && !x.pending;
+    const next = order.slice(i + 1).find(pick) ?? order.slice(0, Math.max(i, 0)).reverse().find(pick);
+    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal, terminals, on, next: next && { tab: next.tab, pane: next.pane } };
     arch.session = await sessionOf(arch).catch(() => null);
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);

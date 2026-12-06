@@ -252,7 +252,7 @@ export default class SideAgents extends Agents {
         else if (c === "archive") {
           const f = focused();
           const a = this.order?.find((x) => f?.terminal && x.address === f.agent) ?? this.order?.find((x) => x.tab === f?.tab);
-          if (!inDrawer && a && !a.pending) openArchive(a);
+          if (!inDrawer && a && !a.pending) openArchive(a, this.order);
         }
         else if (c.startsWith("peek:")) this.peek(c.slice(5));
         // row:<json>: an item of a row's right-click menu (rowMenu): rename in the copy the menu was opened from,
@@ -263,7 +263,7 @@ export default class SideAgents extends Agents {
           if (!a) continue;
           if (action === "rename") { if (from === (inDrawer ? "drawer" : "main")) this.startRename(a, name, cx); }
           else if (inDrawer) continue;
-          else if (action === "archive") openArchive(a);
+          else if (action === "archive") openArchive(a, this.order);
           else if (action === "pin") run("terminal.pin", { terminal: a.address, pinned: !a.pinned });
           else if (action === "spin") spinOut(a, name);
         }
