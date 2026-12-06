@@ -329,7 +329,8 @@ export class Composer {
       .tooltip(stop ? `Stop (Esc${stopKey ? ` · ${stopKey}` : ""})` : working ? "Steer (Enter)" : "Send (Enter)")
       .on_click((_e, cx) => c.action(stop ? "herdrchat_stop" : "herdrchat_enter", cx))
       .child(icon(stop ? "square" : "arrow-up", stop ? 11 : 15));
-    return v_flex().w_full().rounded(14).border_1().border_color(this.focused ? alpha(t.accent, 0.55) : t.input).bg(t.surface)
+    // Local edit: c.attached: something sits under it (the Discovery Mode box), joined by square bottom corners.
+    return v_flex().w_full().map((e) => (c.attached ? e.rounded_t(14) : e.rounded(14))).border_1().border_color(this.focused ? alpha(t.accent, 0.55) : t.input).bg(t.surface)
       .when(this.focused, (e) => e.shadow_sm())
       .child(wrap)
       .when(chips.length > 0, (e) => e.child(h_flex().px(12).pb(6).gap(6).flex_wrap().children(chips)))

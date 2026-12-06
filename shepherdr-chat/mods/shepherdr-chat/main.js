@@ -55,7 +55,7 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
-import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, splitReplies, tildePath, typedText, unwrapHc } from "./util.js";
+import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, splitReplies, tildePath, typedText, unwrapHc } from "./util.js";
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -2955,17 +2955,30 @@ export default class HerdrChat extends View {
     const st = this.readOnly && this.task && shared("project-board.draft-status")?.[this.task];
     if (!st) return null;
     const ready = st.stage === "ready";
-    const text = { explore: "Exploring existing code and behaviour", draft: "Drafting the spec", ready: "Ready for implementation",
-      questions: `${plural(st.n, "question")} ${st.n === 1 ? "needs a decision" : "need decisions"}` }[st.stage] ?? "Starting discovery";
-    return h_flex().w_full().px(14).py(10).gap(12).items_center().rounded(10).border_1().border_color(alpha(t.accent, 0.5)).bg(alpha(t.accent, 0.1))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(13).font_semibold().text_color(t.accent).child("Discovery Mode"))
+    // [icon, badge colour, text]
+    const [name, color, text] = {
+      explore: ["search", t.accent, "Exploring existing code and behaviour"],
+      draft: ["pencil", t.accent, "Drafting the spec"],
+      questions: ["help", t.ansi3, `${plural(st.n, "question")} ${st.n === 1 ? "needs a decision" : "need decisions"}`],
+      ready: ["check", t.ansi2, "Ready for implementation"],
+    }[st.stage] ?? ["sparkles", t.accent, "Starting discovery"];
+    // As github-pr's status badge: a pale ring round a darker solid circle with a white icon.
+    const badge = div().relative().size(32).flex_none()
+      .child(div().absolute().inset_0().rounded_full().bg(color).opacity(0.25))
+      .child(div().absolute().inset(4).rounded_full().bg(darken(color, 0.45)).flex().items_center().justify_center()
+        .child(icon(name, 14).text_color("#ffffff")));
+    // Joined to the composer above it (attached): no top border, square top corners.
+    return h_flex().w_full().px(12).py(10).gap(10).items_center().rounded_b(14).border_l_1().border_r_1().border_b_1()
+      .border_color(alpha(t.accent, 0.5)).bg(alpha(t.accent, 0.1))
+      .child(badge)
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(13).font_bold().text_color(t.accent).child("Discovery Mode"))
         .child(div().truncate().text_size(12).text_color(ready ? t.foreground : t.muted).child(text)))
       .child(h_flex().id("discovery-implement").flex_none().h(28).px(12).rounded(6).items_center().cursor_pointer().text_size(12.5)
         .map((e) => (ready ? e.bg(t.accent).text_color(t.background).font_semibold().hover((s) => s.opacity(0.9))
           : e.border_1().border_color(alpha(t.accent, 0.5)).text_color(t.accent).hover((s) => s.bg(alpha(t.accent, 0.15)))))
         .on_click(() => setShared("project-board.implement", { key: this.task, tab: this.myPane()?.tab, at: Date.now() }))
-        .child("Move to implementation"));
+        .child("Make It So"));
   }
 
   renderChat(cx) {
@@ -3024,7 +3037,8 @@ export default class HerdrChat extends View {
     const hintText = this.flashText?.text ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels") : working
       ? [sendKey && `${sendKey} ${s.capabilities?.steer === false ? "queues" : "steers"}`, followKey && `${followKey} after this run`, "Esc stops"].filter(Boolean).join(" · ")
       : this.composer.focused && !this.composer.value ? [sendKey && `${sendKey} sends`, "Shift+Enter new line", "/ commands", "@ files", this.peekMode && "Esc closes"].filter(Boolean).join(" · ") : null);
-    const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, action: (a, cx) => this.action(a, cx),
+    const discovery = this.discoveryBox(t);
+    const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, attached: Boolean(discovery), action: (a, cx) => this.action(a, cx),
       comments: this.comments(),
       // Its file and line in the context panel's Changes tab (changes-shepherdr, through its registry).
       revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
@@ -3053,8 +3067,8 @@ export default class HerdrChat extends View {
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
       .children(trays)
-      .child(composer)
-      .children([widgetTray(this, below, t), this.discoveryBox(t)].filter(Boolean))
+      .child(v_flex().w_full().child(composer).children(discovery ? [discovery] : []))
+      .children([widgetTray(this, below, t)].filter(Boolean))
       // The hint line, and the branch at its right end.
       .child(h_flex().h(16).px(6).gap(10).items_center()
         .child(div().flex_1().min_w(0).text_size(11).truncate().text_color(this.flashText ? t.blocked : t.dim).child(hintText ?? ""))

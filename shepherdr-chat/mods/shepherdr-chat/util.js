@@ -55,6 +55,14 @@ export function alpha(color, a) {
   return color.slice(0, 7) + Math.round(Math.max(0, Math.min(1, a * base)) * 255).toString(16).padStart(2, "0");
 }
 
+// "#rrggbb" darkened by `amount` (0..1); anything else as given. As github-pr's.
+export function darken(color, amount) {
+  const m = /^#([0-9a-f]{6})/i.exec(color ?? "");
+  if (!m) return color;
+  const n = parseInt(m[1], 16), f = (x) => Math.round(x * (1 - amount)).toString(16).padStart(2, "0");
+  return `#${f(n >> 16)}${f((n >> 8) & 255)}${f(n & 255)}`;
+}
+
 // Syntax tokens (`syn:<token>` span colors from the host) → theme colors
 // (visual-v2.md §3). Comments are also italic.
 const SYN = {
