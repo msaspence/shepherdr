@@ -6,7 +6,7 @@
 // (props["context-panel"] = "load"), which only needs this module to run and register.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
-import { agents, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, theme } from "herdr";
+import { agents, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, terminals, theme } from "herdr";
 import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
@@ -1223,8 +1223,22 @@ const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().
   .child(on === "some" ? div().w(8).h(2).rounded(1).bg(t.foreground) : on ? icon("check", t.foreground, 11) : div()));
 
 const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
-// The items join the chat's queue (replacing any already there), the last marked to send them all now.
-function sendRepairs(tab, items) {
+// Marks the items sent (pairs: [[key, sha]], as markSent) and sends them: into the chat's queue (replacing any
+// already there), the last marked to send them all now. Only a shepherdr-chat view drains that queue, so an agent in a
+// plain terminal (a Claude Code TUI started with `hc run -- claude`, say) gets them typed in as one prompt instead
+// (hc send waits out a person's draft); if that fails they're unmarked, so Auto fix tries again.
+const hasChat = (terminal) => Boolean(terminals().find((x) => x.address === terminal)?.labels?.["herdr-chat.chat"]);
+function sendRepairs(terminal, tab, items, pairs) {
+  markSent(terminal, pairs);
+  if (!hasChat(terminal)) {
+    hc(["send", terminal, items.map((x) => x.prompt).join("\n\n")])
+      .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`); })
+      .catch((e) => {
+        unmarkSent(terminal, pairs.map(([k]) => k));
+        notify({ title: "Couldn't send the repairs to the agent", body: String(e?.message ?? e), level: "error" });
+      });
+    return;
+  }
   const all = shared(COMMENTS) ?? {}, ids = new Set(items.map((x) => x.id));
   setShared(COMMENTS, { ...all, [tab]: [...(all[tab] ?? []).filter((x) => !ids.has(x.id)),
     ...items.map((x, i) => (i === items.length - 1 ? { ...x, submit: true } : x))] });
@@ -1244,6 +1258,11 @@ function markSent(terminal, pairs) {
   const next = { ...sentOf(terminal) };
   for (const [k, sha] of pairs) { delete next[k]; next[k] = sha; } // re-added last, so the trim drops the oldest
   setShared(SENT, { ...(shared(SENT) ?? {}), [terminal]: Object.fromEntries(Object.entries(next).slice(-300)) });
+}
+function unmarkSent(terminal, keys) {
+  const next = { ...sentOf(terminal) };
+  for (const k of keys) delete next[k];
+  setShared(SENT, { ...(shared(SENT) ?? {}), [terminal]: next });
 }
 // Auto fix (the Repairs prefs' `auto`, per agent): sends everything Repairs lists to the agent's chat as soon as
 // it shows (ticks are only for Fix), with a hold item asking the agent not to push until every check on the PR's
@@ -1269,10 +1288,16 @@ function autoFixAll(cx) {
     if (!p.terminal || seen.has(p.tab)) continue;
     seen.add(p.tab); // a tab's agent is its first terminal, as the panel takes it
     if (!ui[p.terminal]?.mods?.["github-pr-repairs"]?.auto || !p.cwd) continue;
+    // hc send won't type into a program that's blocked (on a dialog): wait, rather than fail and notify every tick.
+    if (!hasChat(p.terminal) && agents().find((a) => a.address === p.terminal)?.status === "blocked") continue;
     const ctx = { cx, t: theme(), cwd: p.cwd, branch: p.branch ?? null, agent: { terminal: p.terminal, tab: p.tab } };
     const e = load(ctx);
     if (!(e?.at > 1)) continue; // at 1: last run's answer from disk, not fresh
     const sent = sentOf(p.terminal), items = [], keys = [];
+    // A conflict sent on this commit that has since cleared (its base moved again: a stacked base rebased, say) is
+    // unmarked, so it's sent again if the PR conflicts once more without a push.
+    const cleared = (e.prs ?? []).filter((pr) => pr.mergeable === "MERGEABLE" && pr.sha).map((pr) => sentKey(pr, `conflicts:${pr.url}`)).filter((k) => k in sent);
+    if (cleared.length) unmarkSent(p.terminal, cleared);
     for (const { pr, list } of repairGroups(ctx.t, ctx)) {
       if (!pr.sha) continue;
       const fresh = list.flatMap(leaves).filter((x) => !sentState(p.terminal, pr, x.id, sent));
@@ -1281,8 +1306,7 @@ function autoFixAll(cx) {
       keys.push(...fresh.map((x) => [sentKey(pr, x.id), pr.sha]));
     }
     if (!items.length) continue;
-    markSent(p.terminal, keys);
-    sendRepairs(p.tab, items);
+    sendRepairs(p.terminal, p.tab, items, keys);
   }
 }
 
@@ -1337,7 +1361,7 @@ function repairsView(ctx, summary) {
     return st ? div().id(id).flex_none().tooltip(SENT_TIP[st]).child(sentMark(t, st)) : box;
   };
   // Sends these leaves now; sent by hand counts as sent, so Auto fix doesn't send them again.
-  const send = (pr, xs) => { markSent(ctx.agent.terminal, xs.map((x) => [sentKey(pr, x.id), pr.sha])); sendRepairs(tab, xs.map((x) => x.item)); };
+  const send = (pr, xs) => sendRepairs(term, tab, xs.map((x) => x.item), xs.map((x) => [sentKey(pr, x.id), pr.sha]));
   // A row's spanner (ghost, at its right end): fixes just that row, ticked or not. Disabled (dimmed, no click)
   // while it's in progress: every item sent and the agent working on it or its push's checks running.
   const spanner = (id, pr, xs) => {
@@ -1376,8 +1400,7 @@ function repairsView(ctx, summary) {
     // A sent item shows its mark, not a checkbox, so it isn't selectable.
     .filter((x) => !off.has(x.id) && !sentState(term, pr, x.id, sent)).map((x) => ({ pr, x })));
   const fix = tab && picked.length ? (_e, cx) => {
-    markSent(ctx.agent.terminal, picked.map(({ pr, x }) => [sentKey(pr, x.id), pr.sha]));
-    sendRepairs(tab, picked.map(({ x }) => x.item));
+    sendRepairs(term, tab, picked.map(({ x }) => x.item), picked.map(({ pr, x }) => [sentKey(pr, x.id), pr.sha]));
     cx.notify();
   } : null;
   return v_flex().flex_none().gap(2).children(rows).child(repairsFooter(ctx, fix));
