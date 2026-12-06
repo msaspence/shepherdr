@@ -859,7 +859,7 @@ export default class ProjectBoard extends View {
 
     const layers = [];
     for (const task of cards)
-      for (const b of task.blockedBy) if (byPage[b] && ![byPage[b].key, task.key].includes(this.pinned) && spanOn(byPage[b].key, task.key)) layers.push(this.arrow(this.arrowPath(world, byPage[b].key, task.key).map((p) => ({ x: p.x * z + ox, y: p.y * z + oy })), t.muted));
+      for (const b of task.blockedBy) if (byPage[b] && spanOn(byPage[b].key, task.key)) layers.push(this.arrow(this.arrowPath(world, byPage[b].key, task.key).map((p) => ({ x: p.x * z + ox, y: p.y * z + oy })), t.muted));
     const now = Date.now();
     for (const { pair, at } of this.links) {
       const [a, b] = pair.split("|");
@@ -1421,7 +1421,7 @@ export default class ProjectBoard extends View {
 
   // A card on the board: its agent avatars hang off the bottom-right corner, its drafting agent's the top-right.
   card(t, task, p, workers) {
-    const z = this.view.z * (task.key === this.pinned ? PIN_SCALE : 1);
+    const z = this.view.z;
     const u = (n) => n * z;
     const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
     const selected = this.selected.has(task.key);
@@ -1437,7 +1437,7 @@ export default class ProjectBoard extends View {
         this.hovered = hovered ? task.key : this.hovered === task.key ? null : this.hovered;
         cx.notify();
       })
-      .when(dragging || task.key === this.pinned, (el) => el.shadow_lg())
+      .when(dragging, (el) => el.shadow_lg())
       .map((el) => (dragging ? el.cursor_grabbing() : el.cursor_grab()))
       .on_size_change((size, cx) => {
         if (this.measure(task.key, size, z, false)) cx.notify();
@@ -1593,7 +1593,7 @@ export default class ProjectBoard extends View {
   // Over the card's bottom-right corner, mostly inside it but breaking out of its edge. Drawn by the board right
   // after the card, not inside it: a card paints its border over its own contents. Cards stacked above still cover it.
   agentCorner(t, task, p, workers) {
-    const z = this.view.z * (task.key === this.pinned ? PIN_SCALE : 1);
+    const z = this.view.z;
     const u = (n) => n * z;
     const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
     // One avatar for all of the task's agents: the most pressing one (workers come sorted), opened on click;
@@ -1755,7 +1755,7 @@ export default class ProjectBoard extends View {
     // Only what's near enough to matter to the route.
     const M = 400, x0 = Math.min(A.x, B.x) - M, x1 = Math.max(A.x, B.x) + CARD_W + M;
     const y0 = Math.min(A.y, B.y) - M, y1 = Math.max(A.y + A.h, B.y + B.h) + M;
-    const others = Object.entries(world).filter(([k]) => k !== a && k !== b && k !== this.pinned)
+    const others = Object.entries(world).filter(([k]) => k !== a && k !== b)
       .map(([k, p]) => ({ x: p.x, y: p.y, w: isNote(k) ? rw(k) : CARD_W, h: rh(k) }))
       .filter((r) => r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0);
     const memo = (this.routes ??= new Map());
@@ -1823,7 +1823,6 @@ function statusLook(t, a, checks) {
     : [t[a.status] ?? t.accent, false];
 }
 
-const PIN_SCALE = 1.15; // the pinned root card's size against the rest
 const PIN_INSET = 16; // screen px between the pinned root card and the board's top left
 const WATERFALL_GAP = 70; // board px between a waterfall's rows (room for the arrows) and its cards
 // Card offsets (task key -> { x, y } from the layout's top left) for tasks in a waterfall: a card's row is one below
