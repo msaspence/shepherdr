@@ -34,7 +34,11 @@ export function route(A, B, rects, pad = 16, bend = 60) {
   const xs = axis([mx, ...[...outs, ...ins].map((p) => p.sx), ...boxes.flatMap((o) => [o.x0, o.x1])]);
   const ys = axis([my, ...[...outs, ...ins].map((p) => p.sy), ...boxes.flatMap((o) => [o.y0, o.y1])]);
   // A turn costs `bend`, plus a little for its distance from halfway, so equal routes turn in the middle.
-  const turn = (i, j, nd) => bend + 0.01 * (nd < 2 ? Math.abs(ys[j] - my) : Math.abs(xs[i] - mx));
+  // The 1e-4 per direction settles ties the same way whatever else is on the board (an unrelated card's edges add
+  // grid lines, which otherwise reorder equal routes and make arrows flicker while it's dragged).
+  const turn = (i, j, nd) => bend + 1e-4 * nd + 0.01 * (nd < 2 ? Math.abs(ys[j] - my) : Math.abs(xs[i] - mx));
+  // Rounded so a straight run costs the same however many grid lines split it (float sums otherwise differ).
+  const q = (c) => Math.round(c * 1e6) / 1e6;
   const X = xs.length, N = X * ys.length * 4;
   const id = (i, j, d) => (j * X + i) * 4 + d;
   const at = (p) => id(xs.indexOf(p.sx), ys.indexOf(p.sy), p.d);
@@ -65,7 +69,7 @@ export function route(A, B, rects, pad = 16, bend = 60) {
     }
     return top;
   };
-  for (const p of outs) { dist[at(p)] = 0; push(0, at(p)); }
+  for (const p of outs) { const c = 1e-3 * p.d; dist[at(p)] = c; push(c, at(p)); }
   const goal = new Map(ins.map((p) => [at(p), p]));
   const stubs = new Set(ins.map((p) => at(p) >> 2));
   let end = -1;
@@ -79,12 +83,13 @@ export function route(A, B, rects, pad = 16, bend = 60) {
       // Turning in place at one of B's stubs, to head into B.
       if (stubs.has(cell) && nd !== d) {
         const m = id(i, j, nd);
-        if (goal.has(m) && c + bend < dist[m]) { dist[m] = c + bend; prev[m] = n; push(c + bend, m); }
+        const cost = q(c + bend + 1e-4 * nd);
+        if (goal.has(m) && cost < dist[m]) { dist[m] = cost; prev[m] = n; push(cost, m); }
       }
       const ni = i + MOVES[nd][0], nj = j + MOVES[nd][1];
       if (ni < 0 || nj < 0 || ni >= X || nj >= ys.length) continue;
       if (blocked((xs[i] + xs[ni]) / 2, (ys[j] + ys[nj]) / 2)) continue;
-      const m = id(ni, nj, nd), cost = c + Math.abs(xs[ni] - xs[i]) + Math.abs(ys[nj] - ys[j]) + (nd === d ? 0 : turn(i, j, nd));
+      const m = id(ni, nj, nd), cost = q(c + Math.abs(xs[ni] - xs[i]) + Math.abs(ys[nj] - ys[j]) + (nd === d ? 0 : turn(i, j, nd)));
       if (cost < dist[m]) { dist[m] = cost; prev[m] = n; push(cost, m); }
     }
   }
@@ -127,6 +132,12 @@ if (typeof process !== "undefined" && import.meta.url === `file://${process.argv
   for (let x = -600; x <= 600; x += 40) for (let y = -400; y <= 400; y += 40) {
     const r = route(card(0, 0), card(x, y), [card(200, 100), card(-150, -200)]);
     if (r?.some((p, k) => k && p.x !== r[k - 1].x && p.y !== r[k - 1].y)) throw new Error(`diagonal at ${x},${y}: ${JSON.stringify(r)}`);
+  }
+  // A card far away doesn't change a route (its grid lines used to flip ties, so arrows flickered as it was dragged).
+  const h = (x, y, hh) => ({ x, y, w: 100, h: hh });
+  for (let bx = -500; bx <= 500; bx += 50) for (let by = -400; by <= 400; by += 50) {
+    const A = h(0, 0, 60.37), B = h(bx, by, 83.13), w = [h(150, 120, 71.9)], base = JSON.stringify(route(A, B, w));
+    for (let ux = -700; ux <= 700; ux += 111) if (JSON.stringify(route(A, B, [...w, h(ux, 900, 64.2)])) !== base) throw new Error(`a far card moves the route to ${bx},${by}`);
   }
   console.log("ok", JSON.stringify(q));
 }
