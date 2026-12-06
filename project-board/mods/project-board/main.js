@@ -229,6 +229,8 @@ export default class ProjectBoard extends View {
     cx.timer.every(1_000, (cx) => (spaces().find((s) => s.active)?.id !== this.space || shared(REV_KEY) !== this.rev) && this.load(cx));
     cx.timer.every(5_000, (cx) => this.readLinks(cx));
     cx.timer.every(1_000, (cx) => this.watchRequests(cx));
+    // task.sh's get/save. Started here, not only when a card opens: a reload stops the old build's poller.
+    watchDrafts(cx, (draft, task, cx) => this.draftCreated(draft, task, cx), (task, cx) => this.startAgent(task, cx));
     cx.timer.every(10_000, (cx) => this.rememberSessions(cx));
     this.loadChecks(cx);
     cx.timer.every(30_000, (cx) => this.loadChecks(cx));

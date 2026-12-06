@@ -267,6 +267,14 @@ export function watchDrafts(cx, created, implement) {
       busy.delete(key);
       cx.notify();
     }
+    // A .go for a spec no draft card's chat owns would otherwise wait out task.sh's 2 minutes.
+    const dir = `${appHome()}/data/project-board/drafts`;
+    const known = new Set(Object.keys(drafts()).filter(chatOf));
+    const out = await exec("sh", ["-c", 'cd "$1" 2>/dev/null && for f in *.json.go; do [ -f "$f" ] && echo "${f%.json.go}"; done', "sh", dir]).catch(() => null);
+    for (const key of (out?.stdout ?? "").split("\n").filter((k) => k && !known.has(k))) {
+      await exec("rm", ["-f", `${specPath(key)}.go`]);
+      await result(key, `Error: ${key} isn't a draft on the board (no draft card with a chat owns it)`);
+    }
   }));
 }
 
