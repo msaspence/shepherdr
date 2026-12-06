@@ -6,7 +6,7 @@ import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
-import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, crumbs, headerOpen, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
 import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
@@ -108,6 +108,7 @@ class SidePanel extends View {
   init(props, cx) {
     this.key = props.key;
     this.space = props.space;
+    this.closable = props.closable; // the board's side panel: its close button (the board's) sits at the heading's left
     this.state = {};
     this.scroll = ScrollHandle.new();
     const sig = () => (isDraft(this.key) ? draftSig(this.key) : taskSig(shownKey(this.state, this.key)));
@@ -120,15 +121,20 @@ class SidePanel extends View {
     this.sig = this.sigOf();
     const t = theme(), key = this.key;
     // flat: the task page comes as parts (its head, each top-level block, the rest): part i is the scroll area's
-    // child 1 + i, after the key's line.
+    // child i, under the fixed heading.
     const ctx = { t, cx, task: key, space: this.space, state: this.state, split: false, flat: true, show: () => {},
       scrollToTop: () => this.scroll.scroll_to_item(0),
-      scrollToEnd: () => this.scroll.scroll_to_item(1 + parts.length) }; // the spacer after the page
+      scrollToEnd: () => this.scroll.scroll_to_item(parts.length) }; // the spacer after the page
     const parts = [].concat(isDraft(key) ? draftPage(ctx) : taskPage(ctx));
-    return v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.scroll)
-      // Lined up with the page's text, which is inset 4px; the right side clears the close button.
-      .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : shownKey(this.state, key)))
-      .children(parts).child(div().h(8).flex_none());
+    const open = !isDraft(key) && headerOpen(ctx);
+    // Heading: close on the left, the path, Open in Notion on the right; fixed above the scrolling page.
+    const heading = h_flex().flex_none().h(42).pl(this.closable ? 44 : 18).pr(14).gap(8).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : crumbs(ctx, 15)))
+      .when(Boolean(open), (el) => el.child(div().flex_none().child(open)));
+    return v_flex().id("side-panel").size_full()
+      .child(heading)
+      .child(v_flex().id("side-body").flex_1().min_h(0).px(14).overflow_y_scrollbar().track_scroll(this.scroll)
+        .children(parts).child(div().h(8).flex_none()));
   }
 }
 
@@ -812,6 +818,7 @@ export default class ProjectBoard extends View {
       // shared() gives a fresh copy of an object each call: the request is matched by its time.
       if (shared(MENU_START_KEY)?.at !== start.at) return;
       setShared(MENU_START_KEY, null);
+      if (Date.now() - start.at > 10_000) return; // a click from before a reload, or while no board was showing
       start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
     });
     const openDraft = shared(OPEN_DRAFT_KEY);
@@ -1030,11 +1037,12 @@ export default class ProjectBoard extends View {
       // The left edge drags the width (the move and release are the wrapper's, so a fast drag can't outrun it).
       .child(div().id("side-resize").absolute().top(0).bottom(0).left(-3).w(6).cursor_col_resize()
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.sideDrag = "side"; cx.notify(); }))
-      // Ghost: no fill or border until hovered. Last, so it stays above the scrolling content.
-      .child(div().id("side-close").absolute().top(8).right(10).size(26).rounded(6).flex().items_center().justify_center()
-        .cursor_pointer().hover((st) => st.bg(t.hover))
+      // Drawn as the Open in Notion button is (panel.js openButton). At the heading's left (SidePanel leaves it
+      // room); last, so it's on top.
+      .child(div().id("side-close").absolute().top(8).left(10).size(26).rounded(6).bg(t.background).cursor_pointer()
         .on_click((_e, cx) => { this.showSide(null, cx); this.sideShown = null; })
-        .child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.foreground)));
+        .child(div().id("side-close-face").size_full().flex().items_center().justify_center().rounded(6).bg(t.raised).border(1).border_color(t.border)
+          .hover((st) => st.bg(t.input)).tooltip("Close").child(svg("mods/project-board/icons/panel-right-close.svg").size(14).text_color(t.foreground))));
   }
 
   // Opens one of a task's agents: its pane, or a closed drafting agent's chat tab.
@@ -1054,7 +1062,7 @@ export default class ProjectBoard extends View {
   showSide(key, cx) {
     if (key && this.picker) this.closePicker(cx, true);
     this.side?.view.release();
-    this.side = key ? { key, view: cx.new(SidePanel, { key, space: this.space }) } : null;
+    this.side = key ? { key, view: cx.new(SidePanel, { key, space: this.space, closable: true }) } : null;
     cx.notify();
   }
 

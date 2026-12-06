@@ -125,12 +125,13 @@ function found(ctx, sub = true) {
   return sub && base && nav?.base === base.key && nav.stack.length ? { key: nav.stack.at(-1), space: base.space } : base;
 }
 
-// Opens key in this view, over the task it shows (null: back one).
-function navigate(ctx, key, cx) {
+const navStack = (ctx, base) => (ctx.state.nav?.base === base ? ctx.state.nav.stack : []);
+// Opens key in this view, over the task it shows; depth instead goes back to that level (0: the base task).
+function navigate(ctx, key, cx, depth) {
   if (editing) editing.state.blur(); // saves it first
   const base = baseFound(ctx)?.key;
-  const stack = ctx.state.nav?.base === base ? ctx.state.nav.stack : [];
-  ctx.state.nav = { base, stack: key ? [...stack, key] : stack.slice(0, -1) };
+  const stack = navStack(ctx, base);
+  ctx.state.nav = { base, stack: key ? [...stack, key] : stack.slice(0, depth) };
   ctx.state.open = null;
   ctx.state.added = null;
   ctx.scrollToTop?.();
@@ -434,8 +435,12 @@ function title(ctx, e) {
     .child(div().pt(5).flex_none().child(pageIcon(ctx, e.task.icon, 18)))
     .child(editableText(ctx, e, "task-title", md, div().text_color(t.foreground).child(e.task.title || "Untitled"), true,
       (v, cx) => setProp(e, cx, name, { title: toRich(fromMd(v)) }), { size: 17, bold: true }, true))
-    .child(div().flex_none().child(openButton(t, e, "task-open")));
+    // The board's side panel has it in its heading (headerOpen).
+    .when(!ctx.flat, (el) => el.child(div().flex_none().child(openButton(t, e, "task-open"))));
 }
+
+// The Open in Notion button for the task ctx shows, once it's loaded.
+export const headerOpen = (ctx) => { const e = load(ctx); return e?.task ? openButton(ctx.t, e, "task-open") : null; };
 
 // A dropdown of options (list() gives them, or null while they load); pick(option, cx). multi keeps it
 // open to pick more. The list is only built while it's open: every render (each scroll frame) pays for it.
@@ -683,17 +688,25 @@ function relatedPage(ctx, e, id) {
     .when(Boolean(known), (el) => el.child(div().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.title)));
 }
 
-const SUBTASKS = "Sub-tasks";
-// The Sub-tasks relation as a list, each row opening its task in this view. Only the 25 a page object lists
-// (has_more past that): page the property's endpoint, as providers/notion.js does, if a task ever has more.
-function subtasks(ctx, e) {
+// Task relations shown as lists under the properties (in this order), not as property chips.
+const LISTED = [/^sub-?tasks$/i, /^blocked by$/i, /^(is )?blocking$/i];
+const listedRank = (name, p) => (p.type === "relation" ? LISTED.findIndex((re) => re.test(name)) : -1);
+
+// Each listed relation that has pages, as a list.
+function relationLists(ctx, e) {
+  const lists = Object.entries(e.page.properties).filter(([name, p]) => listedRank(name, p) >= 0 && p.relation.length)
+    .sort((a, b) => listedRank(...a) - listedRank(...b));
+  return v_flex().gap(12).children(lists.map(([name, p]) => relationList(ctx, e, name, p.relation.map((r) => r.id))));
+}
+
+// A relation as a list, each row opening its task in this view. Only the 25 a page object lists (has_more past
+// that): page the property's endpoint, as providers/notion.js does, if a task ever has more.
+function relationList(ctx, e, name, ids) {
   const { t } = ctx;
-  const ids = (e.page.properties[SUBTASKS]?.relation ?? []).map((r) => r.id);
-  if (!ids.length) return null;
   const row = (id) => {
     const r = relatedInfo(ctx, e, id);
     const known = r && r !== "loading" ? r : null;
-    return h_flex().id(`sub-${id}`).h(30).px(6).gap(8).items_center().rounded(6).min_w(0)
+    return h_flex().id(`rel-${name}-${id}`).h(30).px(6).gap(8).items_center().rounded(6).min_w(0)
       .when(Boolean(known?.task), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => navigate(ctx, known.key, cx)))
       .child(div().flex_none().child(pageIcon(ctx, known?.task?.icon, 14)))
       .child(div().flex_none().text_size(12).text_color(t.dim).child(known?.key ?? "…"))
@@ -701,18 +714,23 @@ function subtasks(ctx, e) {
       .when(Boolean(known?.task?.status), (el) => el.child(div().flex_none().child(statusPill(t, (n) => n, known.task.status))));
   };
   return v_flex().gap(2)
-    .child(div().px(4).pb(2).text_size(12.5).text_color(t.muted).child(`${SUBTASKS} (${ids.length})`))
+    .child(div().px(4).pb(2).text_size(12.5).text_color(t.muted).child(`${name} (${ids.length})`))
     .children(ids.map(row));
 }
 
-// Back to the task this sub-task was opened from.
-function backRow(ctx) {
+// The view's path, "OI-1 › OI-2 › OI-3": each task before the last goes back to it. size: the text's.
+export function crumbs(ctx, size = 12.5) {
   const { t } = ctx;
-  const stack = ctx.state.nav.stack;
-  const to = stack.length > 1 ? stack.at(-2) : ctx.state.nav.base;
-  return h_flex().id("task-back").h(26).px(6).gap(6).mx(4).mb(8).items_center().rounded(6).cursor_pointer().self_start()
-    .text_size(12.5).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .on_click((_e, cx) => navigate(ctx, null, cx)).child(`← ${to}`);
+  const base = baseFound(ctx)?.key;
+  if (!base) return div();
+  const path = [base, ...navStack(ctx, base)];
+  return h_flex().gap(6).items_center().min_w(0).text_size(size).children(path.flatMap((key, i) => {
+    const last = i === path.length - 1;
+    const crumb = div().id(`crumb-${i}`).flex_none().text_color(last ? t.dim : t.muted)
+      .when(!last, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => navigate(ctx, null, cx, i)))
+      .child(key);
+    return i ? [div().flex_none().text_color(t.dim).child("›"), crumb] : [crumb];
+  }));
 }
 
 function checkbox(t, on) {
@@ -734,7 +752,7 @@ function isEmpty(p) {
 function properties(ctx, e) {
   const { t, state } = ctx;
   state.added ??= new Set();
-  const all = Object.entries(e.page.properties).filter(([name, p]) => p.type !== "title" && name !== SUBTASKS);
+  const all = Object.entries(e.page.properties).filter(([name, p]) => p.type !== "title" && listedRank(name, p) < 0);
   // One being edited stays if it's emptied (its last option removed, say), while this panel is open.
   for (const [name, p] of all) if (state.open === `prop-${p.id}` || editing?.id === `prop-${p.id}`) state.added.add(name);
   const shown = all.filter(([name, p]) => !isEmpty(p) || state.added.has(name));
@@ -1040,7 +1058,7 @@ function page(ctx, e) {
   if (ctx.flat) return [
     v_flex().gap(14).px(4).pb(14).child(title(ctx, e))
       .when(Boolean(e.error), (el) => el.child(msg(t, e.error, t.blocked)))
-      .child(properties(ctx, e)).child(subtasks(ctx, e) ?? div()).child(div().h(1).bg(t.border)),
+      .child(properties(ctx, e)).child(relationLists(ctx, e)).child(div().h(1).bg(t.border)),
     ...blockViews(ctx, e, e.blocks).map((el) => div().px(4).pb(4).child(el)),
     v_flex().gap(14).px(4).pt(10).pb(20)
       .child(editableText(ctx, e, "block-new", "", div().text_color(t.dim).child("Add text (# heading, - list, [] to-do)"), true,
@@ -1053,7 +1071,7 @@ function page(ctx, e) {
     .child(title(ctx, e))
     .when(Boolean(e.error), (el) => el.child(msg(t, e.error, t.blocked)))
     .child(properties(ctx, e))
-    .child(subtasks(ctx, e) ?? div())
+    .child(relationLists(ctx, e))
     .when(!split, (el) => el.child(div().h(1).bg(t.border)).child(body().px(0).pb(0)))
     .when(e.saving > 0 || e.busy, (el) => el.child(spinning(t, e.saving ? "Saving…" : "Refreshing…")));
 }
@@ -1377,7 +1395,8 @@ const register = {
     // A sub-task opened in this view: a way back instead of the agent's attach buttons.
     const sub = f.key !== found(ctx, false).key;
     const below = sub ? div() : actions(ctx, true);
-    const back = sub ? backRow(ctx) : div();
+    // The board's side panel shows crumbs in its own heading.
+    const back = sub && !ctx.flat ? div().px(4).pb(10).child(crumbs(ctx)) : div();
     const e = load(ctx);
     if (!e) return v_flex().child(back).child(spinning(t, `Loading ${f.key}…`));
     if (e.missing) return v_flex().child(back).child(msg(t, `${f.key} isn't in any project board's databases`)).child(below);
