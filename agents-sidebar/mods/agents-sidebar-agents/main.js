@@ -194,7 +194,7 @@ const ROW_ITEMS = (a) => [
   ["pin", a?.pinned ? "Unpin" : "Pin to the top", a?.pinned ? "pin-off" : "pin"],
   ...(a && canSpinOut(a) ? [["spin", "Create space", "folder-plus"]] : []),
 ];
-export const openRowMenu = (a, name, from) => openOverlay({ mod: "agents-sidebar-agents", kind: "popup", width: 200,
+export const openRowMenu = (a, name, from) => openOverlay({ mod: "agents-sidebar-agents", kind: "popup", at: "pointer", width: 200,
   height: 10 + ROW_ITEMS(a).length * 31, props: { rowMenu: { address: a.address, name, from } } });
 function rowMenu(t) {
   const m = props().rowMenu;
