@@ -117,8 +117,28 @@ let composer = null; // the comment box, while open: { key, state }; nor while t
 // Attaches key to the agent's terminal ("" detaches, so a name's ID doesn't come back).
 const attach = (terminal, key) => setShared(ATTACHED, { ...(shared(ATTACHED) ?? {}), [terminal]: key });
 
+// The task this view shows: the last sub-task opened in it (ctx.state.nav, kept while its base task stays the
+// same), else the base task. sub false: the base task.
+function found(ctx, sub = true) {
+  const base = baseFound(ctx);
+  const nav = ctx.state?.nav;
+  return sub && base && nav?.base === base.key && nav.stack.length ? { key: nav.stack.at(-1), space: base.space } : base;
+}
+
+// Opens key in this view, over the task it shows (null: back one).
+function navigate(ctx, key, cx) {
+  if (editing) editing.state.blur(); // saves it first
+  const base = baseFound(ctx)?.key;
+  const stack = ctx.state.nav?.base === base ? ctx.state.nav.stack : [];
+  ctx.state.nav = { base, stack: key ? [...stack, key] : stack.slice(0, -1) };
+  ctx.state.open = null;
+  ctx.state.added = null;
+  ctx.scrollToTop?.();
+  cx.notify();
+}
+
 // The task ID for ctx's agent, and its space.
-function found(ctx) {
+function baseFound(ctx) {
   if (ctx.task) return { key: ctx.task, space: ctx.space }; // the board's side panel names its task
   const tab = ctx.tab ?? ctx.agent?.tab;
   const space = spaces().find((s) => s.tabs.some((tb) => tb.id === tab));
@@ -131,8 +151,8 @@ function found(ctx) {
 }
 
 // The cached task for ctx's agent (null before the first answer), fetched again when stale. Called from render.
-function load(ctx) {
-  const f = found(ctx);
+function load(ctx, sub = true) {
+  const f = found(ctx, sub);
   if (!f) return null;
   let e = entries.get(f.key);
   if (!e) entries.set(f.key, (e = { key: f.key, at: 0, saving: 0 }));
@@ -633,8 +653,8 @@ function readOnly(p) {
   }
 }
 
-// A related page as its ID and title, fetched once.
-function relatedPage(ctx, e, id) {
+// A related page's { key, title, task }, fetched once: "loading" or undefined until then.
+function relatedInfo(ctx, e, id) {
   const r = related.get(id);
   if (!r && !checking()) {
     related.set(id, "loading");
@@ -649,12 +669,50 @@ function relatedPage(ctx, e, id) {
       cx.notify();
     });
   }
+  return r;
+}
+
+// A related page as its ID and title.
+function relatedPage(ctx, e, id) {
+  const r = relatedInfo(ctx, e, id);
   const { t } = ctx;
   const known = r && r !== "loading";
   return h_flex().id(`rel-${id}`).gap(6).px(6).rounded(6).bg(t.raised).items_center().min_w(0).max_w(260)
     .when(Boolean(known?.task), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => provider.open(r.task)))
     .child(div().text_size(12).text_color(t.dim).flex_none().child(known ? r.key : "…"))
     .when(Boolean(known), (el) => el.child(div().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.title)));
+}
+
+const SUBTASKS = "Sub-tasks";
+// The Sub-tasks relation as a list, each row opening its task in this view. Only the 25 a page object lists
+// (has_more past that): page the property's endpoint, as providers/notion.js does, if a task ever has more.
+function subtasks(ctx, e) {
+  const { t } = ctx;
+  const ids = (e.page.properties[SUBTASKS]?.relation ?? []).map((r) => r.id);
+  if (!ids.length) return null;
+  const row = (id) => {
+    const r = relatedInfo(ctx, e, id);
+    const known = r && r !== "loading" ? r : null;
+    return h_flex().id(`sub-${id}`).h(30).px(6).gap(8).items_center().rounded(6).min_w(0)
+      .when(Boolean(known?.task), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => navigate(ctx, known.key, cx)))
+      .child(div().flex_none().child(pageIcon(ctx, known?.task?.icon, 14)))
+      .child(div().flex_none().text_size(12).text_color(t.dim).child(known?.key ?? "…"))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(known?.title ?? ""))
+      .when(Boolean(known?.task?.status), (el) => el.child(div().flex_none().child(statusPill(t, (n) => n, known.task.status))));
+  };
+  return v_flex().gap(2)
+    .child(div().px(4).pb(2).text_size(12.5).text_color(t.muted).child(`${SUBTASKS} (${ids.length})`))
+    .children(ids.map(row));
+}
+
+// Back to the task this sub-task was opened from.
+function backRow(ctx) {
+  const { t } = ctx;
+  const stack = ctx.state.nav.stack;
+  const to = stack.length > 1 ? stack.at(-2) : ctx.state.nav.base;
+  return h_flex().id("task-back").h(26).px(6).gap(6).mx(4).mb(8).items_center().rounded(6).cursor_pointer().self_start()
+    .text_size(12.5).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .on_click((_e, cx) => navigate(ctx, null, cx)).child(`← ${to}`);
 }
 
 function checkbox(t, on) {
@@ -676,7 +734,7 @@ function isEmpty(p) {
 function properties(ctx, e) {
   const { t, state } = ctx;
   state.added ??= new Set();
-  const all = Object.entries(e.page.properties).filter(([, p]) => p.type !== "title");
+  const all = Object.entries(e.page.properties).filter(([name, p]) => p.type !== "title" && name !== SUBTASKS);
   // One being edited stays if it's emptied (its last option removed, say), while this panel is open.
   for (const [name, p] of all) if (state.open === `prop-${p.id}` || editing?.id === `prop-${p.id}`) state.added.add(name);
   const shown = all.filter(([name, p]) => !isEmpty(p) || state.added.has(name));
@@ -982,7 +1040,7 @@ function page(ctx, e) {
   if (ctx.flat) return [
     v_flex().gap(14).px(4).pb(14).child(title(ctx, e))
       .when(Boolean(e.error), (el) => el.child(msg(t, e.error, t.blocked)))
-      .child(properties(ctx, e)).child(div().h(1).bg(t.border)),
+      .child(properties(ctx, e)).child(subtasks(ctx, e) ?? div()).child(div().h(1).bg(t.border)),
     ...blockViews(ctx, e, e.blocks).map((el) => div().px(4).pb(4).child(el)),
     v_flex().gap(14).px(4).pt(10).pb(20)
       .child(editableText(ctx, e, "block-new", "", div().text_color(t.dim).child("Add text (# heading, - list, [] to-do)"), true,
@@ -995,6 +1053,7 @@ function page(ctx, e) {
     .child(title(ctx, e))
     .when(Boolean(e.error), (el) => el.child(msg(t, e.error, t.blocked)))
     .child(properties(ctx, e))
+    .child(subtasks(ctx, e) ?? div())
     .when(!split, (el) => el.child(div().h(1).bg(t.border)).child(body().px(0).pb(0)))
     .when(e.saving > 0 || e.busy, (el) => el.child(spinning(t, e.saving ? "Saving…" : "Refreshing…")));
 }
@@ -1303,29 +1362,35 @@ export class AttachDialog {
 // ---- Registration ----
 
 const register = {
-  title: (ctx) => found(ctx)?.key ?? null,
+  title: (ctx) => found(ctx, false)?.key ?? null,
   // While the first answer is coming, a spinner where the card will be.
-  header: (ctx) => (found(ctx) && (!load(ctx) || load(ctx).task) ? "Task" : null),
+  header: (ctx) => (found(ctx, false) && (!load(ctx, false) || load(ctx, false).task) ? "Task" : null),
   summary: (ctx) => {
-    const f = found(ctx);
-    const e = load(ctx);
+    const f = found(ctx, false);
+    const e = load(ctx, false);
     return e?.task ? card(ctx, e) : f && !e ? spinning(ctx.t, `Loading ${f.key}…`) : null;
   },
   render: (ctx) => {
     const { t } = ctx;
     const f = found(ctx);
     if (!f) return v_flex().child(msg(t, "No task: create one, attach one, or name the tab or branch after one (OI-42, say)")).child(actions(ctx, false));
+    // A sub-task opened in this view: a way back instead of the agent's attach buttons.
+    const sub = f.key !== found(ctx, false).key;
+    const below = sub ? div() : actions(ctx, true);
+    const back = sub ? backRow(ctx) : div();
     const e = load(ctx);
-    if (!e) return spinning(t, `Loading ${f.key}…`);
-    if (e.missing) return v_flex().child(msg(t, `${f.key} isn't in any project board's databases`)).child(actions(ctx, true));
-    if (!e.page) return v_flex().child(msg(t, e.error ?? "Couldn't load the task", t.blocked)).child(actions(ctx, true));
-    return ctx.flat ? [...page(ctx, e), actions(ctx, true)] : v_flex().child(page(ctx, e)).child(actions(ctx, true));
+    if (!e) return v_flex().child(back).child(spinning(t, `Loading ${f.key}…`));
+    if (e.missing) return v_flex().child(back).child(msg(t, `${f.key} isn't in any project board's databases`)).child(below);
+    if (!e.page) return v_flex().child(back).child(msg(t, e.error ?? "Couldn't load the task", t.blocked)).child(below);
+    return ctx.flat ? [back, ...page(ctx, e), below] : v_flex().child(back).child(page(ctx, e)).child(below);
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;
 // The task's page is fetched again on its next render (a draft's agent changed it).
 export const staleTask = (key) => { const e = entries.get(key); if (e) e.at = 0; };
 export const taskPage = register.render;
+// The key a view with state shows, base unless a sub-task was opened in it.
+export const shownKey = (state, base) => (state.nav?.base === base && state.nav.stack.at(-1)) || base;
 // What the side panel's page shows of task key, and whether it's due a refetch: re-rendered when this changes.
 export const taskSig = (key) => {
   const e = entries.get(key);

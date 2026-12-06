@@ -194,7 +194,8 @@ const ROW_ITEMS = (a) => [
   ["pin", a?.pinned ? "Unpin" : "Pin to the top", a?.pinned ? "pin-off" : "pin"],
   ...(a && canSpinOut(a) ? [["spin", "Create space", "folder-plus"]] : []),
 ];
-export const openRowMenu = (a, name, from) => openOverlay({ mod: "agents-sidebar-agents", kind: "popup", at: "pointer", width: 200,
+// at: the press's window position ("pointer" can be where an earlier click was).
+export const openRowMenu = (a, name, from, at) => openOverlay({ mod: "agents-sidebar-agents", kind: "popup", at: at ? { x: at.x, y: at.y } : "pointer", width: 200,
   height: 10 + ROW_ITEMS(a).length * 31, props: { rowMenu: { address: a.address, name, from } } });
 function rowMenu(t) {
   const m = props().rowMenu;
@@ -266,8 +267,8 @@ export default class SideAgents extends Agents {
   }
 
   // A row's right-click (agents-base.js).
-  rowMenu(a, name) {
-    openRowMenu(a, name, props()?.peek ? "drawer" : "main");
+  rowMenu(a, name, at) {
+    openRowMenu(a, name, props()?.peek ? "drawer" : "main", at);
   }
 
   // Visiting a done agent makes it idle and re-sorts the list, so presses in quick succession

@@ -6,7 +6,7 @@ import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
-import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, historyOf, rememberRemoved, check as checkPanel, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
+import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
 import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
@@ -109,7 +109,7 @@ class SidePanel extends View {
     this.space = props.space;
     this.state = {};
     this.scroll = ScrollHandle.new();
-    const sig = () => (isDraft(this.key) ? draftSig(this.key) : taskSig(this.key));
+    const sig = () => (isDraft(this.key) ? draftSig(this.key) : taskSig(shownKey(this.state, this.key)));
     cx.timer.every(1000, (cx) => { if (sig() !== this.sig) cx.notify(); });
     this.sig = null;
     this.sigOf = sig;
@@ -121,11 +121,12 @@ class SidePanel extends View {
     // flat: the task page comes as parts (its head, each top-level block, the rest): part i is the scroll area's
     // child 1 + i, after the key's line.
     const ctx = { t, cx, task: key, space: this.space, state: this.state, split: false, flat: true, show: () => {},
+      scrollToTop: () => this.scroll.scroll_to_item(0),
       scrollToEnd: () => this.scroll.scroll_to_item(1 + parts.length) }; // the spacer after the page
     const parts = [].concat(isDraft(key) ? draftPage(ctx) : taskPage(ctx));
     return v_flex().id("side-body").size_full().pt(12).px(14).overflow_y_scrollbar().track_scroll(this.scroll)
       // Lined up with the page's text, which is inset 4px; the right side clears the close button.
-      .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : key))
+      .child(div().px(4).pr(36).pb(2).truncate().text_size(15).font_black().text_color(t.dim).child(isDraft(key) ? "Draft" : shownKey(this.state, key)))
       .children(parts).child(div().h(8).flex_none());
   }
 }

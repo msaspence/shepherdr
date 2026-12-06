@@ -361,6 +361,7 @@ export default class Panel extends View {
       state: (this.modState[id] ??= {}), panel: this, prefs: ((this.ui.mods ??= {})[id] ??= {}), show: (tab) => { this.active = tab; },
       // Split with a detail shown, the detail column's end (where a mod's last controls are).
       scrollToEnd: () => (this.split && this.chosen ? this.detailScroll : this.scroll)?.scroll_to_item(1),
+      scrollToTop: () => this.scroll?.scroll_to_item(0),
       reveal: (y, h) => {
         const p = this.pressed;
         if (!p) return;
