@@ -480,7 +480,8 @@ export default class SideAgents extends Agents {
     const f = focused()?.tab;
     const on = Boolean(f) && archiveTab(spaces().find((s) => s.active), panes())?.id === f;
     return v_flex().flex_none().py(6).px(8).text_size(13).bg(t.chrome).border_t(1).border_color(t.border)
-      .child(this.itemRow(t, collapsed, "archived-agents", "mods/workspace-chrome/archive.svg", TAB_NAME, on, () => openArchiveTab(panes())));
+      .child(this.itemRow(t, collapsed, "archived-agents", "mods/workspace-chrome/archive.svg", TAB_NAME, on, () => openArchiveTab(panes()))
+        .text_color(on ? t.foreground : t.muted));
   }
 
   navRow(t, collapsed, id, icon, label, on, click) {
