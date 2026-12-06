@@ -158,8 +158,11 @@ const fixPrompt = (pr, ch) => [
   "Report what failed, the root cause, and what you changed.",
 ].join("\n");
 
-// The agent's chat (its tab), whether `id` is queued for it, and queueing an item: a chip in its composer.
-const chatTab = (agent) => agent && panes().find((p) => p.terminal === agent)?.tab;
+// Whether the agent is a shepherdr-chat (its host terminal carries the chat's label), its chat (its tab), whether `id`
+// is queued for it, and queueing an item: a chip in its composer. Only a chat's composer drains that queue, so an
+// agent in a plain terminal has no chat: the chat buttons hide, and Repairs types into it (sendRepairs).
+const hasChat = (terminal) => Boolean(terminals().find((x) => x.address === terminal)?.labels?.["herdr-chat.chat"]);
+const chatTab = (agent) => (agent && hasChat(agent) ? panes().find((p) => p.terminal === agent)?.tab : null);
 const isQueued = (tab, id) => (shared(COMMENTS)?.[tab] ?? []).some((c) => c.id === id);
 function queue(tab, item) {
   const all = shared(COMMENTS) ?? {};
@@ -1227,7 +1230,6 @@ const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
 // already there), the last marked to send them all now. Only a shepherdr-chat view drains that queue, so an agent in a
 // plain terminal (a Claude Code TUI started with `hc run -- claude`, say) gets them typed in as one prompt instead
 // (hc send waits out a person's draft); if that fails they're unmarked, so Auto fix tries again.
-const hasChat = (terminal) => Boolean(terminals().find((x) => x.address === terminal)?.labels?.["herdr-chat.chat"]);
 function sendRepairs(terminal, tab, items, pairs) {
   markSent(terminal, pairs);
   if (!hasChat(terminal)) {
@@ -1348,7 +1350,7 @@ function repairsView(ctx, summary) {
     if (summary) return null;
     const e = load(ctx);
     return !ctx.cwd ? msgLine("No folder", t.muted) : !e ? loadingAll(t)
-      : v_flex().flex_none().child(msgLine("Nothing to repair", t.muted)).when(Boolean(chatTab(ctx.agent?.terminal)), (el) => el.child(repairsFooter(ctx, null)));
+      : v_flex().flex_none().child(msgLine("Nothing to repair", t.muted)).when(Boolean(ctx.agent?.terminal), (el) => el.child(repairsFooter(ctx, null)));
   }
   const off = (state.off ??= new Set()), exp = (state.exp ??= {});
   const toggle = (ids, on) => (cx) => { for (const id of ids) on ? off.delete(id) : off.add(id); cx.notify(); };
@@ -1365,7 +1367,7 @@ function repairsView(ctx, summary) {
   // A row's spanner (ghost, at its right end): fixes just that row, ticked or not. Disabled (dimmed, no click)
   // while it's in progress: every item sent and the agent working on it or its push's checks running.
   const spanner = (id, pr, xs) => {
-    if (!tab) return div();
+    if (!term) return div();
     const busy = xs.every((x) => ["working", "pushed"].includes(sentState(term, pr, x.id, sent)));
     const el = div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5).child(svg(I("wrench")).size(14));
     return stop(busy ? el.text_color(t.dim).opacity(0.5).tooltip("In progress")
@@ -1399,7 +1401,7 @@ function repairsView(ctx, summary) {
   const picked = groups.flatMap(({ pr, list }) => list.flatMap(leaves)
     // A sent item shows its mark, not a checkbox, so it isn't selectable.
     .filter((x) => !off.has(x.id) && !sentState(term, pr, x.id, sent)).map((x) => ({ pr, x })));
-  const fix = tab && picked.length ? (_e, cx) => {
+  const fix = term && picked.length ? (_e, cx) => {
     sendRepairs(term, tab, picked.map(({ x }) => x.item), picked.map(({ pr, x }) => [sentKey(pr, x.id), pr.sha]));
     cx.notify();
   } : null;
