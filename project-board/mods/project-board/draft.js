@@ -127,7 +127,7 @@ The project board, where ${task.key}'s card sits: \`${BOARD_SH()}\` puts things 
 - \`board.sh sticky "<text>"\`: a sticky note; \`board.sh text "<text>"\`: a heading or label written on the board.
 Use it when the person asks, or to put down a related task you've found. Say what you added.
 
-Agents you start for this task (one per sub-task, say) must show in this space: start them with plain \`hc run\`, as your sub-agents (\`--outlive-parent\` keeps them running past you). Never use \`--no-parent\`: a terminal with no parent shows in no space.`,
+Agents you start for this task (one per sub-task, say), even ones the person calls full sessions rather than sub-agents, are chats in this space: \`hc run --bg --no-notify --outlive-parent --name <id> --cwd <dir> --label title="<ID title>" claude-chat "<brief>"\`. Never \`-- claude\`: that's a terminal UI the person can't open as a chat. Never \`--no-parent\`: a terminal with no parent shows in no space.`,
   "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${BOARD_SH()}:*`] } })];
 
 // The space's first Notion database: its fields, and the workspace's people.
