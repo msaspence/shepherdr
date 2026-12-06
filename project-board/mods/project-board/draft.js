@@ -16,9 +16,8 @@ import { configsFor, editableMd, mdBlock, plainRich, staleTask } from "./panel.j
 // shepherdr-chat), cwd } }
 export const DRAFTS = "project-board.drafts";
 // Each drafting agent's stage, by task key: {stage, n} from its `task.sh status` (watchDrafts publishes it), for
-// shepherdr-chat's Discovery Mode box. Its Move to implementation asks the board through IMPLEMENT ({key, tab, at}).
+// shepherdr-chat's Discovery Mode box. Its Make It So calls globalThis.projectBoard.implement (main.js).
 export const DRAFT_STATUS = "project-board.draft-status";
-export const IMPLEMENT = "project-board.implement";
 export const isDraft = (k) => k.startsWith("draft-");
 const drafts = () => shared(DRAFTS) ?? {};
 const update = (key, patch) => drafts()[key] && setShared(DRAFTS, { ...drafts(), [key]: { ...drafts()[key], ...patch } });
@@ -402,11 +401,13 @@ export function endChat(key) {
   if (drafts()[key]?.task) { const all = { ...drafts() }; delete all[key]; setShared(DRAFTS, all); }
 }
 
-// Move to implementation: the drafting agent archived (its host stopped and its tab closed; its card keeps it, as
-// a closed chat, to reopen) and an implementation agent's chat opened for the task (`start`: the board's startAgent).
+// Make It So: the drafting agent archived (its host stopped and its tab closed; its card keeps it, as a closed
+// chat, to reopen) and an implementation agent's chat opened for the task (`start`: main.js's startAgent, given the
+// task as its draft knows it, for when no board has loaded it).
 export function moveToImplementation(task, tab, start) {
   const h = draftHost(task);
-  start();
+  const d = h && drafts()[h.draft];
+  start({ key: task, title: d?.title ?? "", url: d?.page ? `https://www.notion.so/${d.page.replace(/-/g, "")}` : "" });
   if (h?.host) hc(["kill", h.host.address]);
   if (tab) herdrRun("tab.close", { id: tab, confirmed: true });
 }

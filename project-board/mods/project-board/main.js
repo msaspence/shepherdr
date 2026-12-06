@@ -7,7 +7,7 @@ import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
 import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, crumbs, headerOpen, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
-import { DRAFTS, IMPLEMENT, moveToImplementation, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
+import { DRAFTS, moveToImplementation, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -104,6 +104,30 @@ function mix(a, b, amount) {
 // The side panel's page, its own view so the board's renders (one a frame while panning) don't rebuild it: the
 // whole task page each frame made panning jerky. Nothing else re-renders it, so once a second it checks whether
 // its task or draft changed, or is due a refetch (sideSig).
+// A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the task ID and
+// title (the ID is what the implement-notion-task skill picks up) in its composer from the start but not sent, so
+// the model and other settings can be changed first. `open`: a chat already open for the task with nothing sent,
+// gone back to rather than a second one.
+function startAgent(task, open) {
+  if (open && panes().some((p) => p.pane === open)) return run("pane.focus", { pane: open });
+  const space = spaces().find((s) => s.active);
+  const name = `${task.key} ${task.title}`;
+  const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
+  // branch: the worktree's branch and folder name, if the chat's Worktree box is on (branch.js's format).
+  branchFor(task).catch(() => null).then((branch) => run("tab.new", {
+    name: name.length > 32 ? name.slice(0, 31) + "…" : name,
+    space: space?.id,
+    mod: "shepherdr-chat",
+    // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
+    props: { chat, provider: "claude", task: task.key, text: name, branch, agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+  }));
+}
+
+// A drafting chat's Make It So (shepherdr-chat's Discovery Mode box), on globalThis as mods can't import each other:
+// works with the board closed. The task as the board last loaded it, else as its draft knows it.
+globalThis.projectBoard = { ...globalThis.projectBoard, implement: (key, tab) => moveToImplementation(key, tab, (fallback) => startAgent(
+  Object.values(globalThis.projectBoardKept?.spaces ?? {}).flatMap((s) => s.tasks ?? []).find((x) => x.key === key) ?? fallback)) };
+
 class SidePanel extends View {
   init(props, cx) {
     this.key = props.key;
@@ -827,13 +851,6 @@ export default class ProjectBoard extends View {
       setShared(MENU_START_KEY, null);
       if (Date.now() - start.at > 10_000) return; // a click from before a reload, or while no board was showing
       start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
-    });
-    const move = shared(IMPLEMENT);
-    if (move && !props()?.peek && !props()?.variant) cx.timer.after(0, () => {
-      if (shared(IMPLEMENT)?.at !== move.at) return;
-      setShared(IMPLEMENT, null);
-      if (Date.now() - move.at > 10_000) return;
-      moveToImplementation(move.key, move.tab, () => this.startAgent(this.tasks.find((x) => x.key === move.key) ?? { key: move.key, title: move.title ?? "" }));
     });
     const openDraft = shared(OPEN_DRAFT_KEY);
     if (openDraft && !props()?.peek) cx.timer.after(0, () => { if (shared(OPEN_DRAFT_KEY) !== openDraft) return; setShared(OPEN_DRAFT_KEY, null); openDraftAgent(openDraft, cx); });
@@ -1567,24 +1584,8 @@ export default class ProjectBoard extends View {
       );
   }
 
-  // A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the task ID and
-  // title (the ID is what the implement-notion-task skill picks up) in its composer from the start but not sent, so
-  // the model and other settings can be changed first.
   startAgent(task) {
-    // A chat already open for the task with nothing sent: back to it, not a second one.
-    const open = this.unsentChats?.[task.key];
-    if (open && panes().some((p) => p.pane === open)) return run("pane.focus", { pane: open });
-    const space = spaces().find((s) => s.active);
-    const name = `${task.key} ${task.title}`;
-    const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
-    // branch: the worktree's branch and folder name, if the chat's Worktree box is on (branch.js's format).
-    branchFor(task).catch(() => null).then((branch) => run("tab.new", {
-      name: name.length > 32 ? name.slice(0, 31) + "…" : name,
-      space: space?.id,
-      mod: "shepherdr-chat",
-      // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-      props: { chat, provider: "claude", task: task.key, text: name, branch, agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
-    }));
+    startAgent(task, this.unsentChats?.[task.key]);
   }
 
 

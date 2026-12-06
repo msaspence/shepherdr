@@ -2949,8 +2949,8 @@ export default class HerdrChat extends View {
   }
 
   // Local edit: a drafting agent's (project-board's draft.js: readOnly, with a task) Discovery Mode box: its stage, from
-  // its `task.sh status` (the board's shared "project-board.draft-status"), and Move to implementation, which asks
-  // the board (shared "project-board.implement") to archive this agent and open an implementation agent's chat.
+  // its `task.sh status` (the board's shared "project-board.draft-status"), and Make It So, which has project-board
+  // (globalThis.projectBoard.implement) archive this agent and open an implementation agent's chat.
   discoveryBox(t) {
     const st = this.readOnly && this.task && shared("project-board.draft-status")?.[this.task];
     if (!st) return null;
@@ -2978,7 +2978,11 @@ export default class HerdrChat extends View {
       .child(h_flex().id("discovery-implement").flex_none().h(28).px(12).rounded(6).items_center().cursor_pointer().text_size(12.5)
         .map((e) => (ready ? e.bg(t.accent).text_color(t.background).font_semibold().hover((s) => s.opacity(0.9))
           : e.border_1().border_color(t.input).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))))
-        .on_click(() => setShared("project-board.implement", { key: this.task, tab: this.myPane()?.tab, at: Date.now() }))
+        .on_click((_e, cx) => {
+          const implement = globalThis.projectBoard?.implement;
+          if (implement) implement(this.task, this.myPane()?.tab);
+          else this.flash("The project board isn't loaded", cx);
+        })
         .child("Make It So"));
   }
 

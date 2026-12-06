@@ -107,9 +107,9 @@ Under the drafting chat's prompt, shepherdr-chat draws a blue **Discovery Mode**
 with a task): the agent's stage and **Move to implementation**. The agent sets its stage with `task.sh status <spec>
 <explore|draft|questions|ready> [n]`, which writes `<spec>.status` straight away (no round trip); the board's draft
 poll publishes every drafting chat's stage in shared `project-board.draft-status` (task key -> `{stage, n}`), only when
-it changed. The button puts `{key, tab, at}` in shared `project-board.implement`; the board (not a peek or variant copy,
-within 10 seconds) opens an implementation agent's chat as New agent does (`startAgent`: the task's ID and title in the
-composer, unsent), stops the drafting host and closes its tab. The card keeps the draft as a closed chat to reopen.
+it changed. Its button, **Make It So**, calls `globalThis.projectBoard.implement(key, tab)` (main.js registers it on
+load, so it works with the board closed): an implementation agent's chat as New agent opens one (`startAgent`: the
+task's ID and title in the composer, unsent), then the drafting host stopped and its tab closed. The card keeps the draft as a closed chat to reopen.
 
 ## Agents' board tool
 
