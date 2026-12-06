@@ -19,7 +19,19 @@ const sides = (r) => [
   { x: r.x + r.w, y: r.y + r.h / 2, d: 0 }, { x: r.x, y: r.y + r.h / 2, d: 1 },
   { x: r.x + r.w / 2, y: r.y + r.h, d: 2 }, { x: r.x + r.w / 2, y: r.y, d: 3 },
 ];
+// Routed around only the rects the path runs into, added as it hits them: every rect's edges are places to turn,
+// so a card nowhere near the arrow would otherwise sway it (dragging one past flipped arrows between two routes).
 export function route(A, B, rects, pad = 16, bend = 60) {
+  const near = [];
+  for (;;) {
+    const p = grid(A, B, near, pad, bend);
+    const hit = p && rects.filter((r) => !near.includes(r) && !clear(p, [r], pad - 0.5));
+    if (!hit?.length) return p;
+    near.push(...hit);
+  }
+}
+
+function grid(A, B, rects, pad, bend) {
   const boxes = [A, B, ...rects].map((r) => ({ x0: r.x - pad, y0: r.y - pad, x1: r.x + r.w + pad, y1: r.y + r.h + pad }));
   const blocked = (x, y) => boxes.some((o) => x > o.x0 && x < o.x1 && y > o.y0 && y < o.y1);
   const stub = (p) => ({ ...p, sx: p.x + MOVES[p.d][0] * pad, sy: p.y + MOVES[p.d][1] * pad });
