@@ -34,6 +34,7 @@ const STICKY_FG = "#3d2f00";
 const isNote = (k) => k.startsWith("note-");
 const SPAWN_KEY = "project-board.spawn"; // space -> { x, y }: the board point new cards are placed around (its center)
 const SPAWN_R = 16; // the spawn marker's radius, board units
+const MENU_START_KEY = "project-board.menu-start"; // { key, title, resume, at }: the agents menu's New agent (or resume), for the board to run
 const OPEN_DRAFT_KEY = "project-board.open-draft"; // task key: a drafting agent picked in the agents menu, for the board to open
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
@@ -789,12 +790,13 @@ export default class ProjectBoard extends View {
       .when(!list.length && Boolean(session), (el) => el.child(
         h_flex().id("menu-resume").h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { closeOverlay(props().overlay); this.resumeSession(task, cx); })
+          .on_click(() => { closeOverlay(props().overlay); setShared(MENU_START_KEY, { ...task, resume: true, at: Date.now() }); })
           .child(div().size(8).flex_none().rounded_full().border(1).border_color(statusLook(t, { status: "idle" }, checks)[0]))
           .child(div().flex_1().min_w(0).truncate().child(session?.tab || task.key))))
       .child(h_flex().id("menu-new-agent").h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click(() => { closeOverlay(props().overlay); this.startAgent(task); })
+        // The menu is its own view, closing now: the board starts it (render).
+        .on_click(() => { closeOverlay(props().overlay); setShared(MENU_START_KEY, { ...task, resume: false, at: Date.now() }); })
         .child(svg("mods/project-board/icons/plus.svg").size(10).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child("New agent")));
   }
@@ -805,6 +807,12 @@ export default class ProjectBoard extends View {
     if (this.agentMenu) return this.renderAgentMenu();
     if (this.cardMenu) return this.renderCardMenu();
     if (this.setup) return this.setup.render(cx);
+    const start = shared(MENU_START_KEY);
+    if (start && !props()?.peek && !props()?.variant) cx.timer.after(0, (cx) => {
+      if (shared(MENU_START_KEY) !== start) return;
+      setShared(MENU_START_KEY, null);
+      start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
+    });
     const openDraft = shared(OPEN_DRAFT_KEY);
     if (openDraft && !props()?.peek) cx.timer.after(0, () => { if (shared(OPEN_DRAFT_KEY) !== openDraft) return; setShared(OPEN_DRAFT_KEY, null); openDraftAgent(openDraft, cx); });
     // Follows the space the moment it changes, rather than at the next tick.
@@ -1526,7 +1534,7 @@ export default class ProjectBoard extends View {
   // A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the task ID and
   // title (the ID is what the implement-notion-task skill picks up) in its composer from the start but not sent, so
   // the model and other settings can be changed first.
-  startAgent(task, cx) {
+  startAgent(task) {
     // A chat already open for the task with nothing sent: back to it, not a second one.
     const open = this.unsentChats?.[task.key];
     if (open && panes().some((p) => p.pane === open)) return run("pane.focus", { pane: open });
@@ -1534,12 +1542,12 @@ export default class ProjectBoard extends View {
     const name = `${task.key} ${task.title}`;
     const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
     // branch: the worktree's branch and folder name, if the chat's Worktree box is on (branch.js's format).
-    cx.spawn(async () => run("tab.new", {
+    branchFor(task).catch(() => null).then((branch) => run("tab.new", {
       name: name.length > 32 ? name.slice(0, 31) + "…" : name,
       space: space?.id,
       mod: "shepherdr-chat",
       // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-      props: { chat, provider: "claude", task: task.key, text: name, branch: await branchFor(task), agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+      props: { chat, provider: "claude", task: task.key, text: name, branch, agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
     }));
   }
 
