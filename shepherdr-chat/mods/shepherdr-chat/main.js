@@ -216,8 +216,8 @@ export default class HerdrChat extends View {
     this.embedded = Boolean(p.embedded);
     // Local edit: a side chat (subagents-shepherdr's side.js): read-only, so its permission mode is fixed.
     this.side = Boolean(p.side);
-    // Local edit: a read-only chat (project-board's drafting agent: dontAsk in props.agentArgs): its permission mode
-    // is fixed, and it never makes a worktree.
+    // Local edit: a read-only chat (project-board's drafting agent: its agentArgs keep it off the code in any mode):
+    // it starts in its own mode rather than the last chat's, and it never makes a worktree.
     this.readOnly = Boolean(p.readOnly);
     // Local edit: an archived chat's preview (agents-sidebar-agents' Archived agents tab, embedded): its composer is
     // a button, { label, restore() }, that brings the chat back.
@@ -1244,7 +1244,7 @@ export default class HerdrChat extends View {
     this.ops.push(entry);
     if (this.ops.length > 40) this.ops.shift();
     // Local edit: a held chat answers what it can itself (offline); anything else starts it first (launch).
-    if ((this.side || this.readOnly) && op === "set_permission_mode") return Promise.reject(new Error(this.side ? "A side chat stays read-only" : "This chat stays read-only"));
+    if (this.side && op === "set_permission_mode") return Promise.reject(new Error("A side chat stays read-only"));
     const local = this.conn.hold ? this.offline(op, args) : undefined;
     if (local === undefined && this.conn.hold && !this.launching) {
       this.log(`launch: for ${op}`);

@@ -173,14 +173,20 @@ async function openAgent(key) {
   // The card, framed so it isn't read as the work to do.
   const card = `Spec out ${d.task} from this card. Dig through everything you can reach first and draft the whole thing, then take me through what's left.\n\nTitle: ${d.title || "(none)"}\n\n${d.body || "(no description)"}`;
   const name = `${d.task} ${d.title}`;
+  // The project's code, kept from its writes. Not when it fell back to the home folder: its spec file is in there.
+  const code = chat.cwd !== home() ? chat.cwd.replace(/\/+$/, "") : null;
   herdrRun("tab.new", { name: name.length > 32 ? name.slice(0, 31) + "…" : name, space: d.space, mod: "shepherdr-chat",
     props: { chat: chat.id, provider: "claude", task: d.task, cwd: chat.cwd, readOnly: true, ...(ran ? {} : { text: card }),
-      // It writes a spec, not the work: reading tools only (allowed), and dontAsk refuses everything else rather than
-      // asking. The host's own --permission-mode comes first; the last one counts (readOnly keeps the chat from
-      // changing it).
+      // It writes a spec, not the work. It starts in dontAsk: reading tools only (allowed), everything else refused
+      // rather than asked. The person can switch it to auto to let it explore (run things, write scratch files, use
+      // MCP writes), but never onto the code: deny rules keep Write/Edit off the project folder and the sandbox keeps
+      // Bash off it, in every mode. The host's own --permission-mode comes first; the last one counts.
       agentArgs: ["--tools", "Read,Grep,Glob,WebSearch,WebFetch,Write,Edit,Bash", "--permission-mode", "dontAsk", "--allowedTools", ...allowed(file, await servers(cfg?.claude, chat.cwd)),
+        ...(code ? ["--disallowedTools", `Write(/${code}/**)`, `Edit(/${code}/**)`, `NotebookEdit(/${code}/**)`] : []),
         // Outside Claude Code's sandbox, if it has one on: task.sh writes its request in Herdr's data, gh reaches GitHub.
-        "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"] } }),
+        // Nothing else leaves it (allowUnsandboxedCommands), so its Bash can't write the code either.
+        "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${TASK_SH()}:*`, `${BOARD_SH()}:*`, "gh pr list:*", "gh pr view:*", "gh issue list:*", "gh issue view:*"],
+          ...(code ? { enabled: true, allowUnsandboxedCommands: false, filesystem: { denyWrite: [code] } } : {}) } }),
         "--append-system-prompt", await brief({ task: d.task, url: page.url, file, sh: TASK_SH(), board: BOARD_SH(), source: config.projects[0], cwd: chat.cwd,
           fields: describeFields(schema, people), today: new Date().toISOString().slice(0, 10),
           me: me ? `Leave the people fields out to assign it to ${me}, who is the person you're talking to.` : "" })] },
