@@ -714,7 +714,8 @@ function relationList(ctx, e, name, ids) {
       .when(Boolean(known?.task?.status), (el) => el.child(div().flex_none().child(statusPill(t, (n) => n, known.task.status))));
   };
   return v_flex().gap(2)
-    .child(div().px(4).pb(2).text_size(12.5).text_color(t.muted).child(`${name} (${ids.length})`))
+    .child(h_flex().px(4).pb(2).gap(6).items_center().text_size(12.5).text_color(t.muted).child(name)
+      .child(div().px(6).rounded_full().bg(t.raised).text_size(11.5).text_color(t.foreground).child(String(ids.length))))
     .children(ids.map(row));
 }
 
