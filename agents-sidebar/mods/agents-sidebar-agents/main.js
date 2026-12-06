@@ -99,6 +99,11 @@ function unsentChat() {
 const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "shepherdr-chat"
   && (shared("chat.unsent")?.[p.pane] || shared(NEW_CHAT)?.pane === p.pane));
 
+// New agent's row, as stepping onto it: the space's unsent chat, else start one.
+function toNewAgent() {
+  const chat = unsentChat();
+  return chat ? (run("pane.focus", { pane: chat.pane }), run("shepherdr-chat.focus")) : newAgent();
+}
 function newAgent() {
   const list = installed();
   const space = spaces().find((s) => s.active);
@@ -252,7 +257,7 @@ export default class SideAgents extends Agents {
         else if (c === "archive") {
           const f = focused();
           const a = this.order?.find((x) => f?.terminal && x.address === f.agent) ?? this.order?.find((x) => x.tab === f?.tab);
-          if (!inDrawer && a && !a.pending) openArchive(a, this.order);
+          if (!inDrawer && a && !a.pending) openArchive(a);
         }
         else if (c.startsWith("peek:")) this.peek(c.slice(5));
         // row:<json>: an item of a row's right-click menu (rowMenu): rename in the copy the menu was opened from,
@@ -263,7 +268,7 @@ export default class SideAgents extends Agents {
           if (!a) continue;
           if (action === "rename") { if (from === (inDrawer ? "drawer" : "main")) this.startRename(a, name, cx); }
           else if (inDrawer) continue;
-          else if (action === "archive") openArchive(a, this.order);
+          else if (action === "archive") openArchive(a);
           else if (action === "pin") run("terminal.pin", { terminal: a.address, pinned: !a.pinned });
           else if (action === "spin") spinOut(a, name);
         }
@@ -305,10 +310,7 @@ export default class SideAgents extends Agents {
     const item = tabItems.find((it) => it.key === addr);
     if (item) return openItem(item);
     // New agent: back to the unsent chat a lap left, so stepping past it doesn't start one each time.
-    if (addr === NEW) {
-      const chat = unsentChat();
-      return chat ? (run("pane.focus", { pane: chat.pane }), run("shepherdr-chat.focus")) : newAgent();
-    }
+    if (addr === NEW) return toNewAgent();
     const row = this.order?.find((a) => a.address === addr);
     if (row) focusAgent(row);
   }
@@ -517,7 +519,7 @@ export default class SideAgents extends Agents {
     if (props()?.archive) return archiveDialog(this, t);
     if (props()?.archivedList) return archiveList(this, cx);
     if (!props()?.peek) focusNewChat();
-    if (!props()?.peek && !checking()) takeCleanUps(cx);
+    if (!props()?.peek && !checking()) takeCleanUps(cx, toNewAgent);
     const el = super.render(cx);
     // The rail draws the full panel under drawer.js's veil.
     const collapsed = false;

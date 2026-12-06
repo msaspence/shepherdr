@@ -8,7 +8,6 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 
-import { focusAgent } from "./agents-base.js";
 import { forgetArchived, keepArchived } from "./archived.js";
 
 const MOD = "agents-sidebar-agents";
@@ -42,14 +41,14 @@ const archived = (arch, job = {}) => {
 // Every process under the tab's terminals. A dev server or watcher in its own process group misses the hangup a
 // closing terminal sends and lives on orphaned, and a settled tab (a space's last) kept even the agent running.
 // Local only: hc's pids are this machine's, and a remote space's processes still get the hangup.
-async function endTab(arch) {
+async function endTab(arch, landed) {
   const pids = arch.on ? [] : await processTree(arch.terminals ?? []).catch(() => []);
   if (pids.length) await exec("kill", ["-TERM", ...pids]).catch(() => {});
   const tabs = spaces().find((x) => x.id === arch.space)?.tabs ?? [];
   // Closing a space's last tab closes the space: that one is only put away.
   if (tabs.some((t) => t.id !== arch.tab && !t.settled)) run("tab.close", { id: arch.tab, confirmed: true });
   else run("tab.settle", { id: arch.tab });
-  if (arch.next && panes().some((p) => p.tab === arch.next.tab)) focusAgent(arch.next);
+  landed?.(); // New agent becomes active, not whatever tab herdr picks
   if (!pids.length) return;
   await exec("sleep", ["2"]).catch(() => {});
   await exec("kill", ["-KILL", ...pids]).catch(() => {}); // whatever ignored the TERM; the gone ones just error
@@ -92,8 +91,7 @@ export async function undoArchive() {
     props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: rec.provider, ...(rec.cwd ? { cwd: rec.cwd } : {}), session: rec.session },
   });
 }
-// order: the sidebar's rows. The row below (else above) is selected once the tab has gone, not whatever tab herdr picks.
-export async function openArchive(a, order = []) {
+export async function openArchive(a) {
   if (opening.has(a.tab)) return;
   opening.add(a.tab);
   try {
@@ -101,10 +99,7 @@ export async function openArchive(a, order = []) {
     const terminal = panes().find((p) => p.pane === a.pane)?.terminal ?? null;
     const terminals = panes().filter((p) => p.tab === a.tab && p.terminal).map((p) => p.terminal);
     const on = spaces().find((s) => s.id === a.space)?.machine ?? null;
-    const i = order.findIndex((x) => x.address === a.address);
-    const pick = (x) => x.tab !== a.tab && !x.pending;
-    const next = order.slice(i + 1).find(pick) ?? order.slice(0, Math.max(i, 0)).reverse().find(pick);
-    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal, terminals, on, next: next && { tab: next.tab, pane: next.pane } };
+    const arch = { tab: a.tab, pane: a.pane, space: a.space, name: a.name ?? a.tab_name ?? null, terminal, terminals, on };
     arch.session = await sessionOf(arch).catch(() => null);
     const info = await inspect(arch);
     const git = info && Object.entries(available(info, [], DEFAULTS)).some(([k, v]) => k !== "prs" && v);
@@ -240,13 +235,14 @@ async function stopProcessesIn(info) {
 // The dialog can't run the clean-up itself: closing it cancels its copy's pending execs, so nothing ran.
 // It queues the job here and the sidebar's own copy (main.js render) takes it.
 const QUEUE = "agents-sidebar.cleanup";
-export function takeCleanUps(cx) {
+// landed: run once the archived tab has gone (main.js: New agent becomes active).
+export function takeCleanUps(cx, landed) {
   const jobs = shared(QUEUE);
   if (!jobs?.length) return;
   setShared(QUEUE, []);
   // owner null: a reload or re-render of this copy mid-way (agents touch the mod while working) would cancel it.
   for (const j of jobs) cx.spawn(async () => {
-    if (j.close) await endTab(j.close);
+    if (j.close) await endTab(j.close, landed);
     if (j.chosen) await cleanUp(j.info, j.prs, j.chosen);
   }, { owner: null });
 }
