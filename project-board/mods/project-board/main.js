@@ -187,7 +187,7 @@ export default class ProjectBoard extends View {
       if (prChecks([ok("SUCCESS"), ok("FAILURE")]) !== "failed" || prChecks([ok("SUCCESS"), { __typename: "CheckRun", status: "IN_PROGRESS" }]) !== "pending" || prChecks([ok("SUCCESS"), ok("SKIPPED")]) !== "passed" || prChecks([]) !== null) throw new Error("prChecks is wrong");
       const s1 = snap([{ x: 287, y: 5, w: 260, h: 100 }], [{ x: 0, y: 0, w: 260, h: 100 }], 8);
       const s2 = snap([{ x: 4, y: 500, w: 260, h: 100 }], [{ x: 0, y: 0, w: 260, h: 100 }], 8);
-      if (s1.x !== -7 || s1.y !== -5 || s2.x !== 0 || s2.y !== 0) throw new Error("snap is wrong");
+      if (s1.x !== -7 || s1.y !== -5 || s2.x !== -4 || s2.y !== 0) throw new Error("snap is wrong");
       const wall = [{ x: 200, y: -100, w: 100, h: 300 }];
       const around = route({ x: -100, y: 20, w: 100, h: 60 }, { x: 500, y: 20, w: 100, h: 60 }, wall);
       if (!around || !clear(around, wall, 15)) throw new Error("route crosses a card");
@@ -1148,7 +1148,7 @@ export default class ProjectBoard extends View {
         this.drag.moved = true;
         this.drag.x = (e.local_position.x - ox) / z - this.drag.dx;
         this.drag.y = (e.local_position.y - oy) / z - this.drag.dy;
-        // Snap to nearby cards; holding Alt drags freely.
+        // Snap into line with any card on the board; holding Alt drags freely.
         if (!e.modifiers.alt) {
           const at = this.positions(), rect = (k) => ({ ...at[k], w: this.width(k), h: this.height(k) });
           const mine = [this.drag.key, ...Object.keys(this.drag.group)];
@@ -1840,12 +1840,10 @@ function spawnOffsets() {
 }
 
 const SNAP_GAP = 20; // board px between cards brought up side by side
-// How far to shift the dragged cards so an edge lines up with a nearby card's, or sits SNAP_GAP beside it.
+// How far to shift the dragged cards so an edge lines up with any card's, or sits SNAP_GAP beside it.
 // Rects are { x, y, w, h }; x and y snap separately, each to the closest target within `reach`.
-// Only cards within 3 * SNAP_GAP on the other axis count as nearby.
 function snap(moving, still, reach) {
   const best = { x: null, y: null };
-  const near = (a0, a1, b0, b1) => a0 < b1 + 3 * SNAP_GAP && b0 < a1 + 3 * SNAP_GAP;
   const pick = (axis, edges, targets) => {
     for (const e of edges) for (const t of targets) {
       const d = t - e;
@@ -1853,14 +1851,10 @@ function snap(moving, still, reach) {
     }
   };
   for (const m of moving) for (const s of still) {
-    if (near(m.y, m.y + m.h, s.y, s.y + s.h)) {
-      pick("x", [m.x], [s.x, s.x + s.w + SNAP_GAP]);
-      pick("x", [m.x + m.w], [s.x + s.w, s.x - SNAP_GAP]);
-    }
-    if (near(m.x, m.x + m.w, s.x, s.x + s.w)) {
-      pick("y", [m.y], [s.y, s.y + s.h + SNAP_GAP]);
-      pick("y", [m.y + m.h], [s.y + s.h, s.y - SNAP_GAP]);
-    }
+    pick("x", [m.x], [s.x, s.x + s.w + SNAP_GAP]);
+    pick("x", [m.x + m.w], [s.x + s.w, s.x - SNAP_GAP]);
+    pick("y", [m.y], [s.y, s.y + s.h + SNAP_GAP]);
+    pick("y", [m.y + m.h], [s.y + s.h, s.y - SNAP_GAP]);
   }
   return { x: best.x ?? 0, y: best.y ?? 0 };
 }
