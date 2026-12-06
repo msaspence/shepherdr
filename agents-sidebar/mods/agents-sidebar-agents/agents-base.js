@@ -363,9 +363,12 @@ export default class Agents extends View {
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...subsOf(a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    const pinned = list.filter((a) => a.pinned);
-    const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
+    // A spun-out agent (spinout.js) runs its space: listed first, under its own header.
+    const orchs = new Set(all.filter((x) => x.labels?.["shepherdr.orchestrator"]).map((x) => x.address));
+    const orchestrators = list.filter((a) => orchs.has(a.address));
+    const pinned = list.filter((a) => a.pinned && !orchs.has(a.address));
+    const rest = list.filter((a) => !a.pinned && !orchs.has(a.address));
+    list = [...orchestrators, ...pinned, ...rest];
     this.order = list;
     setAgentOrder(list.filter((a) => !a.pending).map((a) => a.address));
     // with a mod pane focused (a chat), the shown tab's agents count as selected.
@@ -539,7 +542,10 @@ export default class Agents extends View {
 
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
     // space are next to each other in agents(), so neighbours make a group.
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
+    const groups = [
+      ...(orchestrators.length ? [{ id: "orchestrator", label: "Orchestrator", status: null, members: orchestrators }] : []),
+      ...(pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : []),
+    ];
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;

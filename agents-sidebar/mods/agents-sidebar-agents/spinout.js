@@ -5,6 +5,8 @@
 // colour, the chat's model picks for it (prefill.json), and the project board's connection (spaces.json and a copy of
 // its token), with the board filtered to the agent's task and its sub-tasks. Board layout (cards, notes, view) starts fresh.
 // This computer's spaces only: the document edited is this machine's.
+// The agent becomes the space's orchestrator: its terminal is labeled shepherdr.orchestrator (agents-base.js lists it
+// first, under its own header) and it's sent ORCHESTRATE, telling it to run the task's sub-tasks as sub-agents.
 
 import { appHome, exec, hc, notify, panes, readTextFile, run, setShared, shared, spaces, writeTextFile } from "herdr";
 
@@ -74,6 +76,17 @@ function taskOf(a) {
   return names.map((s) => /\b([A-Z]{2}-\d+)\b/i.exec(s ?? "")).find(Boolean)?.[1].toUpperCase() ?? null;
 }
 
+// What a spun-out agent is told: it's an already-running session, so this arrives as a message, not a system prompt.
+const ORCHESTRATE = (task) => `You're now the orchestrator of this space${task ? `, for ${task} and its sub-tasks` : ""}. \
+Don't do the sub-tasks yourself: \
+${task ? `read ${task} with the Notion MCP tools, with its sub-tasks and their Blocked by relations` : "split the work into sub-tasks, noting which depend on which"}, \
+then start one agent per sub-task whose blockers are all done, all of those at once, with \
+\`hc run --bg --no-notify --name <ID> --label title="<3-6 words>" claude-chat "<brief>"\` \
+(plain hc run, so they're your sub-agents and show in this space; never --no-parent). \
+Brief each as a peer: its task ID, what to build, what it must not touch. \
+Each one's report arrives as a message from it: check its work, then start the sub-tasks it unblocked. \
+Keep going until every sub-task is done, then do the integration and tell the person what shipped and what's left.`;
+
 const copyKey = (key, from, to) => shared(key)?.[from] != null && setShared(key, { ...shared(key), [to]: shared(key)[from] });
 
 // The project board's settings for the new space: the old space's connection, the token copied so that forgetting
@@ -129,6 +142,8 @@ export async function spinOut(a, name) {
     for (let i = 0; i < 40 && !spaces().some((s) => s.id === id); i++) await sleep(100);
     // Where Herdr looks for a terminal it adopts again (after a restart): labeled for the space it's in now.
     await Promise.all(terminals.map((t) => hc(["label", t, `herdr.space=${id}`]).catch(() => null)));
+    await hc(["label", a.address, "shepherdr.orchestrator=1"]).catch(() => null);
+    hc(["send", a.address, ORCHESTRATE(task)]).catch(() => null); // waits out a working turn: not awaited
     run("space.select", { id });
     await copyPrefill(from.id, id);
   } catch (e) {
