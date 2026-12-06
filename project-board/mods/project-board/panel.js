@@ -1096,7 +1096,9 @@ function blockView(ctx, e, b, number) {
     : b.type === "callout" && body.icon?.emoji ? div().flex_none().pt(4).child(body.icon.emoji)
     : null;
   // A local comment for the task's agent: a bubble in the line's left gutter while it's hovered (or it has comments).
-  const tab = TEXT_BLOCKS.includes(b.type) && !b.id.startsWith("new-") && changes() ? agentTab(ctx, e.key) : null;
+  // Looked up once per render: spaces() and panes() per block made a long task's render overrun its time limit.
+  if (ctx.agentTabFor !== e.key) { ctx.agentTabFor = e.key; ctx.agentTab = changes() ? agentTab(ctx, e.key) : null; }
+  const tab = TEXT_BLOCKS.includes(b.type) && !b.id.startsWith("new-") ? ctx.agentTab : null;
   const threads = tab ? lineThreadsOf(e.key, b.id).length : 0;
   const bubble = tab && div().id(`line-comment-${b.id}`).size(GUTTER_W - 6).mt(3).flex_none().flex().items_center().justify_center().rounded(5)
     .when(state.hoverLine === b.id || threads > 0, (el) => el.cursor_pointer().text_color(threads ? t.accent : t.muted)
