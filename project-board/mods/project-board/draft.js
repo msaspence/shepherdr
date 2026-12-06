@@ -125,7 +125,9 @@ The project board, where ${task.key}'s card sits: \`${BOARD_SH()}\` puts things 
 - \`board.sh draft "<title>" "<description>"\`: a draft card for work you find that belongs in its own task (a follow-up, a split-off part). The person turns it into a Notion task from the board.
 - \`board.sh add <ID>\`: an existing task's card, such as one ${task.key} depends on.
 - \`board.sh sticky "<text>"\`: a sticky note; \`board.sh text "<text>"\`: a heading or label written on the board.
-Use it when the person asks, or to put down a related task you've found. Say what you added.`,
+Use it when the person asks, or to put down a related task you've found. Say what you added.
+
+Agents you start for this task (one per sub-task, say) must show in this space: start them with plain \`hc run\`, as your sub-agents (\`--outlive-parent\` keeps them running past you). Never use \`--no-parent\`: a terminal with no parent shows in no space.`,
   "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${BOARD_SH()}:*`] } })];
 
 // The space's first Notion database: its fields, and the workspace's people.
