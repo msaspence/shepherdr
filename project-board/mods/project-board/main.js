@@ -809,7 +809,8 @@ export default class ProjectBoard extends View {
     if (this.setup) return this.setup.render(cx);
     const start = shared(MENU_START_KEY);
     if (start && !props()?.peek && !props()?.variant) cx.timer.after(0, (cx) => {
-      if (shared(MENU_START_KEY) !== start) return;
+      // shared() gives a fresh copy of an object each call: the request is matched by its time.
+      if (shared(MENU_START_KEY)?.at !== start.at) return;
       setShared(MENU_START_KEY, null);
       start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
     });
