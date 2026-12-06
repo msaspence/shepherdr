@@ -246,7 +246,7 @@ export default class ProjectBoard extends View {
     // The other space's side panel goes; this one's comes back on the next load (restoreSide needs a cx).
     if (this.side) (this.staleSides ??= []).push(this.side);
     this.side = null;
-    Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, selected: new Set(), loading: false, ...globalThis.projectBoardKept.spaces[space?.id] });
+    Object.assign(this, { space: space?.id, spaceName: space?.name, tasks: [], error: null, provider: null, unconfigured: false, pinned: null, selected: new Set(), loading: false, ...globalThis.projectBoardKept.spaces[space?.id] });
     this.showSpace(space?.id);
     return true;
   }
@@ -272,13 +272,13 @@ export default class ProjectBoard extends View {
         }
         const provider = config ? providers[config.provider] : null;
         // Set before loading, so a failed load shows its error rather than the setup call.
-        if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider });
+        if (space?.id === this.space) Object.assign(this, { unconfigured: !config, provider, pinned: config?.root ?? null });
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
         const tasks = provider ? await provider.load({ config, added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
         tasks.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
         if (space?.id !== this.space) {
           // Switched away meanwhile: keep it, so going back shows it at once (the shown load then handles leavers).
-          globalThis.projectBoardKept.spaces[space?.id] = { tasks, provider, unconfigured: !config };
+          globalThis.projectBoardKept.spaces[space?.id] = { tasks, provider, unconfigured: !config, pinned: config?.root ?? null };
           return;
         }
         if (this.loading !== started) return; // given up on
@@ -302,7 +302,7 @@ export default class ProjectBoard extends View {
         this.error = null;
         this.freezeOldGrid();
         this.placeNewCards();
-        globalThis.projectBoardKept.spaces[space?.id] = { tasks: this.tasks, provider, unconfigured: !config };
+        globalThis.projectBoardKept.spaces[space?.id] = { tasks: this.tasks, provider, unconfigured: !config, pinned: config?.root ?? null };
       } catch (e) {
         if (space?.id === this.space) this.error = String(e.message ?? e);
       } finally {
@@ -492,6 +492,8 @@ export default class ProjectBoard extends View {
       pos[this.drag.key] = { x: this.drag.x, y: this.drag.y };
       for (const [k, off] of Object.entries(this.drag.group)) pos[k] = { x: this.drag.x + off.x, y: this.drag.y + off.y };
     }
+    // The space's root task (a spun-out orchestrator's, spinout.js) is held at the view's top left, whatever the pan.
+    if (pos[this.pinned]) pos[this.pinned] = { x: (PIN_INSET - this.view.x) / this.view.z, y: (PIN_INSET - this.view.y) / this.view.z };
     return pos;
   }
 
@@ -1225,7 +1227,7 @@ export default class ProjectBoard extends View {
       )
       .children(layers)
       .children(
-        cards.filter((task) => cardOn(task.key)).flatMap((task) => [
+        cards.filter((task) => cardOn(task.key)).sort((a, b) => (a.key === this.pinned) - (b.key === this.pinned)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
           ...(task.draft ? [this.draftOutline(t, task, pos[task.key])] : []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
@@ -1479,10 +1481,11 @@ export default class ProjectBoard extends View {
     // Dragging an unselected card selects just it (the rest are deselected); a selected one carries the selection along.
     const wasSelected = this.selected.has(key);
     if (!wasSelected) this.selected = new Set([key]);
+    if (key === this.pinned) return cx.notify(); // held in its corner: selected, never dragged
     const z = this.view.z;
     const world = this.positions();
     const group = {};
-    if (this.selected.has(key)) for (const k of this.selected) if (k !== key && world[k]) group[k] = { x: world[k].x - world[key].x, y: world[k].y - world[key].y };
+    if (this.selected.has(key)) for (const k of this.selected) if (k !== key && k !== this.pinned && world[k]) group[k] = { x: world[k].x - world[key].x, y: world[k].y - world[key].y };
     this.drag = { key, x: world[key].x, y: world[key].y, dx: e.local_position.x / z, dy: e.local_position.y / z, group, wasSelected };
     cx.notify();
   }
@@ -1820,6 +1823,7 @@ function statusLook(t, a, checks) {
     : [t[a.status] ?? t.accent, false];
 }
 
+const PIN_INSET = 16; // screen px between the pinned root card and the board's top left
 const WATERFALL_GAP = 70; // board px between a waterfall's rows (room for the arrows) and its cards
 // Card offsets (task key -> { x, y } from the layout's top left) for tasks in a waterfall: a card's row is one below
 // its lowest blocker on the board (blockers at the top), and it sits at its blockers' mean x, or else just right of
