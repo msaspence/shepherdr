@@ -147,11 +147,14 @@ async function copyLink(label, url) {
 // The chat's queue of things sent with the agent's next prompt (shepherdr-chat's composer.js COMMENTS): tab -> [item].
 const COMMENTS = "chat.comments";
 const fixId = (pr, ch) => `check:${pr.url}:${ch.key}`;
+// Every repair is on an open PR, so the fix goes up to it (a hold item sent alongside, from Auto fix, delays this).
+const pushLine = (pr) => `If you changed code, commit it and push to the PR's branch so PR ${pr.number ? `#${pr.number} ` : ""}(${pr.url}) picks it up, unless this prompt asks you to hold the push.`;
 const fixPrompt = (pr, ch) => [
   `The "${ch.name}" check is failing on PR #${pr.number} (${pr.url})${ch.url ? `; its details: ${ch.url}` : ""}.`,
   "Research the failure before changing anything: read the check's output (gh pr checks, gh run view --log-failed) and work out exactly what fails and why.",
   "Understand how our work caused it. If it didn't (a flaky test, a broken base branch, an outage), say so with the evidence instead of changing code to hide it.",
   "Then fix the underlying cause in a way that keeps the system as a whole correct and resilient. The goal is not just a green check: don't skip, disable, loosen or special-case tests, lint rules or the check itself, and don't paper over flakiness with retries or longer timeouts. If the check really is wrong, explain why before changing it.",
+  pushLine(pr),
   "Report what failed, the root cause, and what you changed.",
 ].join("\n");
 
@@ -229,7 +232,9 @@ const commentPrompt = (pr, th, c) => {
     `${c.login} left a comment on PR ${pr.number ? `#${pr.number} ` : ""}(${pr.url})${th.path ? ` on ${where(th)}` : ""}: ${c.url}`,
     `Fetch it before acting${api ? ` (gh api ${api})` : ""}, and read its whole thread with any replies, so you work from the latest version: it may have been edited or answered since.`,
     "Follow the prompt this came with: if it asks a question about the comment or to plan first, do that and don't change code yet.",
-    "With no other ask, address it: make the change it asks for, or if you think it's wrong, say why with the evidence. Report what you did.",
+    "With no other ask, address it: make the change it asks for, or if you think it's wrong, say why with the evidence.",
+    pushLine(pr),
+    "Report what you did.",
   ].join("\n");
 };
 const threadRoot = (th) => th.comments.find((c) => c.url && !c.pending);
@@ -927,7 +932,9 @@ const conflictPrompt = (pr) => [
   `PR #${pr.number} (${pr.url}) has merge conflicts with ${pr.base}${pr.conflicts?.length ? ` in ${pr.conflicts.map((f) => f.path).join(", ")}` : ""}.`,
   `Fetch ${pr.base} and merge it into this branch, then resolve each conflict by understanding what both sides meant: keep both changes' intent, don't just take one side.`,
   "Follow the prompt this came with: if it asks a question or to plan first, do that and don't change code yet.",
-  "Run the tests or checks that cover the files you touched, then report how you resolved each conflict.",
+  "Run the tests or checks that cover the files you touched.",
+  pushLine(pr),
+  "Report how you resolved each conflict.",
 ].join("\n");
 const conflictItem = (pr, submit) => ({ id: `conflicts:${pr.url}`, label: `Conflicts with ${pr.base}`, url: pr.url,
   prompt: conflictPrompt(pr), ...(submit ? { submit: true } : {}) });
@@ -1144,7 +1151,7 @@ function showRepo(ctx, prs) {
 const reviewItem = (pr, r) => ({ id: `comment:${r.url}`, kind: "pr-comment", label: `${r.login}'s review`, url: r.url,
   prompt: commentPrompt(pr, {}, { login: r.login, url: r.url }) });
 const changesItem = (pr) => ({ id: `changes:${pr.url}`, label: `Requested changes on #${pr.number}`, url: pr.url,
-  prompt: `Changes were requested on PR #${pr.number} (${pr.url}). Read its reviews and unresolved threads (gh pr view ${pr.url} --comments) and address them; if you think one is wrong, say why with the evidence. Report what you did.` });
+  prompt: `Changes were requested on PR #${pr.number} (${pr.url}). Read its reviews and unresolved threads (gh pr view ${pr.url} --comments) and address them; if you think one is wrong, say why with the evidence.\n${pushLine(pr)}\nReport what you did.` });
 // Each group { key, icon, label, item } or { key, icon, label, children: [{ id, icon, label, sub?, item }] }.
 // CodeRabbit is reviewing again (its check is running, or its summary comment has its "review in progress" block):
 // its standing review is about to be replaced, so Repairs leaves it out.
