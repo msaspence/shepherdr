@@ -15,6 +15,10 @@ import { configsFor, editableMd, mdBlock, plainRich, staleTask } from "./panel.j
 // key -> { space, title, body, task?: its Notion task's key once created, page?: that page's id, chat?: { id (its
 // shepherdr-chat), cwd } }
 export const DRAFTS = "project-board.drafts";
+// Each drafting agent's stage, by task key: {stage, n} from its `task.sh status` (watchDrafts publishes it), for
+// shepherdr-chat's Discovery Mode box. Its Move to implementation asks the board through IMPLEMENT ({key, tab, at}).
+export const DRAFT_STATUS = "project-board.draft-status";
+export const IMPLEMENT = "project-board.implement";
 export const isDraft = (k) => k.startsWith("draft-");
 const drafts = () => shared(DRAFTS) ?? {};
 const update = (key, patch) => drafts()[key] && setShared(DRAFTS, { ...drafts(), [key]: { ...drafts()[key], ...patch } });
@@ -222,6 +226,13 @@ export function watchDrafts(cx, created, implement) {
       busy.delete(key);
       cx.notify();
     }
+    // Each chat's stage, published only when it changed (setShared re-renders every mod).
+    const status = {};
+    for (const key of Object.keys(drafts()).filter((k) => chatOf(k) && drafts()[k].task)) {
+      const [stage, n] = ((await readTextFile(`${specPath(key)}.status`).catch(() => null)) ?? "").trim().split(" ");
+      status[drafts()[key].task] = { stage: stage || null, n: Number(n) || 0 };
+    }
+    if (JSON.stringify(status) !== JSON.stringify(shared(DRAFT_STATUS) ?? {})) setShared(DRAFT_STATUS, status);
     // A .go for a spec no draft card's chat owns would otherwise wait out task.sh's 2 minutes.
     const dir = `${appHome()}/data/project-board/drafts`;
     const known = new Set(Object.keys(drafts()).filter(chatOf));
@@ -387,8 +398,17 @@ export function endChat(key) {
   const chat = chatOf(key);
   const h = chat && hostOf(chat.id);
   if (h) hc(["kill", h.address]);
-  exec("sh", ["-c", 'rm -f "$1" "$1".go "$1".result', "sh", specPath(key)]);
+  exec("sh", ["-c", 'rm -f "$1" "$1".go "$1".result "$1".status', "sh", specPath(key)]);
   if (drafts()[key]?.task) { const all = { ...drafts() }; delete all[key]; setShared(DRAFTS, all); }
+}
+
+// Move to implementation: the drafting agent archived (its host stopped and its tab closed; its card keeps it, as
+// a closed chat, to reopen) and an implementation agent's chat opened for the task (`start`: the board's startAgent).
+export function moveToImplementation(task, tab, start) {
+  const h = draftHost(task);
+  start();
+  if (h?.host) hc(["kill", h.host.address]);
+  if (tab) herdrRun("tab.close", { id: tab, confirmed: true });
 }
 
 export function removeDrafts(keys) {

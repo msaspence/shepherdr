@@ -2948,6 +2948,26 @@ export default class HerdrChat extends View {
     return el;
   }
 
+  // Local edit: a drafting agent's (project-board's draft.js: readOnly, with a task) Discovery Mode box: its stage, from
+  // its `task.sh status` (the board's shared "project-board.draft-status"), and Move to implementation, which asks
+  // the board (shared "project-board.implement") to archive this agent and open an implementation agent's chat.
+  discoveryBox(t) {
+    const st = this.readOnly && this.task && shared("project-board.draft-status")?.[this.task];
+    if (!st) return null;
+    const ready = st.stage === "ready";
+    const text = { explore: "Exploring existing code and behaviour", draft: "Drafting the spec", ready: "Ready for implementation",
+      questions: `${plural(st.n, "question")} ${st.n === 1 ? "needs a decision" : "need decisions"}` }[st.stage] ?? "Starting discovery";
+    return h_flex().w_full().px(14).py(10).gap(12).items_center().rounded(10).border_1().border_color(alpha(t.accent, 0.5)).bg(alpha(t.accent, 0.1))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_size(13).font_semibold().text_color(t.accent).child("Discovery Mode"))
+        .child(div().truncate().text_size(12).text_color(ready ? t.foreground : t.muted).child(text)))
+      .child(h_flex().id("discovery-implement").flex_none().h(28).px(12).rounded(6).items_center().cursor_pointer().text_size(12.5)
+        .map((e) => (ready ? e.bg(t.accent).text_color(t.background).font_semibold().hover((s) => s.opacity(0.9))
+          : e.border_1().border_color(alpha(t.accent, 0.5)).text_color(t.accent).hover((s) => s.bg(alpha(t.accent, 0.15)))))
+        .on_click(() => setShared("project-board.implement", { key: this.task, tab: this.myPane()?.tab, at: Date.now() }))
+        .child("Move to implementation"));
+  }
+
   renderChat(cx) {
     this.renders = (this.renders ?? 0) + 1;
     scrollHover.off = Boolean(this.hoverOff);
@@ -3034,7 +3054,7 @@ export default class HerdrChat extends View {
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
       .children(trays)
       .child(composer)
-      .children([widgetTray(this, below, t)].filter(Boolean))
+      .children([widgetTray(this, below, t), this.discoveryBox(t)].filter(Boolean))
       // The hint line, and the branch at its right end.
       .child(h_flex().h(16).px(6).gap(10).items_center()
         .child(div().flex_1().min_w(0).text_size(11).truncate().text_color(this.flashText ? t.blocked : t.dim).child(hintText ?? ""))

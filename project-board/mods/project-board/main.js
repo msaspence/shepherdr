@@ -7,7 +7,7 @@ import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
 import { clear, route } from "./route.js";
 import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, crumbs, headerOpen, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
-import { DRAFTS, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
+import { DRAFTS, IMPLEMENT, moveToImplementation, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
@@ -827,6 +827,13 @@ export default class ProjectBoard extends View {
       setShared(MENU_START_KEY, null);
       if (Date.now() - start.at > 10_000) return; // a click from before a reload, or while no board was showing
       start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
+    });
+    const move = shared(IMPLEMENT);
+    if (move && !props()?.peek && !props()?.variant) cx.timer.after(0, () => {
+      if (shared(IMPLEMENT)?.at !== move.at) return;
+      setShared(IMPLEMENT, null);
+      if (Date.now() - move.at > 10_000) return;
+      moveToImplementation(move.key, move.tab, () => this.startAgent(this.tasks.find((x) => x.key === move.key) ?? { key: move.key, title: move.title ?? "" }));
     });
     const openDraft = shared(OPEN_DRAFT_KEY);
     if (openDraft && !props()?.peek) cx.timer.after(0, () => { if (shared(OPEN_DRAFT_KEY) !== openDraft) return; setShared(OPEN_DRAFT_KEY, null); openDraftAgent(openDraft, cx); });

@@ -103,6 +103,14 @@ spec meets its bar and the person agrees, then sets the queued one. The chat sta
 splits the panel again. **End chat** ends the host and forgets the draft (the task stays). A host that's gone (Herdr
 restarted) starts again on the same chat, resuming its session. Drafts are kept in shared `project-board.drafts`.
 
+Under the drafting chat's prompt, shepherdr-chat draws a blue **Discovery Mode** box (`discoveryBox`, for a readOnly chat
+with a task): the agent's stage and **Move to implementation**. The agent sets its stage with `task.sh status <spec>
+<explore|draft|questions|ready> [n]`, which writes `<spec>.status` straight away (no round trip); the board's draft
+poll publishes every drafting chat's stage in shared `project-board.draft-status` (task key -> `{stage, n}`), only when
+it changed. The button puts `{key, tab, at}` in shared `project-board.implement`; the board (not a peek or variant copy,
+within 10 seconds) opens an implementation agent's chat as New agent does (`startAgent`: the task's ID and title in the
+composer, unsent), stops the drafting host and closes its tab. The card keeps the draft as a closed chat to reopen.
+
 ## Agents' board tool
 
 `board.sh` lets any agent put things on its space's board (else the only space with one): `draft "<title>"
