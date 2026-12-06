@@ -346,6 +346,7 @@ export default class HerdrChat extends View {
       const draft = (await loadDrafts())[this.draftKey()];
       if (!draft || !this.conn.hold || this.composer.value !== (p.text ?? "") || await readRegistry(this.chat)) return;
       this.savedDraft = draft;
+      this.draftAt = this.draftKey();
       this.composer.set(draft);
       this.debug.mark();
       cx.notify();
@@ -1311,7 +1312,9 @@ export default class HerdrChat extends View {
       this.fileComments(comments.map((c) => c.id), (list, ids) => list.map((c) => (ids.has(c.id) ? { ...c, sent: true } : c)));
     }
     const sent = withComments(text, comments);
-    if (this.conn.hold) saveDraft(this.draftKey(), "");
+    // Not only while held: an op the held chat can't answer (launch) may have started its host before this send, and a
+    // worktree launch moves cwd, so the draft goes under the key it was saved at.
+    if (this.savedDraft || this.draftAt) { saveDraft(this.draftAt ?? this.draftKey(), ""); this.savedDraft = ""; this.draftAt = null; }
     this.timeline.toBottom();
     // Local edit: a held chat goes straight to the conversation, its message in the timeline, while launch runs.
     const pending = this.conn.hold || this.launching ? { id: `pending-${Date.now()}`, kind: "user", source: "composer", text: sent, ts: Date.now(), imagePaths: images } : null;
@@ -2954,7 +2957,8 @@ export default class HerdrChat extends View {
     const typed = this.composer.value;
     if (this.conn.hold && !this.launching && typed !== (this.savedDraft ?? "")) {
       this.savedDraft = typed;
-      saveDraft(this.draftKey(), typed);
+      this.draftAt = this.draftKey();
+      saveDraft(this.draftAt, typed);
     }
     const t = theme();
     const s = this.store.state;
