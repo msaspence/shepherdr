@@ -248,6 +248,12 @@ export default class SideAgents extends Agents {
         // ones (archived, other spaces) after the published order, so agent.next runs into them.
         else if (c === "next" || c === "prev") { if (!inDrawer) this.step(c === "next" ? 1 : -1); }
         else if (c === "undo") { if (!inDrawer) undoArchive(); }
+        // archive: the selected row's agent, as its archive button (step's pick: the focused agent, else the tab's row).
+        else if (c === "archive") {
+          const f = focused();
+          const a = this.order?.find((x) => f?.terminal && x.address === f.agent) ?? this.order?.find((x) => x.tab === f?.tab);
+          if (!inDrawer && a && !a.pending) openArchive(a);
+        }
         else if (c.startsWith("peek:")) this.peek(c.slice(5));
         // row:<json>: an item of a row's right-click menu (rowMenu): rename in the copy the menu was opened from,
         // the rest in the sidebar's own copy, which outlives the menu and any drawer.

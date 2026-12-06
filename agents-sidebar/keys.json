@@ -4,6 +4,7 @@
     "cmd-]": "agents-sidebar-agents.next",
     "cmd-[": "agents-sidebar-agents.prev",
     "cmd-k": "agents-sidebar-context-panel.find",
-    "cmd-z": "agents-sidebar-agents.undo"
+    "cmd-z": "agents-sidebar-agents.undo",
+    "cmd-ctrl-a": "agents-sidebar-agents.archive"
   }
 }
