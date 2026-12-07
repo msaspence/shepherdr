@@ -13,8 +13,8 @@ redraws whenever the file changes.
   `herdr-app do tab.new '{"mod":"build-booklet","name":"Booklet: Login fix","props":{"file":"/Users/me/build-booklets/x.json"}}'`.
 - With no `file`: the newest `.json` in `~/build-booklets`. The palette's **Build Booklet: open the newest**
   does this.
-- In the context panel: a **Booklet** tab shows the newest booklet whose `cwd` is the selected agent's folder
-  (or a folder above it), with a fold listing the others (the tab's badge counts them when there's more
+- In the context panel: a **Booklet** tab shows the selected agent's newest booklet (its `terminal` is the
+  agent's; one with no `terminal` goes by `cwd`: the agent's folder or one above it), with a fold listing the others (the tab's badge counts them when there's more
   than one). It scans `~/build-booklets` at most every 4s, rereading only changed files.
   It's a `fill` tab: it pads and scrolls itself, so a wide panel gives it the whole width, not a list
   beside a blank detail column. Diagrams scale down (to 0.55 at most) to fit it.
@@ -60,7 +60,10 @@ its icon:
    a why line (lightbulb), and a **More** fold.
 6. **Loose bricks** (triangle-alert): tagged lines: decision (blue), risk (red), untested (amber), todo (grey);
    a brick with a `more` opens it (the brick in plain words) when clicked; a chevron says it can.
-7. **Check your build** (circle-check): question cards with an **Answer** fold.
+7. **Evolution** (history): how the session got there, a row per turn that changed direction, badged by who:
+   You (user), Sub-agent (bot), or another agent (plug, named by `who`); `more` opens on click, as a brick's.
+   The other sections describe the end state only.
+8. **Check your build** (circle-check): question cards with an **Answer** fold.
 
 Body text is Markdown (`**bold**`, `` `code` ``, blank-line paragraphs) in a selectable `TextView`, the only
 text that reports a selection. A TextView takes no `font_family`, so it's in the UI font; it does draw bold.
@@ -83,6 +86,7 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
   "gears": { "diagram": D, "steps": ["…"] },
   "steps": [{ "title": "…", "parts": ["src/main.js:120"], "code": ["+added", "-removed", " same"], "why": "…", "more": "…" }],
   "bricks": [{ "tag": "decision|risk|untested|todo", "text": "…", "more": "…" }],
+  "evolution": [{ "from": "human|subagent|agent", "who": "CodeRabbit", "text": "…", "more": "…" }],
   "quiz": [{ "q": "…", "a": "…" }]
 }
 ```

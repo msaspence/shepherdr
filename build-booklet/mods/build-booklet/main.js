@@ -13,9 +13,12 @@ const BOX_W = 210, BOX_H = 60, COL_GAP = 32, ROW_GAP = 66; // diagram boxes and 
 const ICON = { new: "plus", chg: "pencil", del: "minus", old: "circle-dashed", gear: "cog" }; // lucide, in icons/
 const ico = (name, size = 14) => svg(`mods/build-booklet/icons/${name}.svg`).size(size).flex_none();
 const KEY = [["new", "new"], ["chg", "changed"], ["del", "removed"], ["old", "untouched"], ["gear", "flow"]];
+// An evolution entry's `from` → its icon, label and colour.
+const FROM = { human: ["user", "You", "gear"], subagent: ["bot", "Sub-agent", "new"], agent: ["plug", "Other agent", "chg"] };
 const TAG = { decision: "gear", risk: "del", untested: "chg", todo: "old" }; // a loose brick's tag → its colour
 const SECTIONS = [["lid", "package", "Box lid"], ["parts", "blocks", "Parts list"], ["subs", "puzzle", "Sub-assemblies"],
-  ["gears", "cog", "Gear train"], ["steps", "hammer", "Build steps"], ["bricks", "triangle-alert", "Loose bricks"], ["quiz", "circle-check", "Check your build"]];
+  ["gears", "cog", "Gear train"], ["steps", "hammer", "Build steps"], ["bricks", "triangle-alert", "Loose bricks"],
+  ["evolution", "history", "Evolution"], ["quiz", "circle-check", "Check your build"]];
 
 const colors = (t) => ({ new: t.ansi2, chg: t.ansi3, del: t.ansi1, old: t.muted, gear: t.ansi4 });
 const tint = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + a : c);
@@ -349,6 +352,7 @@ class Pages {
       gears: b.gears && (() => this.gears(t, c, b.gears)),
       steps: b.steps?.length && (() => this.steps(t, c, b.steps, cx)),
       bricks: b.bricks?.length && (() => this.bricks(t, c, b.bricks, cx)),
+      evolution: b.evolution?.length && (() => this.evolution(t, c, b.evolution, cx)),
       quiz: b.quiz?.length && (() => this.quiz(t, c, b.quiz, cx)),
     };
     let first = true; // the first section's rule sits closer to the header
@@ -533,18 +537,31 @@ class Pages {
   }
 
   bricks(t, c, bricks, cx) {
-    return v_flex().gap(12).mt(10).children(bricks.map((x, i) => {
-      const k = TAG[x.tag] ?? "old";
-      // `more`: the brick in plain words (what it is, why it matters, what to do), shown by clicking the brick.
-      const key = `brick-${i}`, open = this.open.has(key);
-      return this.commentable(t, key, `the ${x.tag ?? ""} loose brick`, x.text ?? "", v_flex().id(`brick-row-${i}`).gap(8).px(8).py(6).rounded(8)
+    return this.rows(t, "brick", bricks.map((x) => ({ ...x, kind: TAG[x.tag] ?? "old", label: x.tag ?? "", what: `the ${x.tag ?? ""} loose brick` })), c);
+  }
+
+  // How the session got here: one row per turn it took (`from`: human, subagent or agent; `who` names it).
+  evolution(t, c, list, cx) {
+    return this.rows(t, "evo", list.map((x) => {
+      const [icon, label, kind] = FROM[x.from] ?? FROM.agent;
+      return { ...x, kind, icon, label: x.who ?? label, what: `the evolution entry from ${x.who ?? label}` };
+    }), c);
+  }
+
+  // Rows of a badge and a line; `more` (the line in plain words) is shown by clicking the row.
+  rows(t, id, items, c) {
+    return v_flex().gap(12).mt(10).children(items.map((x, i) => {
+      const k = x.kind;
+      const key = `${id}-${i}`, open = this.open.has(key);
+      return this.commentable(t, key, x.what, x.text ?? "", v_flex().id(`${id}-row-${i}`).gap(8).px(8).py(6).rounded(8)
         .when(Boolean(x.more), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); }))
         .child(h_flex().gap(12).items_start()
-          .child(div().w(92).flex_none().py(2).rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_center().text_size(13).font_black().child(x.tag ?? ""))
-          .child(div().flex_1().min_w(0).child(md(`brick-${i}~`, x.text)))
+          .child(h_flex().w(92).flex_none().py(2).gap(4).justify_center().items_center().rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_size(13).font_black()
+            .when(Boolean(x.icon), (e) => e.child(ico(x.icon, 12))).child(div().truncate().child(x.label)))
+          .child(div().flex_1().min_w(0).child(md(`${key}~`, x.text)))
           .when(Boolean(x.more), (e) => e.child(ico(open ? "chevron-down" : "chevron-right", 16).mt(4).text_color(t.muted))))
-        .when(open && Boolean(x.more), (e) => e.child(div().pl(104).child(md(`brick-${i}~more`, x.more, 15)))));
+        .when(open && Boolean(x.more), (e) => e.child(div().pl(104).child(md(`${key}~more`, x.more, 15)))));
     }));
   }
 
@@ -557,7 +574,7 @@ class Pages {
 }
 
 // ---- The context panel's Booklet tab (agents-sidebar-context-panel) ----
-// The booklets for the agent's folder (a booklet's `cwd` is the folder, or one above it), newest first: the newest
+// The agent's booklets (by its terminal; an older one without, by folder), newest first: the newest
 // drawn, the others listed to pick from, and Open in tab. Every booklet's JSON is read once and again when its
 // file changes (by mtime), at most every POLL; shared by every panel.
 const POLL = 4000;
@@ -584,7 +601,10 @@ function booklets(ctx) {
     });
   }
   const cwd = ctx.cwd ?? "";
-  return [...cache.files].filter(([, e]) => e.b?.cwd && (cwd === e.b.cwd || cwd.startsWith(`${e.b.cwd}/`)))
+  // The agent's own (its terminal wrote them); one with no terminal (older) goes by folder.
+  const term = ctx.agent?.terminal;
+  return [...cache.files].filter(([, e]) => e.b?.terminal ? e.b.terminal === term
+    : e.b?.cwd && (cwd === e.b.cwd || cwd.startsWith(`${e.b.cwd}/`)))
     .sort((x, y) => y[1].m - x[1].m).map(([file, e]) => ({ file, b: e.b }));
 }
 
@@ -596,7 +616,7 @@ function booklets(ctx) {
     const { t, cx } = ctx;
     const list = booklets(ctx);
     if (!list.length) return div().p(16).text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
-      .child(cache.at ? "No booklet for this agent's folder yet. Ask it for a build booklet." : "Loading…");
+      .child(cache.at ? "No booklet for this agent yet. Ask it for a build booklet." : "Loading…");
     const shown = list.find((x) => x.file === ctx.state.file) ?? list[0];
     const tab = agentTabOf(shown.b, ctx.agent?.tab ?? ctx.tab ?? null);
     const talk = tab ? { tab, file: shown.file, title: shown.b.title ?? "Build booklet" } : null;
@@ -634,5 +654,6 @@ const SAMPLE = {
   gears: { diagram: { rows: [["t"], ["m"]], nodes: { t: { label: "click", kind: "gear" }, m: { label: "moves", kind: "gear" } }, edges: [{ from: "t", to: "m" }] }, steps: ["**Trigger**", "**Movement**"] },
   steps: [{ title: "Step", parts: ["a.js"], code: ["+added", "-removed", " same"], why: "because", more: "detail" }],
   bricks: [{ tag: "decision", text: "**Chose** x" }, { tag: "risk", text: "y" }],
+  evolution: [{ from: "human", text: "**Asked** for y", more: "z" }, { from: "subagent", text: "a" }, { from: "agent", who: "Codex", text: "b" }],
   quiz: [{ q: "Why?", a: "Because." }],
 };
