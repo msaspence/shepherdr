@@ -380,9 +380,9 @@ class Pages {
     sel.onSelect = talk ? (md, s, cx) => {
       const el = md.split("~")[0];
       if (s?.text && md.includes("~") && el !== "other") { this.selection = { md, el, text: s.text, range: s.range ?? null, position: s.position ?? null, at: Date.now() }; cx.notify(); return; }
-      // Cleared: kept a moment, as pressing the pill clears it before the press lands.
-      const at = this.selection?.at;
-      cx.timer.after(600, (cx) => { if (this.selection?.at === at) { this.selection = null; cx.notify(); } });
+      // Cleared: the pill goes at once. A press on the pill that cleared it still lands (the redraw comes after the
+      // press, and the pill holds its own copy of the selection).
+      if (this.selection) { this.selection = null; cx.notify(); }
     } : null;
     // The selections commented on, highlighted: the open ones in the accent's tint, resolved ones fainter.
     sel.highlights = talk ? (md) => Object.values(threadsAll()).filter((th) => th.file === talk.file && th.md === md && th.range)
