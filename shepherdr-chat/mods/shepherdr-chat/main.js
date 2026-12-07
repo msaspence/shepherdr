@@ -1401,7 +1401,7 @@ export default class HerdrChat extends View {
       const text = this.store.lastAssistantText();
       if (text) {
         cx.write_to_clipboard(text);
-        this.copied = text.length;
+        this.copiedLen = text.length;
         this.flash("Copied the last answer", cx);
       } else this.flash("Nothing to copy yet", cx);
       return;
@@ -2189,7 +2189,7 @@ export default class HerdrChat extends View {
 
   copy(id, text, cx) {
     cx.write_to_clipboard(text ?? "");
-    this.copied = (text ?? "").length;
+    this.copiedLen = (text ?? "").length;
     this.copiedAt.set(id, Date.now());
     this.lastCopy = { id, len: (text ?? "").length };
     if (id.startsWith("code:")) this.setCodeProps(id.slice(5), null, cx);
@@ -2338,7 +2338,7 @@ export default class HerdrChat extends View {
         const what = this.store.state.git?.name;
         if (!what) return;
         cx.write_to_clipboard(what);
-        this.copied = what.length;
+        this.copiedLen = what.length;
         this.lastCopy = { id: "branch", len: what.length, text: what };
         return this.flash(`Copied ${what}`, cx);
       }
@@ -2789,7 +2789,7 @@ export default class HerdrChat extends View {
       place: this.place, zoomed: me?.zoomed ?? null, zoomedPane: panes().find((p) => p.tab === me?.tab && p.zoomed)?.pane ?? null, paneTitle: me?.title ?? null, name: this.displayName(),
       tabName: spaces().flatMap((sp) => sp.tabs).find((x) => x.id === me?.tab)?.name ?? null, host: host ? { address: host.address, status: host.status } : null,
       hostPane: this.hostPane()?.pane ?? null, focusedPane: focused()?.pane ?? null,
-      flash: this.flashText?.text ?? null, lastSend: this.lastSend ?? null, lastAnswer: this.lastAnswer ?? null, copied: this.copied ?? null,
+      flash: this.flashText?.text ?? null, lastSend: this.lastSend ?? null, lastAnswer: this.lastAnswer ?? null, copied: this.copiedLen ?? null,
       ops: this.ops.slice(-20).map((o) => ({ op: o.op, ok: o.ok, error: o.error, data: o.op === "send" || o.op === "abort" || o.op === "handoff" ? o.data : undefined })),
       log: this.logLines.slice(-30),
       // v2 view state
