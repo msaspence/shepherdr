@@ -1,0 +1,65 @@
+# build-booklet
+
+A mod that draws a **Build Booklet**: an explanation of a change an agent made, laid out like LEGO building
+instructions, so a person can catch up on agent-written code fast. Made for readers who struggle with walls of
+text: pictures first, short lines, bold key words, colour paired with icons.
+
+An agent writes the booklet as JSON (a Claude Code skill does this; the format is below). The mod reads it and
+redraws whenever the file changes.
+
+## Opening it
+
+- `tab.new {mod: "build-booklet", name, props: {file}}`, for example from an agent:
+  `herdr-app do tab.new '{"mod":"build-booklet","name":"📦 Login fix","props":{"file":"/Users/me/build-booklets/x.json"}}'`.
+- With no `file`: the newest `.json` in `~/build-booklets`. The palette's **Build Booklet: open the newest**
+  does this.
+
+## The page
+
+One scrolling column (900px at most), the theme's colours, in Atkinson Hyperlegible (bundled in `fonts/`).
+A colour key (➕ new, ✏️ changed, ➖ removed, ▫️ untouched, ⚙️ flow) heads it; each section has a rule
+and a big emoji heading:
+
+1. 📦 **Box lid**: the one-sentence result, a red BEFORE and green AFTER card, three bullets.
+2. 🧰 **Parts list**: the files as chips by group, `+adds −dels`, the key ones larger.
+3. 🧩 **Sub-assemblies**: a diagram of the modules, then a card each: is, studs, sockets, changed.
+4. ⚙️ **Gear train**: a diagram of the runtime flow, then numbered blue gears, one line each.
+5. 🔨 **Build steps**: a big number, a title, a Parts bar, a diff excerpt (added lines green, removed red),
+   a 💡 why line, and a **More** fold.
+6. ⚠️ **Loose bricks**: tagged lines: decision (blue), risk (red), untested (amber), todo (grey).
+7. ✅ **Check your build**: question cards with an **Answer** fold.
+
+Inline text takes `**bold**` and `` `code` `` and blank-line paragraphs, and is laid out word by word so it
+wraps. Not TextView.markdown: it draws `**bold**` at the normal weight here, and bold is what the page is
+skimmed by.
+
+Diagrams: rows of 210×60 boxes, each row centred, coloured by kind (a removed one dashed). Edges are
+painted paths (`PathBuilder` + `window.paint_path`): a curve to the next row or sideways within one;
+an edge going up or skipping a row leaves through the gap beside its row, runs round the right of the
+diagram in its own lane, and comes in through the gap beside its target's, so it never crosses a box.
+`cut` edges are dashed red and end in ✕; `dashed` ones are dashed. Labels sit on the line, drawn last.
+
+## The format
+
+```json
+{
+  "title": "…", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
+  "lid": { "sentence": "…", "before": ["…"], "after": ["…"], "bullets": [{ "k": "You can now", "v": "…" }] },
+  "parts": [{ "group": "…", "files": [{ "name": "main.js", "kind": "chg", "add": 26, "del": 25, "key": true }] }],
+  "subs": { "diagram": D, "cards": [{ "name": "…", "kind": "chg", "is": "…", "studs": "…", "sockets": "…", "changed": "…" }] },
+  "gears": { "diagram": D, "steps": ["…"] },
+  "steps": [{ "title": "…", "parts": ["file"], "code": ["+added", "-removed", " same"], "why": "…", "more": "…" }],
+  "bricks": [{ "tag": "decision|risk|untested|todo", "text": "…" }],
+  "quiz": [{ "q": "…", "a": "…" }]
+}
+```
+
+`D` is `{ "rows": [["a"], ["b", "c"]], "nodes": { "a": { "label": "…", "sub": "…", "kind": "new|chg|del|old|gear" } },
+"edges": [{ "from": "a", "to": "b", "label": "…", "dashed": true, "cut": true }] }`. Any section can be left out.
+
+## Herdr quirks it works around
+
+- `line_height(n)` with a bare number is a multiplier, not pixels: `line_height(38)` hides everything.
+- Herdr's Geist UI font has no bold face, so `font_bold` changes nothing; and in Atkinson Hyperlegible
+  `font_bold` (700) picks Regular. Bold is `font_black` (900).
+- A scrolling `v_flex` squeezes its children to its height unless they're `flex_none`.
