@@ -529,7 +529,10 @@ export default class Spaces extends View {
   render() {
     const t = theme();
     if (props()?.manage) return renderManage(this, t);
-    if (props()?.create || props()?.edit) return renderCreate(this, t);
+    // The error itself, not Herdr's "could not be rendered".
+    if (props()?.create || props()?.edit) {
+      try { return renderCreate(this, t); } catch (e) { return div().size_full().p(18).bg(t.popover).text_size(12).text_color(t.blocked).child(String(e?.stack ?? e)); }
+    }
     if (props()?.picker) return this.picker(t);
     if ((this.height ?? Infinity) < DROPDOWN_BELOW) {
       const sp = spaces();
