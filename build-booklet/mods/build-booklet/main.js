@@ -1,10 +1,13 @@
 // build-booklet: a Build Booklet drawn natively. A booklet explains a change an agent made the way LEGO instructions
 // explain a model: box lid, parts list, sub-assemblies, gear train, build steps, loose bricks, a quick check. The
 // build-booklet skill writes it as JSON (see RECIPE.md for the format).
-// props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
+// props.file: the booklet's JSON; none: the newest booklet (BOOKLETS). Redraws when the file changes.
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle, TextView } from "gpui-base";
-import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, terminals, theme, watchFolder } from "herdr";
+import { agents, checking, exec, home, panes, props, readTextFile, settings, setShared, shared, spaces, terminals, theme, watchFolder } from "herdr";
+
+// Each agent's booklet, kept with its other state: <agent terminal>.json (the build-booklet skill writes it).
+const BOOKLETS = () => `${home()}/.config/herdr-app/data/build-booklet/booklets`;
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
 // Herdr's Geist UI font draws at the normal weight here.
@@ -143,7 +146,7 @@ export default class BuildBooklet extends View {
     if (checking() && !props()?.file) { this.booklet = SAMPLE; return; }
     cx.spawn(async (cx) => {
       this.file = props()?.file ?? await newest();
-      if (!this.file) { this.error = "No booklets in ~/build-booklets yet. Ask an agent for a build booklet."; cx.notify(); return; }
+      if (!this.file) { this.error = "No booklets yet. Ask an agent for a build booklet."; cx.notify(); return; }
       const dir = this.file.replace(/\/[^/]*$/, "");
       for (;;) {
         try {
@@ -282,11 +285,13 @@ class Pages {
   }
 
   // The comment button floating left of a part (place it with left/top): drawn while the pointer last moved over the
-  // part (its curtain's hoverEl), or always, in the accent, once it has threads. Nothing in the scrolling page has a
-  // hover style, tooltip or pointer cursor: each hover change of one redraws the whole window, and a scroll slides part
-  // after part under a still pointer, which made scrolling drop frames. A mouse move only comes from moving the mouse.
+  // part (its curtain's hoverEl), or always, in the accent, once it has threads. Unlike the rest of the scrolling page
+  // it has a hover background and a pointer cursor: each hover change redraws the whole window, but while a scroll
+  // runs the ScrollShield is over the page (the pointer reaches nothing under it), so a scroll doesn't slide one
+  // button after another under a still pointer, and there are few of them.
   bubble(t, el, threads, open) {
     return div().id(`cm-bubble-${el}`).absolute().size(BUBBLE).flex().items_center().justify_center().rounded(6)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); open(cx); })
       .child(ico("message-square", 14).text_color(threads > 0 ? t.accent : t.muted));
   }
@@ -394,7 +399,7 @@ class Pages {
     this.fit = fit;
     const c = colors(t);
     const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
-      .child(h_flex().gap(10).items_center().child(ico("package", narrow ? 20 : 26).text_color(t.muted))
+      .child(h_flex().gap(10).items_center().child(ico("book-image", narrow ? 20 : 26).text_color(t.muted))
         .child(div().flex_1().min_w(0).text_size(narrow ? 22 : 28).font_black().line_height(1.15).child(b.title ?? "Build booklet")))
       .child(counts(t, [b.meta, b.minutes && `~${b.minutes} min read`].filter(Boolean).join(" · "), 14).mt(-4))
       .child(h_flex().flex_wrap().gap(6).mt(8).children(KEY.map(([k, label]) => this.chip(t, c, k, label, { small: true }))));
@@ -644,31 +649,23 @@ class Pages {
 // drawn, the others listed to pick from, and Open in tab. Every booklet's JSON is read once and again when its
 // file changes (by mtime), at most every POLL; shared by every panel.
 const POLL = 4000;
-const cache = { at: 0, busy: false, files: new Map(), wanted: new Set(), talk: new Map() }; // files: file -> { m, b } (b null: unreadable); talk: terminal -> its conversation's last write (ms)
+const cache = { at: 0, busy: false, files: new Map() }; // file -> { m, b } (b null: unreadable)
 function refresh(cx) {
   if (!cache.busy && !checking() && Date.now() - cache.at > POLL) {
     cache.busy = true;
     cx.spawn(async (cx) => {
       let changed = true;
       try {
-        const r = await exec("/bin/sh", ["-c", 'cd "$1" 2>/dev/null && stat -f "%m	%N" *.json 2>/dev/null', "_", `${home()}/build-booklets`]);
+        const r = await exec("/bin/sh", ["-c", 'cd "$1" 2>/dev/null && stat -f "%m	%N" *.json 2>/dev/null', "_", BOOKLETS()]);
         const seen = new Map();
         for (const line of (r.stdout ?? "").split("\n").filter(Boolean)) {
           const [m, name] = line.split("\t");
-          const file = `${home()}/build-booklets/${name}`;
+          const file = `${BOOKLETS()}/${name}`;
           const old = cache.files.get(file);
           seen.set(file, old?.m === m ? old : { m, b: await readTextFile(file).then(JSON.parse).catch(() => null) });
         }
         changed = seen.size !== cache.files.size || [...seen].some(([f, e]) => cache.files.get(f) !== e);
         cache.files = seen;
-        // When each agent asked about (bookletOf) last wrote its conversation: its chat's session file's mtime.
-        for (const term of cache.wanted) {
-          const chat = terminals().find((x) => x.address === term)?.labels?.["herdr-chat.chat"];
-          const reg = chat && await readTextFile(`${home()}/.config/herdr-app/data/herdr-chat/chats/${chat}.json`).then(JSON.parse).catch(() => null);
-          const st = reg?.sessionFile && await exec("stat", ["-f", "%m", reg.sessionFile]);
-          const at = st?.code === 0 ? Number(st.stdout.trim()) * 1000 : 0;
-          if (cache.talk.get(term) !== at) { cache.talk.set(term, at); changed = true; }
-        }
       } finally {
         cache.at = Date.now();
         cache.busy = false;
@@ -721,7 +718,7 @@ class ScrollShield extends View {
 }
 
 // view: the BookletView drawing it (its scroll and mark); none in herdr-app check.
-function body({ pages, list, state, t, fallback, width }, cx, view = null) {
+function body({ pages, list, state, t, fallback, width, term, prefs }, cx, view = null) {
   const shown = list.find((x) => x.file === state.file) ?? list[0];
   const tab = agentTabOf(shown.b, fallback);
   const talk = tab ? { tab, file: shown.file, title: shown.b.title ?? "Build booklet" } : null;
@@ -740,7 +737,8 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
       // The content's top in the window (it moves with the scroll), from each press (seen after the pressed part's own handler); a press drops the mark.
       .on_mouse_down("left", (ev) => { view.mark = null; if (ev.bounds) view.top = ev.bounds.y; })
       .on_hover((over, cx) => { if (!over && pages.hoverEl) { pages.hoverEl = null; cx.notify(); } }))
-    .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
+    // The agent's booklet: its state (and Builder, Update); else (herdr-app check) its file's name.
+    .child(term ? statusRow(t, term, cx, prefs) : div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
     .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
       .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6)
         .on_click((_e, cx) => { state.file = x.file; cx.notify(); })
@@ -755,7 +753,6 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
 
 // The agent's newest booklet ({ file, b }), or null.
 function bookletOf(term, cx) {
-  cache.wanted.add(term);
   refresh(cx);
   return [...cache.files].filter(([, e]) => e.b?.terminal === term).sort((x, y) => y[1].m - x[1].m)
     .map(([file, e]) => ({ file, b: e.b, at: Number(e.m) * 1000 }))[0] ?? null;
@@ -769,15 +766,34 @@ function showBookletTab(term) {
   setShared("agents-sidebar.changes-goto", { agent: term, tab: "build-booklet", at: Date.now() });
   globalThis.contextPanelShow?.(panes().find((p) => p.terminal === term)?.tab);
 }
+// When the agent last wrote its conversation (its chat's session file's mtime, ms; 0 unknown), read again every POLL.
+const talks = new Map(); // terminal -> { at, ms, busy }
+function talkAt(term, cx) {
+  const e = talks.get(term) ?? talks.set(term, { at: 0, ms: 0, busy: false }).get(term);
+  if (!e.busy && !checking() && Date.now() - e.at > POLL) {
+    e.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const chat = terminals().find((x) => x.address === term)?.labels?.["herdr-chat.chat"];
+        const reg = chat && await readTextFile(`${home()}/.config/herdr-app/data/herdr-chat/chats/${chat}.json`).then(JSON.parse).catch(() => null);
+        const st = reg?.sessionFile && await exec("stat", ["-f", "%m", reg.sessionFile]);
+        const ms = st?.code === 0 ? Number(st.stdout.trim()) * 1000 : 0;
+        if (ms !== e.ms) { e.ms = ms; cx.notify(); }
+      } finally { e.at = Date.now(); e.busy = false; }
+    });
+  }
+  return e.ms;
+}
 function cardState(term, cx) {
   const builder = globalThis.shepherdr?.bookletBuilder?.(term) ?? null, mine = bookletOf(term, cx);
   const building = Boolean(builder?.working);
   // Behind: the agent's conversation was written to after the booklet was.
-  const behind = Boolean(mine && (cache.talk.get(term) ?? 0) > mine.at + 5000);
+  const behind = Boolean(mine && talkAt(term, cx) > mine.at + 5000);
   return { builder, mine, building, title: mine?.b?.title ?? "Build booklet",
-    // Up to date: a check; behind the conversation: history (time has moved on); none yet: the box.
-    icon: mine ? (behind ? "history" : "circle-check") : "package",
-    status: building ? (mine ? "Updating the booklet…" : "Building the booklet…")
+    // Up to date: a check; behind the conversation: history (time has moved on); none yet: the booklet.
+    icon: mine ? (behind ? "history" : "circle-check") : "book-image",
+    // A first build's header-only file says "building": true until its content is in (booklet.js's two phases).
+    status: building ? (mine && !mine.b?.building ? "Updating the booklet…" : "Building the booklet…")
       : mine ? (behind ? `Booklet generated ${ago(mine.at)}` : "Booklet up to date") : "No booklet yet" };
 }
 // The subtle way to the builder's chat.
@@ -791,25 +807,88 @@ const stateIcon = (t, st, size) => (st.building
   ? svg("mods/build-booklet/icons/spinner.svg").size(size).flex_none().spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 }).text_color(t.muted)
   : ico(st.icon, size).text_color(st.icon === "history" ? t.muted : t.foreground));
 
-// `key`: unique per place it's drawn. `open`: with the Open booklet button; else (the Booklet tab itself) an Update
-// button while the builder isn't at work.
-export function bookletCard(t, term, key, cx, open = true) {
+// The chat's card (shepherdr-chat, under /build-booklet): the booklet's title and state, Builder, Open booklet.
+// `key`: unique per place it's drawn.
+export function bookletCard(t, term, key, cx) {
   const st = cardState(term, cx);
-  return h_flex().id(`booklet-card-${key}`).gap(10).px(12).py(open ? 10 : 6).rounded(10).border_1().border_color(t.border).items_center()
-    .child(stateIcon(t, st, open ? 18 : 16))
-    // On the Booklet tab (no Open button) the booklet's own heading is right below: the status alone.
-    .child(open ? v_flex().flex_1().min_w(0).line_height(1.25)
+  return h_flex().id(`booklet-card-${key}`).gap(10).px(12).py(10).rounded(10).border_1().border_color(t.border).items_center()
+    .child(stateIcon(t, st, 18))
+    .child(v_flex().flex_1().min_w(0).line_height(1.25)
       .child(div().truncate().text_size(13.5).text_color(t.foreground).child(st.title))
-      .child(div().truncate().text_size(12).text_color(t.muted).child(st.status))
-      : div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(st.status))
+      .child(div().truncate().text_size(12).text_color(t.muted).child(st.status)))
     .when(Boolean(st.builder?.address), (e) => e.child(builderLink(t, `booklet-card-builder-${key}`, term)))
-    .when(open, (e) => e.child(h_flex().id(`booklet-card-open-${key}`).gap(6).px(10).py(4).rounded(6).flex_none().cursor_pointer()
+    .child(h_flex().id(`booklet-card-open-${key}`).gap(6).px(10).py(4).rounded(6).flex_none().cursor_pointer()
       .border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
       .on_click((_e, cx) => { cx.stop_propagation?.(); showBookletTab(term); })
-      .child("Open booklet")))
-    .when(!open && !st.building && Boolean(globalThis.shepherdr?.buildBooklet), (e) => e.child(h_flex().id(`booklet-card-update-${key}`)
-      .gap(6).px(10).py(4).rounded(6).flex_none().cursor_pointer().border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
-      .on_click((_e, cx) => { cx.stop_propagation?.(); cx.spawn(async () => { try { await globalThis.shepherdr.buildBooklet(term); } catch {} }); cx.notify(); })
+      .child("Open booklet"));
+}
+// ---- Auto update: Update runs by itself when the agent stops working ----
+// Per agent, in the context panel's per-agent prefs (ctx.prefs.auto, as github-pr's Auto fix): the panel keeps them with
+// the agent's other UI state, and a new agent takes the last one changed.
+const AUTO_ASK = "build-booklet.auto-ask"; // { term, auto, at }: a toggle, for the agent's panel to set in its prefs
+// One whose panel hasn't opened yet has no entry of its own: read what its panel would show it inheriting (the
+// panel's uiOf: last-changed defaults, else its space's last active agent's), as github-pr's autoOn does.
+function autoOf(term) {
+  const ui = shared("agents-sidebar.context-panel-ui") ?? {}, M = "build-booklet";
+  if (ui[term]) return Boolean(ui[term].mods?.[M]?.auto);
+  const d = shared("agents-sidebar.context-panel-defaults")?.[M];
+  if (d && "auto" in d) return Boolean(d.auto);
+  const tab = panes().find((p) => p.terminal === term)?.tab;
+  const space = spaces().find((s) => s.tabs.some((x) => x.id === tab))?.id;
+  return Boolean(ui[(shared("agents-sidebar.context-panel-last-agent") ?? {})[space]]?.mods?.[M]?.auto);
+}
+
+// Every 30s, from agents-sidebar-agents (always shown; its tabJob, as github-pr's Auto fix): each agent with it on that
+// isn't working and has talked since its booklet was written (or has none yet) gets it
+// updated: once per conversation write (`asked`), so a failed update isn't retried until the agent talks again.
+// A state check, not a working → idle edge: a turn shorter than the interval would slip between two ticks.
+const asked = new Map(); // terminal -> the conversation's mtime (ms) an update was last asked for
+function autoUpdateAll(cx) {
+  for (const a of agents()) {
+    const term = a.address ?? a.terminal;
+    const s = typeof a.status === "object" ? a.status?.state : a.status;
+    if (!term || s === "working" || !autoOf(term)) continue;
+    const st = cardState(term, cx), talk = talkAt(term, cx);
+    // No booklet yet: build one only when Auto-update was ticked on this agent itself (its empty tab), not inherited,
+    // so a default of on doesn't start a builder for every idle agent.
+    const own = shared("agents-sidebar.context-panel-ui")?.[term]?.mods?.["build-booklet"]?.auto === true;
+    if (st.building || !talk || (st.mine ? talk <= st.mine.at + 5000 : !own) || asked.get(term) === talk) continue;
+    asked.set(term, talk);
+    const cwd = terminals().find((x) => x.address === term)?.cwd;
+    globalThis.shepherdr?.buildBooklet?.(term, cwd)?.catch?.(() => {}); // its errors: its toast
+  }
+}
+
+// The Auto-update checkbox, as github-pr's Auto fix draws it: outlined in the input colour, a tick in the foreground.
+const autoBox = (t, id, on, toggle) => h_flex().id(id).gap(6).items_center().flex_none().cursor_pointer()
+  .text_size(12.5).text_color(t.foreground)
+  .on_click((_e, cx) => { cx.stop_propagation?.(); toggle(cx); })
+  .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(3).border_1().border_color(t.input)
+    .child(on ? ico("check", 11).text_color(t.foreground) : div()))
+  .child("Auto-update");
+
+// The Booklet tab's header line, over the booklet's title: its state, Builder, and Update (Build with none yet).
+// `prefs`: the panel's prefs for this tab, for Auto-update.
+function statusRow(t, term, cx, prefs = null) {
+  const st = cardState(term, cx);
+  return h_flex().w_full().gap(8).items_center().text_size(13).text_color(t.muted)
+    .child(stateIcon(t, st, 14))
+    .child(div().flex_1().min_w(0).truncate().child(st.status))
+    .when(Boolean(st.builder?.address), (e) => e.child(builderLink(t, "booklet-header-builder", term)))
+    // Auto update: this agent's (autoOf), toggled here. No hover style: it's in the booklet's scroller.
+    .when(Boolean(st.mine && prefs && globalThis.shepherdr?.buildBooklet), (e) => {
+      const on = Boolean(prefs.auto);
+      // The panel's prefs are its own: the click asks (AUTO_ASK), and the panel's render sets them, and saves them.
+      return e.child(autoBox(t, "booklet-header-auto", on, () => {
+        try { setShared(AUTO_ASK, { term, auto: !on, at: Date.now() }); }
+        catch (e) { exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} auto toggle: ${e?.stack ?? e}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]); }
+      }));
+    })
+    // While the builder works: there, dimmed (as github-pr's disabled Fix), and does nothing.
+    .when(Boolean(globalThis.shepherdr?.buildBooklet), (e) => e.child(h_flex().id("booklet-header-update")
+      .px(8).py(2).rounded(6).flex_none().border_1().border_color(t.border).text_size(12).text_color(st.building ? t.dim : t.foreground)
+      .when(!st.building, (b) => b.cursor_pointer()
+        .on_click((_e, cx) => { cx.stop_propagation?.(); cx.spawn(async () => { try { await globalThis.shepherdr.buildBooklet(term); } catch {} }); cx.notify(); }))
       .child(st.mine ? "Update" : "Build")));
 }
 (globalThis.shepherdr ??= {}).bookletCard = bookletCard;
@@ -818,6 +897,7 @@ export function bookletCard(t, term, key, cx, open = true) {
 // detail column.
 (globalThis.contextPanel ??= {})["build-booklet"] = {
   fill: true,
+  autoUpdateAll, // agents-sidebar-agents runs it on a timer
   header: "Booklet",
   // One line: the booklet (or its builder at work), to the Booklet tab; the builder's chat on the right.
   summary(ctx) {
@@ -840,24 +920,29 @@ export function bookletCard(t, term, key, cx, open = true) {
     const { t, cx } = ctx;
     const list = booklets(ctx);
     const term = ctx.agent?.terminal, start = globalThis.shepherdr?.buildBooklet;
-    // The booklet card over the tab (its builder's progress, Update), once there's a booklet or one is building.
     const building = Boolean(term && globalThis.shepherdr?.bookletBuilder?.(term)?.working);
-    const card = term && (building || list.length) ? div().pl(BUBBLE + 14).pr(16).pt(12).pb(4).flex_none().font_family(FONT)
-      .child(bookletCard(t, term, "tab", cx, false)) : null;
     if (!list.length) {
-      if (card) return v_flex().size_full().child(card);
+      if (building) return v_flex().px(16).pt(12).font_family(FONT).child(statusRow(t, term, cx));
       return v_flex().p(16).gap(12).items_start().text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
         .child(cache.at ? "No booklet for this agent yet." : "Loading…")
-        .when(Boolean(cache.at && term && start), (e) => e.child(h_flex().id("build-booklet-ask").gap(6).px(10).py(5).rounded(6)
-          .border_1().border_color(t.border).text_color(t.foreground).cursor_pointer()
-          .on_click((_e, cx) => { cx.spawn(async () => { try { await start(term, ctx.cwd); } catch {} }); cx.notify(); }) // errors: its toast
-          .child(ico("package")).child("Build booklet")));
+        .when(Boolean(cache.at && term && start), (e) => e.child(h_flex().gap(12).items_center()
+          .child(h_flex().id("build-booklet-ask").gap(6).px(10).py(5).rounded(6)
+            .border_1().border_color(t.border).text_color(t.foreground).cursor_pointer()
+            .on_click((_e, cx) => { cx.spawn(async () => { try { await start(term, ctx.cwd); } catch {} }); cx.notify(); }) // errors: its toast
+            .child(ico("book-image")).child("Build booklet"))
+          // Not in the booklet's scroller: set here directly, as the panel's prefs (it saves them as it redraws).
+          .when(Boolean(ctx.prefs), (e) => e.child(autoBox(t, "build-booklet-auto", Boolean(ctx.prefs.auto), (cx) => { ctx.prefs.auto = !ctx.prefs.auto; cx.notify(); })))));
     }
     // instanceof: a reload of this mod leaves the panel holding the old class's object.
     if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
     const st = ctx.state, fallback = ctx.agent?.tab ?? ctx.tab ?? null;
-    const p = { pages: st.pages, list, state: st, t, fallback, width: ctx.width };
-    const key = JSON.stringify([list.map((x) => [x.file, cache.files.get(x.file)?.m]), ctx.width, fallback, t.bg, t.text, t.accent,
+    // An Auto-update toggle for this agent (statusRow's click): into its prefs, which the panel saves as it redraws.
+    const ask = shared(AUTO_ASK);
+    if (ask && ask.term === term && ctx.prefs && ask.at !== st.autoAt) { st.autoAt = ask.at; ctx.prefs.auto = ask.auto; }
+    const p = { pages: st.pages, list, state: st, t, fallback, width: ctx.width, term, prefs: { auto: Boolean(ctx.prefs?.auto) } };
+    const status = term ? cardState(term, cx) : null; // the header line redraws when it changes
+    const key = JSON.stringify([list.map((x) => [x.file, cache.files.get(x.file)?.m]), ctx.width, fallback, term,
+      status && [status.status, status.icon, status.building, status.builder?.address ?? null, Boolean(ctx.prefs?.auto)], t.bg, t.text, t.accent,
       threadsAll(), Object.values(shared(CHAT_QUEUE) ?? {}).map((q) => q.length)]);
     if (checking()) return body(p, cx);
     // A reload's old child is dropped, not released: release() is refused during a render, and right after one the
@@ -871,7 +956,7 @@ export function bookletCard(t, term, key, cx, open = true) {
     }
     if (!st.view) return div();
     // The host can release the child while the tab isn't shown; mounting it then throws. Make a new one.
-    try { return v_flex().size_full().min_h(0).when(Boolean(card), (e) => e.child(card)).child(v_flex().flex_1().min_h(0).child(st.view)); } catch (err) {
+    try { return v_flex().size_full().min_h(0).child(st.view); } catch (err) {
       if (!/released/.test(err?.message ?? "")) throw err;
       st.view = null; st.viewKey = null;
       cx.spawn(async (cx) => { await null; cx.notify(); });
@@ -883,7 +968,7 @@ export function bookletCard(t, term, key, cx, open = true) {
 const mono = () => { const s = settings() ?? {}; return s.font_family ?? s.font ?? "JetBrains Mono"; };
 
 async function newest() {
-  const dir = `${home()}/build-booklets`;
+  const dir = BOOKLETS();
   const r = await exec("/bin/sh", ["-c", `ls -t "${dir}"/*.json 2>/dev/null | head -1`]).catch(() => null);
   return r?.stdout?.trim() || null;
 }

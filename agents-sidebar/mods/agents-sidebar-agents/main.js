@@ -179,18 +179,22 @@ export function openChatPeek(addr, asTab = false) {
 
 const popup = () => props()?.harness || props()?.archive || props()?.rowMenu;
 
-// The Repairs tab's Auto fix, for every agent whether its panel is open or not: github-pr's autoFixAll, here as this
-// copy is always shown. github-pr's code only runs once a copy of it is shown, so until it has registered (no panel
-// opened yet), it's opened in a 2px frameless window (1 would be the whole window) and closed again, as the context panel loads its tab mods.
-let gpLoading = false;
-function autoFix(cx) {
-  const gp = globalThis.contextPanel?.["github-pr"];
-  if (gp?.autoFixAll) return gp.autoFixAll(cx);
-  if (gpLoading) return;
-  gpLoading = true;
-  const id = openOverlay({ mod: "github-pr", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { "context-panel": "load" } });
-  cx.timer.after(500, () => { closeOverlay(id); gpLoading = false; });
+// A tab mod's background job, for every agent whether its panel is open or not, here as this copy is always shown:
+// the Repairs tab's Auto fix (github-pr's autoFixAll) and the Booklet tab's auto update (build-booklet's
+// autoUpdateAll). A mod's code only runs once a copy of it is shown, so until it has registered (no panel opened
+// yet), it's opened in a 2px frameless window (1 would be the whole window) and closed again, as the context panel
+// loads its tab mods.
+const tabLoading = new Set();
+function tabJob(mod, job, cx) {
+  const m = globalThis.contextPanel?.[mod];
+  if (m?.[job]) return m[job](cx);
+  if (tabLoading.has(mod)) return;
+  tabLoading.add(mod);
+  const id = openOverlay({ mod, kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { "context-panel": "load" } });
+  cx.timer.after(500, () => { closeOverlay(id); tabLoading.delete(mod); });
 }
+const autoFix = (cx) => tabJob("github-pr", "autoFixAll", cx);
+const autoBooklet = (cx) => tabJob("build-booklet", "autoUpdateAll", cx);
 
 // A row's right-click menu: { address, name, from } in props().rowMenu. Each item runs as a row: command (above).
 const ROW_ITEMS = (a) => [
@@ -234,6 +238,7 @@ export default class SideAgents extends Agents {
       cx.timer.every(30000, refresh);
       cx.timer.every(1000, (cx) => revs() !== itemsRev && refresh(cx)); // a needs file was saved
       if (!inDrawer) cx.timer.every(10000, autoFix);
+      if (!inDrawer) cx.timer.every(30000, autoBooklet);
       if (!inDrawer) cx.timer.every(3000, () => stopStrayPreview(panes()));
       const machine = spaces().find((s) => s.active)?.machine;
       cx.spawn(async (cx) => {

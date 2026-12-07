@@ -6,31 +6,37 @@
 // agent's sub-agents and ends with it. Unlike the others it starts as a fork of the agent's session (serve --fork-from),
 // so it knows what was built and why, and it never reports back (HERDR_CHAT_STANDALONE). Its shepherdr.side-since label
 // is when it started: its chat shows only what came after the copied conversation (shepherdr-chat's copied()).
-// It writes only in ~/build-booklets, and sets the booklet's terminal to the agent's, so the booklet shows in the
+// It writes only the agent's booklet (data/build-booklet/booklets/<agent terminal>.json, with the agent's other state),
+// and sets the booklet's terminal to the agent's, so the booklet shows in the
 // agent's Booklet tab and comments on it go to the agent. One per agent, briefed again for each update.
 import { agents, appHome, exec, hc, home, notify, panes, readTextFile, setShared, terminals } from "herdr";
 import { randomBytes } from "crypto";
 import { SINCE } from "./side.js";
 
 const KIND = "shepherdr.booklet"; // its version: one started with older tools or brief isn't reused
-const VERSION = "3";
+const VERSION = "4";
+// Each agent's booklet: one file, named by its terminal (as the context panel keys its per-agent state).
+const BOOKLETS = () => `${appHome()}/data/build-booklet/booklets`;
+const bookletFile = (main) => `${BOOKLETS()}/${main}.json`;
+// A permission rule's path: under home as ~/…, else absolute (//…).
+const rulePath = (p) => (p.startsWith(`${home()}/`) ? `~${p.slice(home().length)}` : `/${p}`);
 const readJson = async (path) => JSON.parse((await readTextFile(path)) ?? "null");
 const chatsDir = () => `${appHome()}/data/herdr-chat`;
 const live = (addr) => terminals().find((t) => t.address === addr && t.state === "live");
 
 // Read anything, write only booklets; dontAsk denies the rest rather than asking.
-const tools = (transcriptDir) => [
+const tools = (main, transcriptDir) => [
   "--permission-mode", "dontAsk", "--strict-mcp-config",
   // Outside the project: dontAsk would refuse even reading them. The transcript's, to catch up when briefed again.
-  "--add-dir", `${home()}/build-booklets`, ...(transcriptDir ? ["--add-dir", transcriptDir] : []),
-  "--allowedTools", "Read", "Grep", "Glob", "Skill", "Write(~/build-booklets/**)", "Edit(~/build-booklets/**)",
+  "--add-dir", BOOKLETS(), ...(transcriptDir ? ["--add-dir", transcriptDir] : []),
+  "--allowedTools", "Read", "Grep", "Glob", "Skill", `Write(${rulePath(bookletFile(main))})`, `Edit(${rulePath(bookletFile(main))})`,
   ...["git log", "git diff", "git show", "git status", "ls", "cat", "head", "wc", "grep", "find", "python3 -m json.tool"].map((c) => `Bash(${c}:*)`),
 ];
 const prompt = (main) => `# You are the booklet builder
 
 The conversation above is the agent session in Herdr terminal ${main}, copied in when you were started, so you know what it built and why. You are not that session: its tasks and open questions aren't yours. Your one job is writing its build booklet (the build-booklet skill). Comments on the booklet go to that agent, which answers them and keeps the booklet up to date: you don't. Nothing you write goes back to that agent.
 
-- Write only in ~/build-booklets/ (other writes are denied). Don't change the project.
+- Write the booklet to ${bookletFile(main)}, and nothing else (other writes are denied). Don't change the project.
 - You're in the project's folder: run git there as it is (git diff, git log…), not with -C, which is denied.
 - Set the booklet's "terminal" to ${main}, not your own $HC_TERMINAL_ID: the booklet then shows in that agent's Booklet tab, and the person's comments on it go to that agent, not you.
 - Don't open the booklet in a tab: it shows in the context panel's Booklet tab by itself.
@@ -49,7 +55,7 @@ async function start(main, cwd, reg) {
     cfg.host, "serve", "--chat", chat, "--cwd", dir, "--state-dir", chatsDir(), "--app-home", appHome(), "--provider", "claude",
     "--fork-from", reg.sessionFile, "--sub-parent", main, ...(parentChat ? ["--sub-parent-chat", parentChat] : []), "--sub-name", name,
     ...(cfg.claude ? ["--claude", cfg.claude] : []),
-    "--", ...tools(reg.sessionFile.replace(/\/[^/]*$/, "")), "--append-system-prompt", prompt(main)]);
+    "--", ...tools(main, reg.sessionFile.replace(/\/[^/]*$/, "")), "--append-system-prompt", prompt(main)]);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
   return { address: JSON.parse(r.stdout).address ?? null, chat };
 }
@@ -75,14 +81,16 @@ async function brief(main, cwd, ask, old) {
   const reg = chatOf ? await readJson(`${chatsDir()}/chats/${chatOf}.json`).catch(() => null) : null;
   if (!reg?.sessionFile) throw new Error("The agent hasn't started a session yet: send it a message first.");
   if (reg.provider !== "claude") throw new Error("The booklet builder forks a Claude Code session; this agent isn't Claude Code.");
+  await exec("mkdir", ["-p", BOOKLETS()]); // for --add-dir and the Write
   const reuse = old?.chat && old.current ? old : null;
   const r = reuse ?? await start(main, cwd, reg);
   if (!reuse) for (const t of builders(main)) if (t.address !== r.address) hc(["kill", t.address]); // their sessions stay on disk
-  const found = await exec("/bin/sh", ["-c", 'cd "$HOME/build-booklets" 2>/dev/null && grep -lE "\"terminal\": *\"$1\"" *.json | xargs -r ls -t | head -1', "_", main]);
-  const file = found.stdout.trim() ? `${home()}/build-booklets/${found.stdout.trim()}` : null;
+  const file = (await exec("test", ["-f", bookletFile(main)])).code === 0 ? bookletFile(main) : null;
   const text = [
     file ? `Update the build booklet at ${file} with the build-booklet skill (Skill tool), so it shows the session as it is now. Don't start over: read it, keep what's still right, and change only what the work since has changed (evolution included).`
-      : "Build the build booklet for this session with the build-booklet skill (Skill tool).",
+      : [`Build the build booklet for this session with the build-booklet skill (Skill tool), at ${bookletFile(main)}, in two phases, so the person sees it start at once:`,
+        `1. Header first, fast: from what you already know (this conversation and \`git diff --stat\`, nothing deeper), write the booklet with only "title", "meta", "lid" and "parts", plus "building": true. Do this within a minute or so, before reading any code.`,
+        "2. Then the content: read what you need and add the other sections (subs, gears, steps, bricks, evolution, quiz), rewriting the file as each is done. Fix the header too if the reading changes it. The last write leaves \"building\" out."].join("\n"),
     ask && `Cover: ${ask}`,
     reuse && `The session has moved on since you were started: read the end of its transcript, ${reg.sessionFile}, for what happened since.`,
   ].filter(Boolean).join("\n\n");
