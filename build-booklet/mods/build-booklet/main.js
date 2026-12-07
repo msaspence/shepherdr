@@ -825,7 +825,6 @@ export function bookletCard(t, term, key, cx) {
 // ---- Auto update: Update runs by itself when the agent stops working ----
 // Per agent, in the context panel's per-agent prefs (ctx.prefs.auto, as github-pr's Auto fix): the panel keeps them with
 // the agent's other UI state, and a new agent takes the last one changed.
-const AUTO_ASK = "build-booklet.auto-ask"; // { term, auto, at }: a toggle, for the agent's panel to set in its prefs
 // One whose panel hasn't opened yet has no entry of its own: read what its panel would show it inheriting (the
 // panel's uiOf: last-changed defaults, else its space's last active agent's), as github-pr's autoOn does.
 function autoOf(term) {
@@ -878,11 +877,8 @@ function statusRow(t, term, cx, prefs = null) {
     // Auto update: this agent's (autoOf), toggled here. No hover style: it's in the booklet's scroller.
     .when(Boolean(st.mine && prefs && globalThis.shepherdr?.buildBooklet), (e) => {
       const on = Boolean(prefs.auto);
-      // The panel's prefs are its own: the click asks (AUTO_ASK), and the panel's render sets them, and saves them.
-      return e.child(autoBox(t, "booklet-header-auto", on, () => {
-        try { setShared(AUTO_ASK, { term, auto: !on, at: Date.now() }); }
-        catch (e) { exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} auto toggle: ${e?.stack ?? e}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]); }
-      }));
+      // prefs is the panel's own object (as shepherdr-files' tree): set it here; the panel saves it as it redraws.
+      return e.child(autoBox(t, "booklet-header-auto", on, (cx) => { prefs.auto = !on; cx.notify(); }));
     })
     // While the builder works: there, dimmed (as github-pr's disabled Fix), and does nothing.
     .when(Boolean(globalThis.shepherdr?.buildBooklet), (e) => e.child(h_flex().id("booklet-header-update")
@@ -936,10 +932,7 @@ function statusRow(t, term, cx, prefs = null) {
     // instanceof: a reload of this mod leaves the panel holding the old class's object.
     if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
     const st = ctx.state, fallback = ctx.agent?.tab ?? ctx.tab ?? null;
-    // An Auto-update toggle for this agent (statusRow's click): into its prefs, which the panel saves as it redraws.
-    const ask = shared(AUTO_ASK);
-    if (ask && ask.term === term && ctx.prefs && ask.at !== st.autoAt) { st.autoAt = ask.at; ctx.prefs.auto = ask.auto; }
-    const p = { pages: st.pages, list, state: st, t, fallback, width: ctx.width, term, prefs: { auto: Boolean(ctx.prefs?.auto) } };
+    const p = { pages: st.pages, list, state: st, t, fallback, width: ctx.width, term, prefs: ctx.prefs ?? null };
     const status = term ? cardState(term, cx) : null; // the header line redraws when it changes
     const key = JSON.stringify([list.map((x) => [x.file, cache.files.get(x.file)?.m]), ctx.width, fallback, term,
       status && [status.status, status.icon, status.building, status.builder?.address ?? null, Boolean(ctx.prefs?.auto)], t.bg, t.text, t.accent,
