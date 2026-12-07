@@ -48,6 +48,7 @@ import { openFile } from "./files.js";
 import { COMMENTS, Composer, FILE_COMMENTS, withComments } from "./composer.js";
 const PR_LOCAL = "agents-sidebar.pr-local"; // github-pr's local threads on PR comments: thread id -> { …, replies }
 const TASK_LOCAL = "project-board.task-local"; // project-board's local comments on a task's lines: id -> { task, text, replies }
+const BOOKLET_LOCAL = "build-booklet.local"; // build-booklet's comments on a booklet's parts: id -> { file, where, text, replies }
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
 import { DialogCard } from "./dialogs.js";
 import { Debug } from "./debug.js";
@@ -642,6 +643,11 @@ export default class HerdrChat extends View {
     const task = shared(TASK_LOCAL) ?? {};
     const nextTask = Object.fromEntries(Object.entries(task).map(([k, th]) => [k, withReplies(th, `task-${k}`)]));
     if (changed) setShared(TASK_LOCAL, nextTask);
+    // Build booklets' comments (build-booklet's BOOKLET_LOCAL), answered as id "booklet-<id>".
+    changed = false;
+    const booklet = shared(BOOKLET_LOCAL) ?? {};
+    const nextBooklet = Object.fromEntries(Object.entries(booklet).map(([k, th]) => [k, withReplies(th, `booklet-${k}`)]));
+    if (changed) setShared(BOOKLET_LOCAL, nextBooklet);
   }
 
   // A code comment by id, from its file (for a reply's card): its absolute path as `path`. A PR comment's local
@@ -654,6 +660,10 @@ export default class HerdrChat extends View {
     if (id.startsWith("task-")) {
       const th = (shared(TASK_LOCAL) ?? {})[id.slice(5)];
       return th ? { ...th, pr: true, path: th.task } : null;
+    }
+    if (id.startsWith("booklet-")) {
+      const th = (shared(BOOKLET_LOCAL) ?? {})[id.slice(8)];
+      return th ? { ...th, pr: true, path: th.where } : null;
     }
     for (const [abs, list] of Object.entries(shared(FILE_COMMENTS) ?? {})) {
       const c = list.find((x) => x.id === id);

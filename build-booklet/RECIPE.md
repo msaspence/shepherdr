@@ -14,10 +14,21 @@ redraws whenever the file changes.
 - With no `file`: the newest `.json` in `~/build-booklets`. The palette's **Build Booklet: open the newest**
   does this.
 - In the context panel: a **Booklet** tab shows the newest booklet whose `cwd` is the selected agent's folder
-  (or a folder above it), with **Open in tab ↗** and a fold listing the others (the tab's badge counts them
-  when there's more than one). It scans `~/build-booklets` at most every 4s, rereading only changed files.
+  (or a folder above it), with a fold listing the others (the tab's badge counts them when there's more
+  than one). It scans `~/build-booklets` at most every 4s, rereading only changed files.
   It's a `fill` tab: it pads and scrolls itself, so a wide panel gives it the whole width, not a list
   beside a blank detail column. Diagrams scale down (to 0.55 at most) to fit it.
+
+## Comments
+
+Any part of the page (the lid, a parts group, a diagram, a card, a gear, a build step, a brick, a quiz
+question) has a bubble in its left gutter, shown on hover. It opens the project board's line-comment form
+and cards (changes-shepherdr's `comments.js`): **Send to chat** or **Fix**, then edit or delete until the
+chat sends it, **Reply** and **Resolve** after. A comment is queued in the booklet's agent's chat as a
+`booklet-comment` (that agent is the booklet's `terminal` while it's open; in the panel, else the panel's
+agent), quoting the part, and kept in shared `build-booklet.local`. The agent answers in
+`<comment-reply id="booklet-<id>">`, which shepherdr-chat adds to the thread. With no agent to send to,
+there are no bubbles.
 
 ## The page
 
@@ -48,7 +59,7 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
 
 ```json
 {
-  "title": "…", "cwd": "/abs/path/the/agent/worked/in", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
+  "title": "…", "cwd": "/abs/path/the/agent/worked/in", "terminal": "$HC_TERMINAL_ID", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
   "lid": { "sentence": "…", "before": ["…"], "after": ["…"], "bullets": [{ "k": "You can now", "v": "…" }] },
   "parts": [{ "group": "…", "files": [{ "name": "main.js", "kind": "chg", "add": 26, "del": 25, "key": true }] }],
   "subs": { "diagram": D, "cards": [{ "name": "…", "kind": "chg", "is": "…", "studs": "…", "sockets": "…", "changed": "…" }] },

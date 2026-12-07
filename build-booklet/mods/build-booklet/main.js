@@ -2,9 +2,9 @@
 // explain a model: box lid, parts list, sub-assemblies, gear train, build steps, loose bricks, a quick check. The
 // build-booklet skill writes it as JSON (see RECIPE.md for the format).
 // props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
-import { View, div, PathBuilder } from "gpui-kit";
+import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, exec, home, props, readTextFile, run, settings, theme, watchFolder } from "herdr";
+import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, theme, watchFolder } from "herdr";
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
 // Herdr's Geist UI font draws at the normal weight here.
@@ -44,6 +44,12 @@ function md(_id, text, size = 16) {
   };
   return v_flex().gap(size * 0.6).text_size(size).children(String(text ?? "").split(/\n\s*\n/).map(para));
 }
+
+// A diagram as text for the agent: its boxes, then its arrows.
+const diagramText = (d) => [
+  ...Object.entries(d.nodes ?? {}).map(([id, n]) => `[${n.label ?? id}]${n.sub ? ` ${n.sub}` : ""}`),
+  ...(d.edges ?? []).map((e) => `${d.nodes?.[e.from]?.label ?? e.from} → ${d.nodes?.[e.to]?.label ?? e.to}${e.label ? ` (${e.label})` : ""}${e.cut ? " (cut)" : ""}`),
+].join("\n");
 
 // Rows of boxes, each row centred; a box's top-left, by node id.
 function layout(d, k = 1) {
@@ -87,6 +93,45 @@ function route(a, b, lane, k = 1) {
   return { e, dir, mid, path: (pb) => pb.move_to(s.x, s.y).cubic_bezier_to(e.x, e.y, c1.x, c1.y, c2.x, c2.y) };
 }
 
+// ---- Comments on a booklet's parts, for the agent that wrote it ----
+// The project board's local line comments, on a booklet: a bubble in a part's left gutter (on hover, or while it has
+// threads) opens the Changes tab's comment form (changes-shepherdr's comments.js, lent on globalThis.contextPanel).
+// Send to chat or Fix, then edit or delete until the chat sends it, Reply and Resolve after. Queued in the agent's chat
+// (shepherdr-chat's chat.comments, tab -> [item]) as a booklet-comment and kept in shared BOOKLET_LOCAL (id -> { file,
+// el (the part's key), where, text (the part, quoted), resolved, replies: [{ id, key, text, at, mine }] }, the first
+// reply the comment itself). The agent answers in <comment-reply id="booklet-<id>">, which shepherdr-chat's syncReplies
+// adds to `replies`. The card's and form's buttons are drawn, not wired, so a press is placed by x (actionHit, formHit).
+const BOOKLET_LOCAL = "build-booklet.local";
+const CHAT_QUEUE = "chat.comments";
+const SEND = "Send to chat";
+const GUTTER = 28; // the bubble's column, left of a part, and its gap
+const changes = () => globalThis.contextPanel?.["changes-shepherdr"]; // null while that mod isn't loaded
+const threadsAll = () => shared(BOOKLET_LOCAL) ?? {};
+const setThread = (id, th) => { const { [id]: _old, ...rest } = threadsAll(); setShared(BOOKLET_LOCAL, th ? { ...rest, [id]: th } : rest); };
+const threadsOf = (file, el) => Object.entries(threadsAll()).filter(([, th]) => th.file === file && th.el === el);
+const queued = (tab, rid) => (shared(CHAT_QUEUE)?.[tab] ?? []).some((q) => q.id === `booklet-local:${rid}`);
+const unqueue = (rids) => {
+  const ids = new Set(rids.map((r) => `booklet-local:${r}`));
+  setShared(CHAT_QUEUE, Object.fromEntries(Object.entries(shared(CHAT_QUEUE) ?? {}).map(([k, l]) => [k, l.filter((q) => !ids.has(q.id))])));
+};
+// The chat tab of the agent that wrote the booklet (its `terminal`, while that's open), else `fallback` (the panel's agent).
+export const agentTabOf = (b, fallback = null) => (b?.terminal && panes().find((p) => p.terminal === b.terminal)?.tab) || fallback;
+
+// A thread as comments.js draws a comment: the first reply its text, sent once the chat took it from the queue.
+function asComment(id, th, tab) {
+  const [first, ...rest] = th.replies;
+  return { id, label: th.where, text: first?.text ?? "", at: first?.at, sent: !queued(tab, first?.id), resolved: Boolean(th.resolved),
+    replies: rest.map((r) => ({ ...r, sent: !r.mine || !queued(tab, r.id) })) };
+}
+
+const prompt = (talk, th, id, text, reply) => [
+  `${reply ? "A reply in our thread on" : "A comment on"} the build booklet you wrote, "${talk.title}" (${talk.file}), on ${th.where}:`,
+  th.text.split("\n").map((l) => `> ${l}`).join("\n"),
+  "Change the code or the booklet only if it asks you to (the booklet redraws when you rewrite its file).",
+  `Answer in your reply as <comment-reply id="booklet-${id}">your answer</comment-reply>. My ${reply ? "reply" : "comment"}:`,
+  text,
+].join("\n");
+
 export default class BuildBooklet extends View {
   init(_props, cx) {
     // The context panel's loader copy (props["context-panel"]): its module code has registered the tab; it draws nothing.
@@ -121,17 +166,120 @@ export default class BuildBooklet extends View {
     const b = this.booklet;
     if (!b) return page.child(div().p(32).text_size(16).text_color(this.error ? t.ansi1 : t.muted).child(this.error ?? "Loading…"));
     // flex_none: its full height, scrolled, rather than squeezed into the pane's.
-    return page.child(this.pages.draw(b, t, cx, { error: this.error }).flex_none().max_w(900).mx_auto().px(32).pt(28).pb(96));
+    const tab = agentTabOf(b);
+    const talk = tab && this.file ? { tab, file: this.file, title: b.title ?? "Build booklet" } : null;
+    return page.child(this.pages.draw(b, t, cx, { error: this.error, talk }).flex_none().max_w(900).mx_auto().px(32).pt(28).pb(96));
   }
 }
 
 // A booklet's page, drawn for the tab (wide) or the context panel (`narrow`: its sections stacked, diagrams scaled to
 // `fit` px). One per view that shows booklets: it keeps which folds are open.
 class Pages {
-  constructor() { this.open = new Set(); }
+  constructor() {
+    this.open = new Set();
+    this.draft = null; // the open form: { el, replying (thread id), editing (thread id), state, send }
+    this.widths = new Map(); // a part's key -> its threads' width, measured (the card and its hits need it)
+    this.hover = null; // the hovered part's key
+    this.pressX = -1; // the last press on a card or form, from its left
+  }
 
-  draw(b, t, cx, { error = null, narrow = false, fit = null } = {}) {
+  openDraft(el, cx, { replying = null, editing = null, text = "" } = {}) {
+    const ch = changes();
+    if (!ch) return;
+    if (!this.draft?.state) this.draft = { state: ch.commentDraft("Comment for the agent", (text, cx) => this.draft?.send?.(text, cx), (cx) => cx.notify()) };
+    Object.assign(this.draft, { el, replying, editing });
+    this.draft.state.set_value(text);
+    this.draft.state.focus();
+    cx.notify();
+  }
+
+  closeDraft(cx) {
+    if (!this.draft) return;
+    this.draft.state.set_value("");
+    Object.assign(this.draft, { el: null, replying: null, editing: null });
+    cx?.notify();
+  }
+
+  // The form's text: a new thread on the part, a reply on one (both queued in the agent's chat; `submit`: Fix, sent at
+  // once), or an unsent comment's new text.
+  sendDraft(el, where, quote, text, cx, submit = false) {
+    const talk = this.talk, { replying, editing } = this.draft, all = threadsAll();
+    if (editing && all[editing]) {
+      const th = all[editing], first = th.replies[0];
+      setThread(editing, { ...th, replies: [{ ...first, text }, ...th.replies.slice(1)] });
+      const p = prompt(talk, th, editing, text, false);
+      setShared(CHAT_QUEUE, Object.fromEntries(Object.entries(shared(CHAT_QUEUE) ?? {}).map(([k, l]) => [k,
+        l.map((q) => (q.id === `booklet-local:${first.id}` ? { ...q, prompt: p } : q))])));
+      return this.closeDraft(cx);
+    }
+    const reply = Boolean(replying && all[replying]);
+    const id = reply ? replying : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const th = all[id] ?? { file: talk.file, el, where, text: quote, replies: [] };
+    const rid = `${id}-${th.replies.length}`;
+    setThread(id, { ...th, replies: [...th.replies, { id: rid, key: rid, text, at: Date.now(), mine: true }] });
+    const q = shared(CHAT_QUEUE) ?? {};
+    setShared(CHAT_QUEUE, { ...q, [talk.tab]: [...(q[talk.tab] ?? []), { id: `booklet-local:${rid}`, kind: "booklet-comment",
+      label: `${where}: ${th.text.replace(/\s+/g, " ").slice(0, 60)}`, prompt: prompt(talk, th, id, text, reply), ...(submit ? { submit: true } : {}) }] });
+    this.closeDraft(cx);
+  }
+
+  // A part of the page with a comment bubble in its left gutter, and its threads (and the form) under it. `el`: the
+  // part's key; `where`: how the agent is told which part ("build step 2"); `quote`: its text, quoted to the agent.
+  // Without an agent to send to (`this.talk` null) or the Changes mod, the part as it is.
+  commentable(t, el, where, quote, content) {
+    const talk = this.talk, ch = changes();
+    if (!talk || !ch) return content;
+    const threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
+    // Clickable hovered or not: the icon shows on hover (or while it has threads), the click works either way.
+    const bubble = div().id(`cm-bubble-${el}`).size(GUTTER - 6).mt(4).flex_none().flex().items_center().justify_center().rounded(5)
+      .cursor_pointer().text_color(threads.length ? t.accent : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip("Comment for the agent").on_click((_e, cx) => { cx.stop_propagation(); this.openDraft(el, cx); })
+      .when(this.hover === el || threads.length > 0, (e) => e.child(svg("mods/changes-shepherdr/message.svg").size(14)));
+    return v_flex().w_full().gap(4)
+      .child(h_flex().id(`cm-${el}`).w_full().gap(6).items_start()
+        .on_hover((h, cx) => { if (h) this.hover = el; else if (this.hover === el) this.hover = null; cx.notify(); })
+        .child(bubble).child(div().flex_1().min_w(0).child(content)))
+      .when(threads.length > 0 || mine, (e) => e.child(div().pl(GUTTER).child(this.threads(t, ch, el, where, quote, threads, mine))));
+  }
+
+  threads(t, ch, el, where, quote, threads, mine) {
+    const tab = this.talk.tab, W = this.widths.get(el) ?? 320;
+    const zoom = Number(settings()?.zoom) || 1;
+    const pressed = (e, id, onClick) => e.id(id).on_mouse_down("left", (ev) => { this.pressX = (ev.local_position?.x ?? -1) / zoom; })
+      .on_click((_e, cx) => onClick(cx));
+    const sendLabel = this.draft?.editing ? "Save" : this.draft?.replying ? "Reply" : SEND;
+    if (mine) this.draft.send = (text, cx) => this.sendDraft(el, where, quote, text, cx);
+    const form = (joined) => [
+      ch.commentForm(t, { input: this.draft.state, w: W, joined }),
+      pressed(div(), `cm-form-${el}`, (cx) => {
+        const hit = ch.formHit(this.pressX, W, sendLabel), text = this.draft.state.value().trim();
+        if (hit === "cancel") this.closeDraft(cx);
+        else if ((hit === "send" || hit === "fix") && text) this.sendDraft(el, where, quote, text, cx, hit === "fix");
+      }).child(ch.commentFormButtons(t, { where: joined ? "" : `On ${where}`, input: this.draft.state, w: W, send: sendLabel, joined })),
+    ];
+    const items = threads.filter(([id]) => !(mine && this.draft.editing === id)).flatMap(([id, th]) => {
+      const c = asComment(id, th, tab), open = mine && this.draft.replying === id;
+      const card = pressed(div(), `cm-card-${id}`, (cx) => {
+        const which = ch.actionHit(c, this.pressX, W);
+        if (which === "edit") this.openDraft(el, cx, { editing: id, text: c.text });
+        else if (which === "reply") this.openDraft(el, cx, { replying: id });
+        else if (which === "remove") { unqueue(th.replies.map((r) => r.id)); setThread(id, null); cx.notify(); }
+        else if (which === "resolve") { setThread(id, { ...th, resolved: !th.resolved }); cx.notify(); }
+        else if (which === "toggle") { ch.cardAction(null, c, "toggle"); cx.notify(); }
+      }).child(ch.commentCard(t, c, { w: W, open }));
+      return open ? [card, ...form(true)] : [card];
+    });
+    if (mine && !this.draft.replying) items.push(...form(false));
+    // The cards' text is the app's font, as in Changes.
+    return v_flex().w_full().line_height(1.3).on_size_change((sz, cx) => {
+      const w = Math.floor(sz.width / zoom);
+      if (w !== this.widths.get(el)) { this.widths.set(el, w); cx.notify(); }
+    }).children(items);
+  }
+
+  draw(b, t, cx, { error = null, narrow = false, fit = null, talk = null } = {}) {
     this.narrow = narrow;
+    this.talk = talk; // { tab, file, title }: the agent's chat to send comments to; null: no comments
     this.fit = fit;
     const c = colors(t);
     const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
@@ -176,22 +324,25 @@ class Pages {
       .child(div().text_size(12).font_black().text_color(t.muted).child(label))
       .children((lines ?? []).map((l, i) => md(`${id}-${i}`, l)));
     return v_flex().gap(14).mt(10)
-      .child(h_flex().pl(20).pr(18).py(16).rounded(12).border_l(6).border_color(c.gear).bg(t.surface)
-        .child(div().flex_1().min_w(0).text_size(this.narrow ? 18 : 22).font_black().line_height(1.4).child(lid.sentence ?? "")))
-      .when(Boolean(lid.before || lid.after), (e) => e.child((this.narrow ? v_flex().items_stretch() : h_flex().items_center()).gap(this.narrow ? 6 : 14)
+      .child(this.commentable(t, "lid", "the box lid", lid.sentence ?? "", h_flex().pl(20).pr(18).py(16).rounded(12).border_l(6).border_color(c.gear).bg(t.surface)
+        .child(div().flex_1().min_w(0).text_size(this.narrow ? 18 : 22).font_black().line_height(1.4).child(lid.sentence ?? ""))))
+      .when(Boolean(lid.before || lid.after), (e) => e.child(this.commentable(t, "lid-ba", "the box lid's before and after",
+        `BEFORE: ${(lid.before ?? []).join(" ")}\nAFTER: ${(lid.after ?? []).join(" ")}`,
+        (this.narrow ? v_flex().items_stretch() : h_flex().items_center()).gap(this.narrow ? 6 : 14)
         .child(side("del", "BEFORE", lid.before, "before"))
         .child(div().text_size(28).text_color(t.muted).text_center().child(this.narrow ? "↓" : "→"))
-        .child(side("new", "AFTER", lid.after, "after"))))
-      .children((lid.bullets ?? []).map((x, i) => h_flex().gap(8).items_start()
+        .child(side("new", "AFTER", lid.after, "after")))))
+      .children((lid.bullets ?? []).map((x, i) => this.commentable(t, `lid-b${i}`, `the box lid's "${x.k}" bullet`, `${x.k}: ${x.v}`, h_flex().gap(8).items_start()
         .child(div().text_size(16).text_color(t.muted).child("•"))
-        .child(div().flex_1().min_w(0).child(md(`lid-b${i}`, `**${x.k}:** ${x.v}`)))));
+        .child(div().flex_1().min_w(0).child(md(`lid-b${i}`, `**${x.k}:** ${x.v}`))))));
   }
 
   parts(t, c, groups) {
-    return v_flex().gap(14).mt(10).children(groups.map((g) => v_flex().gap(8)
+    return v_flex().gap(14).mt(10).children(groups.map((g, i) => this.commentable(t, `parts-${i}`, `the parts list's "${g.group}" group`,
+      `${g.group}: ${(g.files ?? []).map((f) => f.name).join(", ")}`, v_flex().gap(8)
       .child(div().text_size(17).font_black().child(g.group))
       .child(h_flex().flex_wrap().gap(10).children((g.files ?? []).map((f) => this.chip(t, c, f.kind ?? "chg", f.name,
-        { big: f.key, extra: [f.add && `+${f.add}`, f.del && `−${f.del}`].filter(Boolean).join(" ") || null }))))));
+        { big: f.key, extra: [f.add && `+${f.add}`, f.del && `−${f.del}`].filter(Boolean).join(" ") || null })))))));
   }
 
   diagram(t, c, d, id) {
@@ -247,20 +398,24 @@ class Pages {
       .child(div().w(72).flex_none().pt(2).text_size(13).font_black().text_color(t.muted).child(k))
       .child(div().flex_1().min_w(0).child(md(id, v, 15)));
     return v_flex().gap(14).mt(10)
-      .when(Boolean(subs.diagram), (e) => e.child(this.diagram(t, c, subs.diagram, "subs-diagram")))
-      .children((subs.cards ?? []).map((m, i) => this.card(t, c[m.kind ?? "chg"])
+      .when(Boolean(subs.diagram), (e) => e.child(this.commentable(t, "subs-diagram", "the sub-assemblies diagram", diagramText(subs.diagram),
+        this.diagram(t, c, subs.diagram, "subs-diagram"))))
+      .children((subs.cards ?? []).map((m, i) => this.commentable(t, `card-${i}`, `the "${m.name}" sub-assembly card`,
+        [["is", m.is], ["studs", m.studs], ["sockets", m.sockets], ["changed", m.changed]].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("\n"),
+        this.card(t, c[m.kind ?? "chg"])
         .child(div().text_size(18).font_black().child(`${ICON[m.kind ?? "chg"]} ${m.name}`))
         .children([["is", m.is], ["studs", m.studs], ["sockets", m.sockets], ["changed", m.changed]]
-          .filter(([, v]) => v).map(([k, v]) => row(k, v, `card${i}-${k}`)))));
+          .filter(([, v]) => v).map(([k, v]) => row(k, v, `card${i}-${k}`))))));
   }
 
   gears(t, c, g) {
     return v_flex().gap(12).mt(10)
-      .when(Boolean(g.diagram), (e) => e.child(this.diagram(t, c, g.diagram, "gears-diagram")))
-      .children((g.steps ?? []).map((s, i) => h_flex().gap(12).items_start()
+      .when(Boolean(g.diagram), (e) => e.child(this.commentable(t, "gears-diagram", "the gear train diagram", diagramText(g.diagram),
+        this.diagram(t, c, g.diagram, "gears-diagram"))))
+      .children((g.steps ?? []).map((s, i) => this.commentable(t, `gear-${i}`, `gear ${i + 1}`, s, h_flex().gap(12).items_start()
         .child(div().size(30).flex_none().rounded(15).bg(c.gear).text_color(t.background).flex().items_center().justify_center()
           .text_size(15).font_black().child(String(i + 1)))
-        .child(div().flex_1().min_w(0).pt(3).child(md(`gear-${i}`, s)))));
+        .child(div().flex_1().min_w(0).pt(3).child(md(`gear-${i}`, s))))));
   }
 
   fold(t, key, label, content, cx) {
@@ -274,7 +429,8 @@ class Pages {
 
   steps(t, c, steps, cx) {
     const font = mono();
-    return v_flex().gap(30).mt(10).children(steps.map((s, i) => h_flex().gap(this.narrow ? 10 : 18).items_start()
+    return v_flex().gap(30).mt(10).children(steps.map((s, i) => this.commentable(t, `step-${i}`, `build step ${i + 1}`,
+      [s.title, s.why].filter(Boolean).join("\n"), h_flex().gap(this.narrow ? 10 : 18).items_start()
       .child(div().w(this.narrow ? 30 : 48).flex_none().text_size(this.narrow ? 28 : 40).font_black().text_color(c.gear).line_height(1.1).child(String(i + 1)))
       .child(v_flex().flex_1().min_w(0).gap(10)
         .child(div().text_size(19).font_black().child(s.title ?? ""))
@@ -290,22 +446,23 @@ class Pages {
               .child(`${k === "new" ? "+" : k === "del" ? "−" : " "} ${l.slice(1) || " "}`);
           }))))
         .when(Boolean(s.why), (e) => e.child(md(`why-${i}`, `💡 ${s.why}`)))
-        .when(Boolean(s.more), (e) => e.child(this.fold(t, `more-${i}`, "More", () => md(`more-${i}`, s.more), cx))))));
+        .when(Boolean(s.more), (e) => e.child(this.fold(t, `more-${i}`, "More", () => md(`more-${i}`, s.more), cx)))))));
   }
 
   bricks(t, c, bricks) {
     return v_flex().gap(12).mt(10).children(bricks.map((x, i) => {
       const k = TAG[x.tag] ?? "old";
-      return h_flex().gap(12).items_start()
+      return this.commentable(t, `brick-${i}`, `the ${x.tag ?? ""} loose brick`, x.text ?? "", h_flex().gap(12).items_start()
         .child(div().w(92).flex_none().py(2).rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_center().text_size(13).font_black().child(x.tag ?? ""))
-        .child(div().flex_1().min_w(0).child(md(`brick-${i}`, x.text)));
+        .child(div().flex_1().min_w(0).child(md(`brick-${i}`, x.text))));
     }));
   }
 
   quiz(t, c, quiz, cx) {
-    return v_flex().gap(12).mt(10).children(quiz.map((x, i) => this.card(t, null)
+    return v_flex().gap(12).mt(10).children(quiz.map((x, i) => this.commentable(t, `quiz-${i}`, `quiz question ${i + 1}`, `Q: ${x.q}\nA: ${x.a}`,
+      this.card(t, null)
       .child(md(`q-${i}`, `**${i + 1}.** ${x.q}`))
-      .child(this.fold(t, `a-${i}`, "Answer", () => md(`a-${i}`, x.a), cx))));
+      .child(this.fold(t, `a-${i}`, "Answer", () => md(`a-${i}`, x.a), cx)))));
   }
 }
 
@@ -341,8 +498,6 @@ function booklets(ctx) {
     .sort((x, y) => y[1].m - x[1].m).map(([file, e]) => ({ file, b: e.b }));
 }
 
-const openTab = (file, b) => run("tab.new", { mod: "build-booklet", name: `📦 ${(b.title ?? "Booklet").slice(0, 28)}`, props: { file } });
-
 // fill: the whole tab body, laid out (padded, scrolled) here, so a wide panel doesn't keep a blank detail column.
 (globalThis.contextPanel ??= {})["build-booklet"] = {
   fill: true,
@@ -353,18 +508,18 @@ const openTab = (file, b) => run("tab.new", { mod: "build-booklet", name: `📦 
     if (!list.length) return div().p(16).text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
       .child(cache.at ? "No booklet for this agent's folder yet. Ask it for a build booklet." : "Loading…");
     const shown = list.find((x) => x.file === ctx.state.file) ?? list[0];
-    const pages = (ctx.state.pages ??= new Pages());
-    const button = (id, label, onClick) => div().id(id).px(10).py(4).rounded(7).border_1().border_color(t.border).cursor_pointer()
-      .text_size(13).font_black().hover((s) => s.bg(t.hover)).on_click(onClick).child(label);
+    const tab = agentTabOf(shown.b, ctx.agent?.tab ?? ctx.tab ?? null);
+    const talk = tab ? { tab, file: shown.file, title: shown.b.title ?? "Build booklet" } : null;
+    // instanceof: a reload of this mod leaves the panel holding the old class's object.
+    if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
+    const pages = ctx.state.pages;
     return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().px(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
-        .child(button("booklet-open", "Open in tab ↗", () => openTab(shown.file, shown.b))))
+      .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
       .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
         .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { ctx.state.file = x.file; cx.notify(); })
           .child(md(`other-${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
-      .child(pages.draw(shown.b, t, cx, { narrow: ctx.width < 700, fit: ctx.width - 32 }).flex_none());
+      .child(pages.draw(shown.b, t, cx, { narrow: ctx.width < 700, fit: ctx.width - 32, talk }).flex_none());
   },
 };
 
