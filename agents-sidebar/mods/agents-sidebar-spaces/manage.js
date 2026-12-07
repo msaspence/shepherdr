@@ -126,7 +126,8 @@ export function initCreate(view, cx) {
   view.defaults = { ...shared("space.defaults")?.[w?.id] };
   view.choices = null;
   view.open = null; // the open select's key
-  view.selectFocus = Object.fromEntries(["model", "thinking", "permissionMode"].map((k) => [k, cx.focus_handle()]));
+  // Each select's trigger and list focus handles.
+  view.selectFocus = Object.fromEntries(["model", "thinking", "permissionMode"].map((k) => [k, [cx.focus_handle(), cx.focus_handle()]]));
   if (w) cx.spawn(async (cx) => {
     const pre = JSON.parse(await readTextFile(`${appHome()}/data/herdr-chat/prefill.json`).catch(() => null) ?? "{}")?.claude ?? {};
     view.choices = { models: (pre.models ?? []).filter((m) => m.enabled !== false), thinking: pre.caps?.thinkingLevels ?? [],
@@ -192,16 +193,17 @@ export function renderCreate(view, t) {
       .on_click((_e, cx) => { view.open = open ? null : key; cx.notify(); })
       .child(div().flex_1().min_w(0).truncate().text_color(current[0] == null ? t.dim : t.foreground).child(current[1]))
       .child(svg(I("chevron-down")).size(12).flex_none().text_color(t.dim));
-    const list = v_flex().id(`${key}-list`).w(424).max_h(240).overflow_y_scrollbar().p(4).gap(1).rounded(8).border_1()
+    const [triggerFocus, listFocus] = view.selectFocus[key];
+    const list = v_flex().id(`${key}-list`).track_focus(listFocus).w(424).max_h(240).overflow_y_scrollbar().p(4).gap(1).rounded(8).border_1()
       .border_color(t.input).bg(t.popover).shadow_md()
       .children(options.map(([v, text], i) => h_flex().id(`${key}-${i}`).h(28).px(8).gap(8).flex_none().items_center().rounded(6)
-        .role("option").cursor_pointer().text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover))
+        .role("list_box_option").cursor_pointer().text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { view.defaults[key] = v; view.open = null; cx.notify(); })
         .child(div().flex_1().min_w(0).truncate().child(text))
         .when(options[i] === current, (el) => el.child(svg(I("check")).size(12).text_color(t.accent)))));
-    return Select.new(`${key}-select`).accessibility_label(name).open(open).track_focus(view.selectFocus[key])
+    return Select.new(`${key}-select`).accessibility_label(name).open(open).track_focus(triggerFocus).content_focus_handle(listFocus)
       .on_open_change((o, cx) => { view.open = o ? key : null; cx.notify(); })
-      .child(Popup.new(`${key}-popup`, trigger).anchor("bottom_left").when(open, (el) => el.content(list)));
+      .child(Popup.new(`${key}-popup`, trigger).anchor("top_left").when(open, (el) => el.content(list)));
   };
   const box = (on) => div().size(14).flex().flex_none().items_center().justify_center().rounded(4).border_1()
     .border_color(on ? t.accent : t.input).when(on, (el) => el.bg(t.accent)
