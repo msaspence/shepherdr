@@ -11,7 +11,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { archiveDialog, initArchive, openArchive, takeCleanUps, undoArchive } from "./archive.js";
-import { canSpinOut, spinOut } from "./spinout.js";
+import { canSpinOut, moveTargets, moveToSpace, spinOut } from "./spinout.js";
 import { TAB_NAME, archiveList, archiveTab, initArchiveList, openArchiveTab, stopStrayPreview } from "./archived.js";
 import { dragCursor, drawerFade, drawerHover, hasMod, loadMods, menuMod, modNames, sidebarIdle } from "./drawer.js";
 
@@ -177,7 +177,7 @@ export function openChatPeek(addr, asTab = false) {
   return true;
 }
 
-const popup = () => props()?.harness || props()?.archive || props()?.rowMenu;
+const popup = () => props()?.harness || props()?.archive || props()?.rowMenu || props()?.moveMenu;
 
 // A tab mod's background job, for every agent whether its panel is open or not, here as this copy is always shown:
 // the Repairs tab's Auto fix (github-pr's autoFixAll) and the Booklet tab's auto update (build-booklet's
@@ -201,21 +201,53 @@ const ROW_ITEMS = (a) => [
   ["rename", "Rename", "square-pen"],
   ["archive", "Archive", "archive"],
   ["pin", a?.pinned ? "Unpin" : "Pin to the top", a?.pinned ? "pin-off" : "pin"],
+  ...(a && moveTargets(a).length ? [["move", "Move to", "folder"]] : []),
   ...(a && canSpinOut(a) ? [["spin", "Create space", "folder-plus"]] : []),
 ];
 // at: the press's window position ("pointer" can be where an earlier click was).
 export const openRowMenu = (a, name, from, at) => openOverlay({ mod: "agents-sidebar-agents", kind: "popup", at: at ? { x: at.x, y: at.y } : "pointer", width: 200,
   height: 10 + ROW_ITEMS(a).length * 31, props: { rowMenu: { address: a.address, name, from } } });
+// Move to's submenu (props().moveMenu, the row menu's props plus parent: its overlay): the other spaces, opened to the
+// right of the row on hover. One row menu is open at a time, so its submenu's id is kept here.
+let moveSub = null;
+const closeMoveSub = () => { if (moveSub) closeOverlay(moveSub); moveSub = null; };
+const menuRow = (t, id, label, icon, click) => h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
+  .cursor_pointer().text_color(t.foreground).hover((s) => s.bg(t.hover)).on_click(click).child(icon).child(div().flex_1().min_w(0).truncate().child(label));
 function rowMenu(t) {
   const m = props().rowMenu;
   const a = agents().find((x) => x.address === m.address);
+  const act = (action) => { closeMoveSub(); closeOverlay(props().overlay); run(`agents-sidebar-agents.row:${JSON.stringify({ ...m, action })}`); };
   return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
-    .children(ROW_ITEMS(a).map(([action, label, icon]) => h_flex().id(`row-${action}`).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
-      .cursor_pointer().text_color(t.foreground).hover((s) => s.bg(t.hover))
+    .children(ROW_ITEMS(a).map(([action, label, icon]) => menuRow(t, `row-${action}`, label, svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted),
+      () => action !== "move" && act(action))
       .when(action === "spin", (el) => el.tooltip("Move it into a new space of its own, with this space's settings and its task's board"))
-      .on_click(() => { closeOverlay(props().overlay); run(`agents-sidebar-agents.row:${JSON.stringify({ ...m, action })}`); })
-      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().child(label))));
+      .when(action === "move", (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.muted)))
+      .on_mouse_move((e) => {
+        if (action !== "move") return closeMoveSub();
+        if (moveSub || !a) return;
+        const list = moveTargets(a);
+        moveSub = openOverlay({ mod: "agents-sidebar-agents", kind: "popup", at: { x: e.bounds.x + e.bounds.width + 5, y: e.bounds.y - 5 }, width: 200,
+          height: 10 + list.length * 31, props: { moveMenu: { ...m, parent: props().overlay } } });
+      })));
+}
+// A space's avatar, as agents-sidebar-spaces draws it (same colours, its name's first letter).
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+function avatar(s, t) {
+  const color = shared("space.colors")?.[s.id] ?? "ansi6";
+  return h_flex().size(18).flex_none().rounded(5).bg(color.startsWith("#") ? color : (MARK[color] ?? t[color])).items_center().justify_center()
+    .text_size(10.5).font_bold().text_color("#ffffff").child([...(s.name ?? "")][0]?.toUpperCase() ?? "?");
+}
+function moveMenu(t) {
+  const m = props().moveMenu;
+  const a = agents().find((x) => x.address === m.address);
+  return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
+    .children((a ? moveTargets(a) : []).map((s) => menuRow(t, `move-${s.id}`, s.name, avatar(s, t), () => {
+      closeOverlay(props().overlay);
+      closeOverlay(m.parent);
+      moveSub = null;
+      const { parent, ...row } = m;
+      run(`agents-sidebar-agents.row:${JSON.stringify({ ...row, action: "move", space: s.id })}`);
+    })));
 }
 
 export default class SideAgents extends Agents {
@@ -224,6 +256,7 @@ export default class SideAgents extends Agents {
     if (props()?.archivedList) return initArchiveList(this, cx);
     super.init(p, cx);
     if (props()?.archive) initArchive(this, cx);
+    if (props()?.rowMenu) moveSub = null; // one left by a menu closed with a click outside
     if (popup()) return;
     // props(), not init's argument: a layout block's init doesn't get its props.
     const inDrawer = Boolean(props()?.peek);
@@ -268,7 +301,7 @@ export default class SideAgents extends Agents {
         // row:<json>: an item of a row's right-click menu (rowMenu): rename in the copy the menu was opened from,
         // the rest in the sidebar's own copy, which outlives the menu and any drawer.
         else if (c.startsWith("row:")) {
-          const { action, address, name, from } = JSON.parse(c.slice(4));
+          const { action, address, name, from, space } = JSON.parse(c.slice(4));
           const a = agents().find((x) => x.address === address);
           if (!a) continue;
           if (action === "rename") { if (from === (inDrawer ? "drawer" : "main")) this.startRename(a, name, cx); }
@@ -276,6 +309,7 @@ export default class SideAgents extends Agents {
           else if (action === "archive") openArchive(a);
           else if (action === "pin") run("terminal.pin", { terminal: a.address, pinned: !a.pinned });
           else if (action === "spin") spinOut(a, name);
+          else if (action === "move") moveToSpace(a, space);
         }
         else if (c.startsWith("menu:")) openOverlay({ mod: menuMod(), kind: "popup", width: 240, props: { tab: "pane", target: { terminal: c.slice(5) } } });
       }
@@ -521,6 +555,7 @@ export default class SideAgents extends Agents {
     const t = theme();
     if (props()?.harness) return this.harnessMenu(t);
     if (props()?.rowMenu) return rowMenu(t);
+    if (props()?.moveMenu) return moveMenu(t);
     if (props()?.archive) return archiveDialog(this, t);
     if (props()?.archivedList) return archiveList(this, cx);
     if (!props()?.peek) focusNewChat();

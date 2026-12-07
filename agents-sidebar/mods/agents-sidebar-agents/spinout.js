@@ -45,8 +45,9 @@ function inStep(doc) {
     && appPanes.length === docPanes.size && appPanes.every((p) => docPanes.has(p));
 }
 
-// Moves tab into a new space { id, name, folder } placed after its own. Resolves to the tab's terminals.
-async function moveTab(tab, space) {
+// Moves tab into a new space { id, name, folder } placed after its own, or (into) to the end of the space with that id;
+// a space left with no tabs is dropped, as closing its last tab would. Resolves to the tab's terminals.
+async function moveTab(tab, space, into) {
   for (let i = 0; ; i++) {
     const { value: doc, version } = await rpc("doc.get", { name: "herdr-app" });
     if (!doc?.spaces) throw new Error("no layout document");
@@ -55,7 +56,12 @@ async function moveTab(tab, space) {
     if (!from) throw new Error("its tab isn't in the layout document");
     const moved = from.tabs.find((t) => t.id === tab);
     from.tabs = from.tabs.filter((t) => t !== moved);
-    doc.spaces.splice(doc.spaces.indexOf(from) + 1, 0, { ...space, tabs: [moved] });
+    if (into) {
+      const to = doc.spaces.find((s) => s.id === into);
+      if (!to) throw new Error("that space isn't in the layout document");
+      to.tabs = [...(to.tabs ?? []), moved];
+      if (!from.tabs.length) doc.spaces = doc.spaces.filter((s) => s !== from);
+    } else doc.spaces.splice(doc.spaces.indexOf(from) + 1, 0, { ...space, tabs: [moved] });
     const terminals = [];
     walk(moved.root, (n) => n.content?.terminal && terminals.push(n.content.terminal));
     try {
@@ -149,6 +155,24 @@ export async function spinOut(a, name) {
     await copyPrefill(from.id, id);
   } catch (e) {
     notify({ title: "Couldn't spin it out", body: String(e?.message ?? e), level: "error" });
+  } finally {
+    busy.delete(a.tab);
+  }
+}
+
+// The spaces a's tab can move to (its row's Move to): this computer's others, for a tab of this computer's.
+export const moveTargets = (a) => String(a.tab).includes("/") || spaces().find((s) => s.id === a.space)?.machine
+  ? [] : spaces().filter((s) => !s.machine && s.id !== a.space);
+
+// Moves a's tab to the end of the space with id to; its terminals are labeled for it, as spinOut's are.
+export async function moveToSpace(a, to) {
+  if (busy.has(a.tab)) return;
+  busy.add(a.tab);
+  try {
+    const terminals = await moveTab(a.tab, null, to);
+    await Promise.all(terminals.map((t) => hc(["label", t, `herdr.space=${to}`]).catch(() => null)));
+  } catch (e) {
+    notify({ title: "Couldn't move it", body: String(e?.message ?? e), level: "error" });
   } finally {
     busy.delete(a.tab);
   }
