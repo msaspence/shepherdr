@@ -6,7 +6,7 @@
 // (props["context-panel"] = "load"), which only needs this module to run and register.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
-import { agents, checking, closeOverlay, exec, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, terminals, theme } from "herdr";
+import { agents, checking, closeOverlay, exec, focused, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, terminals, theme } from "herdr";
 import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
@@ -1227,12 +1227,14 @@ const checkbox = (t, id, on, onClick) => stop(div().id(id).size(14).flex_none().
 
 const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
 // Marks the items sent (pairs: [[key, sha]], as markSent) and sends them: into the chat's queue (replacing any
-// already there), the last marked to send them all now. Only a shepherdr-chat view drains that queue, so an agent in a
-// plain terminal (a Claude Code TUI started with `hc run -- claude`, say) gets them typed in as one prompt instead
-// (hc send waits out a person's draft); if that fails they're unmarked, so Auto fix tries again.
+// already there), the last marked to send them all now. Only a shepherdr-chat view drains that queue, and it renders
+// only while its tab is shown, so a chat in another tab (Auto fix in the background), or an agent in a plain terminal
+// (a Claude Code TUI started with `hc run -- claude`, say), gets them typed in as one prompt instead (hc send to the
+// chat's host, as agent.mjs --report does; it waits out a person's draft); if that fails they're unmarked, so Auto
+// fix tries again.
 function sendRepairs(terminal, tab, items, pairs) {
   markSent(terminal, pairs);
-  if (!hasChat(terminal)) {
+  if (!hasChat(terminal) || focused()?.tab !== tab) {
     hc(["send", terminal, items.map((x) => x.prompt).join("\n\n")])
       .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`); })
       .catch((e) => {
