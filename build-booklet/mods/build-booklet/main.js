@@ -583,6 +583,7 @@ function booklets(ctx) {
   if (!cache.busy && !checking() && Date.now() - cache.at > POLL) {
     cache.busy = true;
     ctx.cx.spawn(async (cx) => {
+      let changed = true;
       try {
         const r = await exec("/bin/sh", ["-c", 'cd "$1" 2>/dev/null && stat -f "%m	%N" *.json 2>/dev/null', "_", `${home()}/build-booklets`]);
         const seen = new Map();
@@ -592,11 +593,12 @@ function booklets(ctx) {
           const old = cache.files.get(file);
           seen.set(file, old?.m === m ? old : { m, b: await readTextFile(file).then(JSON.parse).catch(() => null) });
         }
+        changed = seen.size !== cache.files.size || [...seen].some(([f, e]) => cache.files.get(f) !== e);
         cache.files = seen;
       } finally {
         cache.at = Date.now();
         cache.busy = false;
-        cx.notify();
+        if (changed) cx.notify(); // else a redraw every POLL for nothing
       }
     });
   }
@@ -606,6 +608,12 @@ function booklets(ctx) {
   return [...cache.files].filter(([, e]) => e.b?.terminal ? e.b.terminal === term
     : e.b?.cwd && (cwd === e.b.cwd || cwd.startsWith(`${e.b.cwd}/`)))
     .sort((x, y) => y[1].m - x[1].m).map(([file, e]) => ({ file, b: e.b }));
+}
+
+class BookletView extends View {
+  init(p) { this.p = p; }
+  update(p) { this.p = p; }
+  render(cx) { const { pages, b, t, opts } = this.p; return pages.draw(b, t, cx, opts).flex_none(); }
 }
 
 // fill: the whole tab body, laid out (padded, scrolled) here, so a wide panel doesn't keep a blank detail column.
@@ -623,13 +631,28 @@ function booklets(ctx) {
     // instanceof: a reload of this mod leaves the panel holding the old class's object.
     if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
     const pages = ctx.state.pages;
+    // The booklet is a retained child: the panel redraws whenever any shared value changes (about once a second
+    // while an agent works), and rebuilding the whole booklet then made scrolling stutter. It's given new props
+    // only when what it shows changes: the booklet, the width, the theme, its comments.
+    const p = { pages, b: shown.b, t, opts: { narrow: ctx.width < 700, fit: ctx.width - 32, talk } };
+    const key = JSON.stringify([shown.file, cache.files.get(shown.file)?.m, ctx.width, tab, t.bg, t.text, t.accent,
+      Object.values(threadsAll()).filter((th) => th.file === shown.file), shared(CHAT_QUEUE)?.[tab]?.length ?? 0]);
+    const st = ctx.state;
+    if (st.viewOf !== BookletView) { st.view?.release?.(); st.view = null; st.making = false; st.viewOf = BookletView; } // a reload's
+    if (st.view && st.viewKey !== key) { st.viewKey = key; st.view.set_props(p); }
+    if (!st.view && !st.making && !checking()) {
+      st.making = true;
+      // A task's body runs at once, inside this render, until its first await; cx.new isn't allowed there.
+      cx.spawn(async (cx) => { await null; try { st.view = cx.new(BookletView, p); st.viewKey = key; cx.notify(); } finally { st.making = false; } });
+    }
+    const drawn = st.view ?? (checking() ? pages.draw(shown.b, t, cx, p.opts) : div());
     return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().pl(BUBBLE + 14).pr(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
       .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
       .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
         .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { ctx.state.file = x.file; cx.notify(); })
           .child(md(`other~${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
-      .child(pages.draw(shown.b, t, cx, { narrow: ctx.width < 700, fit: ctx.width - 32, talk }).flex_none());
+      .child(drawn);
   },
 };
 
