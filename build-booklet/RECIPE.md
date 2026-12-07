@@ -30,9 +30,15 @@ agent), quoting the part, and kept in shared `build-booklet.local`. The agent an
 `<comment-reply id="booklet-<id>">`, which shepherdr-chat adds to the thread. With no agent to send to,
 there are no bubbles.
 
+- **A selection**: select text in a part and a **Comment on selection** pill shows under it. Its comment
+  quotes just that text, and the text stays highlighted (fainter once resolved).
+- **A diagram's box**: click it. Its form and threads go under the diagram, headed by the box's label,
+  and a box with threads wears a 💬 count.
+
 ## The page
 
-One scrolling column (900px at most), the theme's colours, in Atkinson Hyperlegible (bundled in `fonts/`).
+One scrolling column (900px at most), the theme's colours. Headings, labels, chips and diagram boxes are in
+Atkinson Hyperlegible (bundled in `fonts/`); body text is in the app's UI font (see below).
 A colour key (➕ new, ✏️ changed, ➖ removed, ▫️ untouched, ⚙️ flow) heads it; each section has a rule
 and a big emoji heading:
 
@@ -45,9 +51,9 @@ and a big emoji heading:
 6. ⚠️ **Loose bricks**: tagged lines: decision (blue), risk (red), untested (amber), todo (grey).
 7. ✅ **Check your build**: question cards with an **Answer** fold.
 
-Inline text takes `**bold**` and `` `code` `` and blank-line paragraphs, and is laid out word by word so it
-wraps. Not TextView.markdown: it draws `**bold**` at the normal weight here, and bold is what the page is
-skimmed by.
+Body text is Markdown (`**bold**`, `` `code` ``, blank-line paragraphs) in a selectable `TextView`, the only
+text that reports a selection. A TextView takes no `font_family`, so it's in the UI font; it does draw bold.
+Each one's id is `<part key>~<field>`, so a selection knows which part it's in.
 
 Diagrams: rows of 210×60 boxes, each row centred, coloured by kind (a removed one dashed). Edges are
 painted paths (`PathBuilder` + `window.paint_path`): a curve to the next row or sideways within one;
@@ -81,3 +87,5 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
 - A scrolling `v_flex` squeezes its children to its height unless they're `flex_none`.
 - A NaN size or text size (here a `k` shadowed by a node's kind, so `210 * "chg"`) passes `herdr-app check`
   but quits the whole app when drawn. Check scale maths in the real window.
+- A failed import (`TextView` from `gpui-kit` rather than `gpui-base`) leaves the old module running, with
+  no error in `herdr-app status`. Run `herdr-app check` after every edit.

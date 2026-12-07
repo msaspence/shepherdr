@@ -3,7 +3,7 @@
 // build-booklet skill writes it as JSON (see RECIPE.md for the format).
 // props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
 import { View, div, svg, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, TextView } from "gpui-base";
 import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, theme, watchFolder } from "herdr";
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
@@ -18,31 +18,16 @@ const SECTIONS = [["lid", "📦", "Box lid"], ["parts", "🧰", "Parts list"], [
 
 const colors = (t) => ({ new: t.ansi2, chg: t.ansi3, del: t.ansi1, old: t.muted, gear: t.ansi4 });
 const tint = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + a : c);
-// A booklet's inline text: **bold** and `code`, paragraphs split by blank lines. Its own, not TextView.markdown, which
-// draws **bold** at the normal weight, and bold is what the page is skimmed by. Laid out word by word so it wraps;
-// pieces with no space between them (`code`.) stay one word. `_id` is unused: kept so calls read like TextView's.
-function md(_id, text, size = 16) {
-  const t = theme();
-  const para = (p) => {
-    const words = [[]];
-    // Bold first, then code inside or outside it: "**calls `x`**" is bold text with bold code.
-    p.split(/(\*\*[^*]+\*\*)/).forEach((chunk) => {
-      const bold = /^\*\*[^*]+\*\*$/.test(chunk);
-      (bold ? chunk.slice(2, -2) : chunk).split(/(`[^`]+`)/).forEach((seg) => {
-        if (!seg) return;
-        if (/^`[^`]+`$/.test(seg)) { words.at(-1).push([bold ? "bc" : "c", seg.slice(1, -1)]); return; } // code keeps its spaces
-        seg.split(/(\s+)/).forEach((w) => {
-          if (/^\s+$/.test(w)) { if (words.at(-1).length) words.push([]); }
-          else if (w) words.at(-1).push([bold ? "b" : "", w]);
-        });
-      });
-    });
-    return h_flex().flex_wrap().items_baseline().gap_x(size * 0.3).children(words.filter((w) => w.length).map((w) =>
-      h_flex().items_baseline().children(w.map(([s, x]) => s.includes("c")
-        ? div().px(5).rounded(4).bg(t.raised).font_family(mono()).text_size(size * 0.86).when(s === "bc", (e) => e.font_black()).child(x)
-        : div().when(s === "b", (e) => e.font_black()).child(x)))));
-  };
-  return v_flex().gap(size * 0.6).text_size(size).children(String(text ?? "").split(/\n\s*\n/).map(para));
+// A booklet's inline text (Markdown: **bold**, `code`, paragraphs), selectable. A TextView, the only text that reports
+// a selection: it draws **bold** (in the app's UI font: it takes no font_family). `id` is "<part key>~<field>": a
+// selection in it can be commented on as that part's (Pages.commentable), and the selections commented on stay
+// highlighted (sel.highlights).
+const sel = { onSelect: null, highlights: () => [] }; // set by the Pages drawing (Pages.draw)
+function md(id, text, size = 16) {
+  let tv = TextView.markdown(id, String(text ?? "")).selectable().w_full().text_size(size)
+    .on_selection_change((s, cx) => sel.onSelect?.(id, s, cx));
+  for (const [a, b, color] of sel.highlights(id)) tv = tv.highlight_range(a, b, color);
+  return tv;
 }
 
 // A diagram as text for the agent: its boxes, then its arrows.
@@ -181,13 +166,15 @@ class Pages {
     this.widths = new Map(); // a part's key -> its threads' width, measured (the card and its hits need it)
     this.hover = null; // the hovered part's key
     this.pressX = -1; // the last press on a card or form, from its left
+    this.selection = null; // the settled selection: { md (its TextView's id), el (its part), text, range }
   }
 
-  openDraft(el, cx, { replying = null, editing = null, text = "" } = {}) {
+  // `on`: a selection to comment on ({ md, text, range }), quoted instead of the whole part.
+  openDraft(el, cx, { replying = null, editing = null, text = "", on = null } = {}) {
     const ch = changes();
     if (!ch) return;
     if (!this.draft?.state) this.draft = { state: ch.commentDraft("Comment for the agent", (text, cx) => this.draft?.send?.(text, cx), (cx) => cx.notify()) };
-    Object.assign(this.draft, { el, replying, editing });
+    Object.assign(this.draft, { el, replying, editing, on });
     this.draft.state.set_value(text);
     this.draft.state.focus();
     cx.notify();
@@ -196,7 +183,7 @@ class Pages {
   closeDraft(cx) {
     if (!this.draft) return;
     this.draft.state.set_value("");
-    Object.assign(this.draft, { el: null, replying: null, editing: null });
+    Object.assign(this.draft, { el: null, replying: null, editing: null, on: null });
     cx?.notify();
   }
 
@@ -214,7 +201,9 @@ class Pages {
     }
     const reply = Boolean(replying && all[replying]);
     const id = reply ? replying : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const th = all[id] ?? { file: talk.file, el, where, text: quote, replies: [] };
+    const on = this.draft.on;
+    const th = all[id] ?? { file: talk.file, el, where: on ? `${where} (the selected text)` : where, text: on ? on.text : quote,
+      ...(on?.range ? { md: on.md, range: [on.range.start, on.range.end] } : {}), replies: [] };
     const rid = `${id}-${th.replies.length}`;
     setThread(id, { ...th, replies: [...th.replies, { id: rid, key: rid, text, at: Date.now(), mine: true }] });
     const q = shared(CHAT_QUEUE) ?? {};
@@ -239,7 +228,33 @@ class Pages {
       .child(h_flex().id(`cm-${el}`).w_full().gap(6).items_start()
         .on_hover((h, cx) => { if (h) this.hover = el; else if (this.hover === el) this.hover = null; cx.notify(); })
         .child(bubble).child(div().flex_1().min_w(0).child(content)))
+      .when(this.selection?.el === el && !mine, (e) => e.child(h_flex().pl(GUTTER).child(this.selectionPill(t, el))))
       .when(threads.length > 0 || mine, (e) => e.child(div().pl(GUTTER).child(this.threads(t, ch, el, where, quote, threads, mine))));
+  }
+
+  // Under a part with text selected in it: comments on just that text.
+  selectionPill(t, el) {
+    const s = this.selection;
+    return h_flex().id(`cm-sel-${el}`).gap(6).items_center().px(10).py(4).rounded(999).border_1().border_color(t.accent)
+      .bg(tint(t.accent, "1a")).cursor_pointer().text_size(13).text_color(t.foreground).hover((x) => x.bg(tint(t.accent, "33")))
+      .on_mouse_down("left", (_e, cx) => { this.selection = null; this.openDraft(el, cx, { on: s }); })
+      .child(svg("mods/changes-shepherdr/message.svg").size(13).text_color(t.accent))
+      .child(div().font_black().child("Comment on selection"))
+      .child(div().min_w(0).max_w(260).truncate().text_color(t.muted).child(`“${s.text.replace(/\s+/g, " ")}”`));
+  }
+
+  // The threads on a diagram's boxes (and a box's open form), under the diagram: a box's are headed by its label.
+  nodeThreads(t, d, id, name) {
+    const talk = this.talk, ch = changes();
+    if (!talk || !ch) return div();
+    return v_flex().w_full().gap(6).pl(GUTTER).children(Object.entries(d.nodes ?? {}).flatMap(([key, n]) => {
+      const el = `${id}:${key}`, threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
+      if (!threads.length && !mine) return [];
+      const label = n.label ?? key;
+      return [v_flex().w_full().gap(2)
+        .child(div().text_size(13).font_black().text_color(t.muted).child(`💬 ${label}`))
+        .child(this.threads(t, ch, el, `the "${label}" box in the ${name}`, [label, n.sub].filter(Boolean).join(": "), threads, mine))];
+    }));
   }
 
   threads(t, ch, el, where, quote, threads, mine) {
@@ -255,7 +270,7 @@ class Pages {
         const hit = ch.formHit(this.pressX, W, sendLabel), text = this.draft.state.value().trim();
         if (hit === "cancel") this.closeDraft(cx);
         else if ((hit === "send" || hit === "fix") && text) this.sendDraft(el, where, quote, text, cx, hit === "fix");
-      }).child(ch.commentFormButtons(t, { where: joined ? "" : `On ${where}`, input: this.draft.state, w: W, send: sendLabel, joined })),
+      }).child(ch.commentFormButtons(t, { where: joined ? "" : this.draft.on ? `On “${this.draft.on.text.replace(/\s+/g, " ")}”` : `On ${where}`, input: this.draft.state, w: W, send: sendLabel, joined })),
     ];
     const items = threads.filter(([id]) => !(mine && this.draft.editing === id)).flatMap(([id, th]) => {
       const c = asComment(id, th, tab), open = mine && this.draft.replying === id;
@@ -280,6 +295,18 @@ class Pages {
   draw(b, t, cx, { error = null, narrow = false, fit = null, talk = null } = {}) {
     this.narrow = narrow;
     this.talk = talk; // { tab, file, title }: the agent's chat to send comments to; null: no comments
+    sel.onSelect = talk ? (md, s, cx) => {
+      const el = md.split("~")[0];
+      if (s?.text && md.includes("~") && el !== "other") { this.selection = { md, el, text: s.text, range: s.range ?? null, at: Date.now() }; cx.notify(); return; }
+      // Cleared: kept a moment, as pressing the pill clears it before the press lands.
+      const at = this.selection?.at;
+      cx.timer.after(600, (cx) => { if (this.selection?.at === at) { this.selection = null; cx.notify(); } });
+    } : null;
+    // The selections commented on, highlighted: the open ones in the accent's tint, resolved ones fainter.
+    sel.highlights = talk ? (md) => Object.values(threadsAll()).filter((th) => th.file === talk.file && th.md === md && th.range)
+      .map((th) => [th.range[0], th.range[1], tint(t.accent, th.resolved ? "18" : "40")])
+      // and the one the open form is about
+      .concat(this.draft?.on?.md === md && this.draft.on.range ? [[this.draft.on.range.start, this.draft.on.range.end, tint(t.accent, "40")]] : []) : () => [];
     this.fit = fit;
     const c = colors(t);
     const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
@@ -322,10 +349,10 @@ class Pages {
   lid(t, c, lid) {
     const side = (kind, label, lines, id) => this.card(t, c[kind]).flex_1().min_w(0)
       .child(div().text_size(12).font_black().text_color(t.muted).child(label))
-      .children((lines ?? []).map((l, i) => md(`${id}-${i}`, l)));
+      .children((lines ?? []).map((l, i) => md(`lid-ba~${id}-${i}`, l)));
     return v_flex().gap(14).mt(10)
       .child(this.commentable(t, "lid", "the box lid", lid.sentence ?? "", h_flex().pl(20).pr(18).py(16).rounded(12).border_l(6).border_color(c.gear).bg(t.surface)
-        .child(div().flex_1().min_w(0).text_size(this.narrow ? 18 : 22).font_black().line_height(1.4).child(lid.sentence ?? ""))))
+        .child(div().flex_1().min_w(0).line_height(1.4).child(md("lid~", `**${lid.sentence ?? ""}**`, this.narrow ? 18 : 22)))))
       .when(Boolean(lid.before || lid.after), (e) => e.child(this.commentable(t, "lid-ba", "the box lid's before and after",
         `BEFORE: ${(lid.before ?? []).join(" ")}\nAFTER: ${(lid.after ?? []).join(" ")}`,
         (this.narrow ? v_flex().items_stretch() : h_flex().items_center()).gap(this.narrow ? 6 : 14)
@@ -334,7 +361,7 @@ class Pages {
         .child(side("new", "AFTER", lid.after, "after")))))
       .children((lid.bullets ?? []).map((x, i) => this.commentable(t, `lid-b${i}`, `the box lid's "${x.k}" bullet`, `${x.k}: ${x.v}`, h_flex().gap(8).items_start()
         .child(div().text_size(16).text_color(t.muted).child("•"))
-        .child(div().flex_1().min_w(0).child(md(`lid-b${i}`, `**${x.k}:** ${x.v}`))))));
+        .child(div().flex_1().min_w(0).child(md(`lid-b${i}~`, `**${x.k}:** ${x.v}`))))));
   }
 
   parts(t, c, groups) {
@@ -383,10 +410,16 @@ class Pages {
       const kind = n.kind ?? "old";
       // Over a plain surface, so the tint is opaque: lines behind a box don't show through it.
       layer.child(div().absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).rounded(10).bg(t.surface));
-      layer.child(v_flex().absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).justify_center().px(12 * k).rounded(10)
+      // A click comments on the box (its threads go under the diagram, nodeThreads).
+      const el = `${id}:${key}`, count = this.talk ? threadsOf(this.talk.file, el).length : 0;
+      layer.child(v_flex().id(`node-${el}`).absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).justify_center().px(12 * k).rounded(10)
         .border_2().border_color(c[kind]).bg(tint(c[kind], "22")).when(kind === "del", (e) => e.border_dashed())
+        .when(Boolean(this.talk && changes()), (e) => e.cursor_pointer().hover((s) => s.border_color(t.accent)).tooltip("Comment on this box")
+          .on_click((_e, cx) => this.openDraft(el, cx)))
         .child(div().w_full().truncate().text_center().text_size(Math.max(11, 15 * k)).font_black().text_color(kind === "old" ? t.muted : t.foreground).child(n.label ?? key))
         .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(Math.max(10, 12.5 * k)).text_color(t.muted).child(n.sub))));
+      if (count) layer.child(div().absolute().left(p.x + BOX_W * k - 16).top(p.y - 10).px(6).rounded(999).bg(t.accent)
+        .text_size(11).font_black().text_color(t.background).child(`💬 ${count}`));
     }
     layer.children(labels);
     return h_flex().id(id).w_full().justify_center().p(this.narrow ? 10 : 20).rounded(14).border_1().border_color(t.border).bg(t.surface)
@@ -400,22 +433,24 @@ class Pages {
     return v_flex().gap(14).mt(10)
       .when(Boolean(subs.diagram), (e) => e.child(this.commentable(t, "subs-diagram", "the sub-assemblies diagram", diagramText(subs.diagram),
         this.diagram(t, c, subs.diagram, "subs-diagram"))))
+      .when(Boolean(subs.diagram), (e) => e.child(this.nodeThreads(t, subs.diagram, "subs-diagram", "sub-assemblies diagram")))
       .children((subs.cards ?? []).map((m, i) => this.commentable(t, `card-${i}`, `the "${m.name}" sub-assembly card`,
         [["is", m.is], ["studs", m.studs], ["sockets", m.sockets], ["changed", m.changed]].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("\n"),
         this.card(t, c[m.kind ?? "chg"])
         .child(div().text_size(18).font_black().child(`${ICON[m.kind ?? "chg"]} ${m.name}`))
         .children([["is", m.is], ["studs", m.studs], ["sockets", m.sockets], ["changed", m.changed]]
-          .filter(([, v]) => v).map(([k, v]) => row(k, v, `card${i}-${k}`))))));
+          .filter(([, v]) => v).map(([k, v]) => row(k, v, `card-${i}~${k}`))))));
   }
 
   gears(t, c, g) {
     return v_flex().gap(12).mt(10)
       .when(Boolean(g.diagram), (e) => e.child(this.commentable(t, "gears-diagram", "the gear train diagram", diagramText(g.diagram),
         this.diagram(t, c, g.diagram, "gears-diagram"))))
+      .when(Boolean(g.diagram), (e) => e.child(this.nodeThreads(t, g.diagram, "gears-diagram", "gear train diagram")))
       .children((g.steps ?? []).map((s, i) => this.commentable(t, `gear-${i}`, `gear ${i + 1}`, s, h_flex().gap(12).items_start()
         .child(div().size(30).flex_none().rounded(15).bg(c.gear).text_color(t.background).flex().items_center().justify_center()
           .text_size(15).font_black().child(String(i + 1)))
-        .child(div().flex_1().min_w(0).pt(3).child(md(`gear-${i}`, s))))));
+        .child(div().flex_1().min_w(0).pt(3).child(md(`gear-${i}~`, s))))));
   }
 
   fold(t, key, label, content, cx) {
@@ -433,7 +468,7 @@ class Pages {
       [s.title, s.why].filter(Boolean).join("\n"), h_flex().gap(this.narrow ? 10 : 18).items_start()
       .child(div().w(this.narrow ? 30 : 48).flex_none().text_size(this.narrow ? 28 : 40).font_black().text_color(c.gear).line_height(1.1).child(String(i + 1)))
       .child(v_flex().flex_1().min_w(0).gap(10)
-        .child(div().text_size(19).font_black().child(s.title ?? ""))
+        .child(md(`step-${i}~title`, `**${s.title ?? ""}**`, 19))
         .when(Boolean(s.parts?.length), (e) => e.child(h_flex().flex_wrap().gap(8).items_center().px(12).py(6).rounded(10).bg(t.raised)
           .child(div().text_size(14).font_black().child("🧰 Parts:"))
           .children(s.parts.map((p) => div().text_size(13).font_family(font).child(p)))))
@@ -445,8 +480,8 @@ class Pages {
               .text_color(k === "del" ? c.del : t.foreground)
               .child(`${k === "new" ? "+" : k === "del" ? "−" : " "} ${l.slice(1) || " "}`);
           }))))
-        .when(Boolean(s.why), (e) => e.child(md(`why-${i}`, `💡 ${s.why}`)))
-        .when(Boolean(s.more), (e) => e.child(this.fold(t, `more-${i}`, "More", () => md(`more-${i}`, s.more), cx)))))));
+        .when(Boolean(s.why), (e) => e.child(md(`step-${i}~why`, `💡 ${s.why}`)))
+        .when(Boolean(s.more), (e) => e.child(this.fold(t, `more-${i}`, "More", () => md(`step-${i}~more`, s.more), cx)))))));
   }
 
   bricks(t, c, bricks) {
@@ -454,15 +489,15 @@ class Pages {
       const k = TAG[x.tag] ?? "old";
       return this.commentable(t, `brick-${i}`, `the ${x.tag ?? ""} loose brick`, x.text ?? "", h_flex().gap(12).items_start()
         .child(div().w(92).flex_none().py(2).rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_center().text_size(13).font_black().child(x.tag ?? ""))
-        .child(div().flex_1().min_w(0).child(md(`brick-${i}`, x.text))));
+        .child(div().flex_1().min_w(0).child(md(`brick-${i}~`, x.text))));
     }));
   }
 
   quiz(t, c, quiz, cx) {
     return v_flex().gap(12).mt(10).children(quiz.map((x, i) => this.commentable(t, `quiz-${i}`, `quiz question ${i + 1}`, `Q: ${x.q}\nA: ${x.a}`,
       this.card(t, null)
-      .child(md(`q-${i}`, `**${i + 1}.** ${x.q}`))
-      .child(this.fold(t, `a-${i}`, "Answer", () => md(`a-${i}`, x.a), cx)))));
+      .child(md(`quiz-${i}~q`, `**${i + 1}.** ${x.q}`))
+      .child(this.fold(t, `a-${i}`, "Answer", () => md(`quiz-${i}~a`, x.a), cx)))));
   }
 }
 
@@ -518,7 +553,7 @@ function booklets(ctx) {
       .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
         .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { ctx.state.file = x.file; cx.notify(); })
-          .child(md(`other-${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
+          .child(md(`other~${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
       .child(pages.draw(shown.b, t, cx, { narrow: ctx.width < 700, fit: ctx.width - 32, talk }).flex_none());
   },
 };
