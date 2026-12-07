@@ -149,11 +149,15 @@ export default class BuildBooklet extends View {
       if (!this.file) { this.error = "No booklets yet. Ask an agent for a build booklet."; cx.notify(); return; }
       const dir = this.file.replace(/\/[^/]*$/, "");
       for (;;) {
-        try {
-          this.booklet = JSON.parse(await readTextFile(this.file));
-          this.error = null;
-        } catch (e) {
-          this.error = `Can't read ${this.file}: ${e?.message ?? e}`; // a half-written file: the next change fixes it
+        // The builder rewrites the file as each section is done, so a read can land mid-write: keep the last good
+        // booklet (no error flash) and read again shortly; the error shows only after a few failures, or with none.
+        let tries = 0;
+        for (;;) {
+          try { this.booklet = JSON.parse(await readTextFile(this.file)); this.error = null; break; } catch (e) {
+            if (++tries < 4) { await cx.sleep(250); continue; }
+            this.error = `Can't read ${this.file}: ${e?.message ?? e}`;
+            break;
+          }
         }
         cx.notify();
         // Any change in the folder rereads this one file: cheap, and the agent may rewrite it while you read.
@@ -662,7 +666,10 @@ function refresh(cx) {
           const [m, name] = line.split("\t");
           const file = `${BOOKLETS()}/${name}`;
           const old = cache.files.get(file);
-          seen.set(file, old?.m === m ? old : { m, b: await readTextFile(file).then(JSON.parse).catch(() => null) });
+          if (old?.m === m) { seen.set(file, old); continue; }
+          const b = await readTextFile(file).then(JSON.parse).catch(() => null);
+          // Unreadable (likely mid-write): keep the last good copy under its old mtime, so the next poll reads it again.
+          seen.set(file, b || !old?.b ? { m, b } : old);
         }
         changed = seen.size !== cache.files.size || [...seen].some(([f, e]) => cache.files.get(f) !== e);
         cache.files = seen;
