@@ -290,8 +290,7 @@ class Pages {
       .bg(tint(t.accent, "1a")).cursor_pointer().text_size(13).text_color(t.foreground).hover((x) => x.bg(tint(t.accent, "33")))
       .on_mouse_down("left", (_e, cx) => { this.selection = null; this.openDraft(el, cx, { on: s }); })
       .child(ico("message-square", 13).text_color(t.accent))
-      .child(div().font_black().child("Comment on selection"))
-      .child(div().min_w(0).max_w(260).truncate().text_color(t.muted).child(`“${s.text.replace(/\s+/g, " ")}”`));
+      .child(div().font_black().child("Comment"));
   }
 
   // The threads on a diagram's boxes (and a box's open form), under the diagram: a box's are headed by its label.

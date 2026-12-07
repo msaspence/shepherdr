@@ -31,7 +31,7 @@ agent), quoting the part, and kept in shared `build-booklet.local`. The agent an
 `<comment-reply id="booklet-<id>">`, which shepherdr-chat adds to the thread. With no agent to send to,
 there are no bubbles.
 
-- **A selection**: select text in a part and a **Comment on selection** pill shows under it. Its comment
+- **A selection**: select text in a part and a **Comment** pill shows under where the selection ended. Its comment
   quotes just that text, and the text stays highlighted (fainter once resolved).
 - **A diagram's box**: its button floats left of the box. Its form and threads go under the diagram,
   headed by the box's label, and a box with threads wears a comment count.
