@@ -403,7 +403,8 @@ class Pages {
     this.fit = fit;
     const c = colors(t);
     const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
-      .child(h_flex().gap(10).items_center().child(ico("book-image", narrow ? 20 : 26).text_color(t.muted))
+      // items_start: a wrapped title keeps the icon on its first line, centred on it ((line − icon) / 2 down).
+      .child(h_flex().gap(10).items_start().child(ico("book-image", narrow ? 20 : 26).mt(3).text_color(t.muted))
         .child(div().flex_1().min_w(0).text_size(narrow ? 22 : 28).font_black().line_height(1.15).child(b.title ?? "Build booklet")))
       .child(counts(t, [b.meta, b.minutes && `~${b.minutes} min read`].filter(Boolean).join(" · "), 14).mt(-4))
       .child(h_flex().flex_wrap().gap(6).mt(8).children(KEY.map(([k, label]) => this.chip(t, c, k, label, { small: true }))));
@@ -696,9 +697,14 @@ function booklets(ctx) {
 // props only when what it shows changes (the panel's render), and owns the scroll, so opening a comment form can
 // scroll the form into view.
 const FORM_H = 190; // about a comment form's height, for scrolling it into view
+// Its props travel by id: set_props refuses native handles (the comment draft's textarea, a child view), so the real
+// props wait here and set_props carries only { pid, key }.
+const VIEW_PROPS = new Map(); // pid -> body's props
+let pids = 0;
 class BookletView extends View {
-  init(p, cx) { this.p = p; this.scroll = ScrollHandle.new(); this.mark = null; this.shield = cx.new(ScrollShield); }
-  update(p) { this.p = p; }
+  init({ pid }, cx) { this.pid = pid; this.scroll = ScrollHandle.new(); this.mark = null; this.shield = cx.new(ScrollShield); }
+  get p() { return VIEW_PROPS.get(this.pid); }
+  update() {} // set_props' { key } changing is the redraw
   render(cx) { return v_flex().relative().size_full().min_h(0).child(body(this.p, cx, this)).child(this.shield); }
 }
 
@@ -948,18 +954,22 @@ function statusRow(t, term, cx, prefs = null) {
     // A reload's old child is dropped, not released: release() is refused during a render, and right after one the
     // panel's last frame still mounts it ("released and can no longer be mounted"). Only a reload leaves one behind.
     if (st.viewOf !== BookletView) { st.view = null; st.making = false; st.viewOf = BookletView; }
-    // The host can release the child while the tab isn't shown; set_props or mounting it then throws. Make a new one.
+    VIEW_PROPS.set((st.pid ??= `booklet-${++pids}`), p);
+    // The host can release the child while the tab isn't shown; set_props then throws. Keep drawing the old one
+    // (if it can still mount) while a new one is made, so the booklet goes straight from old to new.
     try {
-      if (st.view && st.viewKey !== key) { st.view.set_props(p); st.viewKey = key; }
+      if (st.view && st.viewKey !== key) { st.view.set_props({ pid: st.pid, key }); st.viewKey = key; }
     } catch (err) {
-      // Any failure (a released or stale handle): rebuild rather than flash the error; logged in case it's something else.
-      if (!/released/.test(err?.message ?? "")) exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} set_props: ${err?.stack ?? err}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
-      st.view = null; st.viewKey = null;
+      if (!/released/.test(err?.message ?? "")) exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} set_props: ${err?.message} ${err?.stack ?? err}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
+      st.stale = true;
     }
-    if (!st.view && !st.making) {
+    if ((!st.view || st.stale) && !st.making) {
       st.making = true;
       // A task's body runs at once, inside this render, until its first await; cx.new isn't allowed there.
-      cx.spawn(async (cx) => { await null; try { st.view = cx.new(BookletView, p); st.viewKey = key; cx.notify(); } finally { st.making = false; } });
+      cx.spawn(async (cx) => {
+        await null;
+        try { st.view = cx.new(BookletView, { pid: st.pid, key }); st.viewKey = key; st.stale = false; cx.notify(); } finally { st.making = false; }
+      });
     }
     if (!st.view) return div();
     try { return v_flex().size_full().min_h(0).child(st.view); } catch (err) {
