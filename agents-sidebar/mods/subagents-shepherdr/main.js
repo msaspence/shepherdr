@@ -331,11 +331,12 @@ function embed(ctx, s) {
 }
 
 (globalThis.contextPanel ??= {})[MOD] = {
-  header: (ctx) => (load(ctx).length ? "Sub-agents" : null),
+  header: (ctx) => (load(ctx).some((s) => !s.archived) ? "Sub-agents" : null),
   badge: (ctx) => load(ctx).filter((s) => !s.archived && s.status).length || null,
+  // Archived ones stay on the tab only.
   summary: (ctx) => {
     const { t } = ctx;
-    const list = load(ctx);
+    const list = load(ctx).filter((s) => !s.archived);
     if (!list.length) return null;
     const shown = list.slice(0, SUMMARY_ROWS);
     return v_flex().children(shown.map((s) => row(t, s, false, (_e, cx) => { ctx.show(MOD); pick(s, ctx, cx); }, `sub-sum-${s.key}`)))
