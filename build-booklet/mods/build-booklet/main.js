@@ -204,9 +204,10 @@ class Pages {
   floatForm(t, ch, el, where, quote, x, y) {
     const W = Math.min(420, Math.max(260, (this.fit ?? 460) - 40));
     return Popup.new(`cm-float-${el}`, div().size(1)).absolute().left(x).top(y).anchor("top_center")
-      // The form draws its own frame: this only backs it, so what's under it doesn't show through.
-      .content(v_flex().w(W).rounded(10).bg(t.chrome).shadow_lg().line_height(1.3)
-        .children(this.form(t, ch, el, where, quote, W, false)));
+      // The form's frame is its outermost edge: the form sits FORM_PAD inside its row (10 a side, 6 above and below,
+      // changes-shepherdr's comments.js), so it's clipped to that frame, which this backs and shadows.
+      .content(v_flex().w(W - 20).rounded(8).overflow_hidden().bg(t.chrome).shadow_lg().line_height(1.3)
+        .child(v_flex().w(W).ml(-10).mt(-6).mb(-6).children(this.form(t, ch, el, where, quote, W, false))));
   }
 
   closeDraft(cx) {
