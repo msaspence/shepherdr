@@ -54,7 +54,10 @@ Marked `Local edit:` in the code.
   unless `--focus`), no parent, nothing reported back, for a sub-task with its own ticket and PR or separate work
   handed off whole. It opens the tab (`tab.new`, mod `shepherdr-chat`), starts the chat's host as the chat would
   (`connection.js` ensureHost), and sends the brief with `herdr-chat-host send`, so the agent works before anyone
-  shows its tab. A TUI agent already running becomes a chat with `shepherdr-new-chat.continue:<terminal>`.
+  shows its tab. `--report-to <terminal>` (an orchestrator waiting on it): its brief says to report, once its PR is
+  up and green or when it's stuck, with `agent.mjs --report <chat> "<report>"`, which `hc send`s it to that chat's host
+  as it runs then (its brief's instruction, not automatic like a sub-agent's report). A TUI agent already running
+  becomes a chat with `shepherdr-new-chat.continue:<terminal>`.
 
 ## Installing
 

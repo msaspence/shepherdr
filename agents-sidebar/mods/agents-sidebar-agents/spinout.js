@@ -80,11 +80,11 @@ function taskOf(a) {
 const ORCHESTRATE = (task) => `You're now the orchestrator of this space${task ? `, for ${task} and its sub-tasks` : ""}. \
 Don't do the sub-tasks yourself: \
 ${task ? `read ${task} with the Notion MCP tools, with its sub-tasks and their Blocked by relations` : "split the work into sub-tasks, noting which depend on which"}, \
-then start one agent per sub-task whose blockers are all done, all of those at once, with \
-\`hc run --bg --no-notify --name <ID> --label title="<3-6 words>" claude-chat "<brief>"\` \
-(plain hc run, so they're your sub-agents and show in this space; never --no-parent). \
-Brief each as a peer: its task ID, what to build, what it must not touch. \
-Each one's report arrives as a message from it: check its work, then start the sub-tasks it unblocked. \
+then start a first-class agent per sub-task whose blockers are all done, all of those at once, each in its own worktree, with \
+\`${appHome()}/mods/shepherdr-chat/agent.mjs --title "<ID title>" --cwd <its worktree> --report-to $HC_TERMINAL_ID "<brief>"\` \
+(outside the sandbox; each gets its own chat tab in this space and its own PR; not claude-chat sub-agents). \
+Brief each as a peer: its task ID, what to build, what it must not touch, what its PR stacks on. \
+Each one reports to you with hc send once its PR is up and green, or when it's stuck: check its work, then start the sub-tasks it unblocked. \
 Keep going until every sub-task is done, then do the integration and tell the person what shipped and what's left.`;
 
 const copyKey = (key, from, to) => shared(key)?.[from] != null && setShared(key, { ...shared(key), [to]: shared(key)[from] });

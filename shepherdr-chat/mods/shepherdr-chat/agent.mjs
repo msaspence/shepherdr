@@ -19,7 +19,7 @@ import { resolve } from "node:path";
 
 const PREAMBLE = (report) => `You're an agent of your own in the person's Herdr space, not a sub-agent: another agent started you for the task below, and the person follows you here in your chat. Nothing you write here goes back to that agent${report ? "" : " and nobody is waiting on a report"}. Work it through to done (its ticket, its branch, its PR) as you would a task the person gave you directly, and ask them here (AskUserQuestion) when a decision is theirs.`;
 
-const REPORT = (to, title) => `The agent that started you is waiting on your report to start the work yours unblocks. Once your PR is up and its checks pass, or when you're stuck on something it can settle, send it one (outside the sandbox): \`${SELF} --report ${to} --title ${JSON.stringify(title)} "<what you did, the PR's link, anything it must act on>"\`.`;
+const REPORT = (to, title) => `The agent that started you is waiting on your report to start the work yours unblocks. Once your PR is up and its checks pass, or when you're stuck on something it can settle, send it one (outside the sandbox): \`${appHome}/mods/shepherdr-chat/agent.mjs --report ${to} --title ${JSON.stringify(title)} "<what you did, the PR's link, anything it must act on>"\`.`;
 const die = (m) => { process.stderr.write(`agent.mjs: ${m}\n`); process.exit(2); };
 const argv = process.argv.slice(2), flags = {}, rest = [];
 for (let i = 0; i < argv.length; i++) {
@@ -30,7 +30,6 @@ for (let i = 0; i < argv.length; i++) {
   else rest.push(a);
 }
 const message = rest.join(" ").trim();
-const SELF = new URL(import.meta.url).pathname;
 if (!message) die('usage: agent.mjs [--space <id|name>] [--cwd <dir>] [--title <name>] [--session <id|file>] [--provider claude] [--focus] "<first message>"');
 
 const appHome = process.env.HERDR_APP_HOME || `${homedir()}/.config/herdr-app`;
