@@ -84,7 +84,7 @@ then start a first-class agent per sub-task whose blockers are all done, all of 
 \`${appHome()}/mods/shepherdr-chat/agent.mjs --title "<ID title>" --cwd <its worktree> --report-to $HC_TERMINAL_ID "<brief>"\` \
 (outside the sandbox; each gets its own chat tab in this space and its own PR; not claude-chat sub-agents). \
 Brief each as a peer: its task ID, what to build, what it must not touch, what its PR stacks on. \
-Each one reports to you with hc send once its PR is up and green, or when it's stuck: check its work, then start the sub-tasks it unblocked. \
+You're told each time one's turn ends: read the end of its transcript to see whether its PR is up and green or it's stuck (ask it with agent.mjs --report if that's unclear), then start the sub-tasks it unblocked. \
 Keep going until every sub-task is done, then do the integration and tell the person what shipped and what's left.`;
 
 const copyKey = (key, from, to) => shared(key)?.[from] != null && setShared(key, { ...shared(key), [to]: shared(key)[from] });
