@@ -63,7 +63,7 @@ padding), so the rail is the same rows with the labels hidden.
 - **Items:** an item with a `tab` opens its mod as a named tab in the active space, or selects that tab
   if it's already open; the item is highlighted while that tab is shown. An item with a `command` runs it.
 - **Spaces:** click to switch, right-click for the space menu, drag to reorder. The dropdown opens a menu
-  of every space with New space at the bottom; right-clicking the dropdown opens the space menu.
+  of every space with New orchestrated space (a new chat, spun out into its own space as its orchestrator once its first message is sent) at the bottom; right-clicking the dropdown opens the space menu.
 - **Collapse:** the title bar toggle or ⌘B switches between the rail and the last expanded width.
   Dragging the sidebar's edge snaps as you go: from the rail it expands to 160px once the pointer is
   16px past the rail; expanded, it holds at 160px until the pointer is back within 8px of the rail, then
@@ -322,6 +322,6 @@ the dialog or a new panel opens. A tab or line that throws shows its error in it
   the pointer leaves it, with nothing showing through its edges.
 - The spaces/agents line drags live in expanded, rail and drawer modes, without flicker, with a steady
   row-resize cursor and no hover flashes.
-- Squeezing the spaces panel below 72px shows the dropdown; its menu ends with New space.
+- Squeezing the spaces panel below 72px shows the dropdown; its menu ends with New orchestrated space.
 - A mod with a `"sidebar"` entry in its `mod.json` gets an item in the slot within 30 seconds.
 - Without shepherdr-chat installed, right-click menus and New agent still work.

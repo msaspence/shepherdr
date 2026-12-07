@@ -499,7 +499,8 @@ export default class Spaces extends View {
       );
   }
 
-  // The dropdown's popup: every space, the active one marked, then New space.
+  // The dropdown's popup: every space, the active one marked, then New orchestrated space (a new chat that becomes
+  // its own space's orchestrator once sent: agents-sidebar-agents.orchestrated).
   picker(t) {
     const pick = (id, icon, label, on, action) => h_flex().id(id).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
       .text_color(t.foreground).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => (sidebarIdle() ? s.bg(t.hover) : s)))
@@ -508,8 +509,8 @@ export default class Spaces extends View {
     return v_flex().w_full().p(5).gap(2).bg(t.popover).text_size(12.8).overflow_y_scrollbar()
       .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }))))
       .child(div().h(1).mx(4).my(3).flex_none().bg(t.border))
-      .child(pick("pick-new", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/plus.svg").size(14)),
-        "New space…", false, () => openForm({ create: true })))
+      .child(pick("pick-new", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/folder-plus.svg").size(14)),
+        "New orchestrated space…", false, () => run("agents-sidebar-agents.orchestrated")))
       .child(pick("pick-manage", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/settings.svg").size(13)),
         "Manage spaces…", false, openManage));
   }

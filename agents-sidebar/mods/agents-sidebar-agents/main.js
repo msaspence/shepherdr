@@ -9,7 +9,7 @@
 import Agents, { RAIL, focusAgent, toggleSidebar } from "./agents-base.js";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { agents, appHome, checking, closeOverlay, focused, updates, settings, knownAgents, layout, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import { archiveDialog, initArchive, openArchive, takeCleanUps, undoArchive } from "./archive.js";
 import { canSpinOut, moveTargets, moveToSpace, spinOut } from "./spinout.js";
 import { TAB_NAME, archiveList, archiveTab, initArchiveList, openArchiveTab, stopStrayPreview } from "./archived.js";
@@ -50,6 +50,30 @@ function focusNewChat() {
   setShared(NEW_CHAT, { ...want, pane: fresh.pane });
   run("shepherdr-chat.focus");
 }
+// New orchestrated space (the spaces dropdown): a new chat that, once its first message is sent, is spun out into a
+// space of its own as its orchestrator, as its row's Create space would. Shared { at, pane? }: the chat's pane once seen.
+const ORCHESTRATED = "agents-sidebar.orchestrated";
+function watchOrchestrated() {
+  const want = shared(ORCHESTRATED);
+  if (!want) return;
+  const unsent = shared("chat.unsent") ?? {};
+  if (!want.pane) {
+    if (Date.now() - want.at > 60000) return void setShared(ORCHESTRATED, null); // no chat was started
+    const fresh = panes().find((p) => p.mod === "shepherdr-chat" && p.focused && unsent[p.pane]);
+    if (fresh) setShared(ORCHESTRATED, { ...want, pane: fresh.pane });
+    return;
+  }
+  if (unsent[want.pane]) return;
+  const pane = panes().find((p) => p.pane === want.pane);
+  if (!pane) return void setShared(ORCHESTRATED, null); // closed unsent
+  const a = agents().find((x) => x.tab === pane.tab);
+  if (!a) return; // sent, its agent not listed yet
+  setShared(ORCHESTRATED, null);
+  if (!canSpinOut(a)) return void notify({ title: "Couldn't make it a space", body: "Its space has no other tab to leave behind.", level: "error" });
+  const tab = spaces().flatMap((s) => s.tabs).find((t) => t.id === a.tab);
+  spinOut(a, tab?.named ? tab.name : pane.title || pane.name);
+}
+const startOrchestrated = () => { setShared(ORCHESTRATED, { at: Date.now() }); newAgent(); };
 const installed = () => (shared(KNOWN)?.[spaces().find((s) => s.active)?.machine ?? ""] ?? []).filter((a) => a.installed);
 
 async function loadItems() {
@@ -290,6 +314,7 @@ export default class SideAgents extends Agents {
         // next/prev: agent.next/prev, but wrapping within the listed agents. Herdr appends unlisted
         // ones (archived, other spaces) after the published order, so agent.next runs into them.
         else if (c === "next" || c === "prev") { if (!inDrawer) this.step(c === "next" ? 1 : -1); }
+        else if (c === "orchestrated") { if (!inDrawer) startOrchestrated(); }
         else if (c === "undo") { if (!inDrawer) undoArchive(); }
         // archive: the selected row's agent, as its archive button (step's pick: the focused agent, else the tab's row).
         else if (c === "archive") {
@@ -558,7 +583,7 @@ export default class SideAgents extends Agents {
     if (props()?.moveMenu) return moveMenu(t);
     if (props()?.archive) return archiveDialog(this, t);
     if (props()?.archivedList) return archiveList(this, cx);
-    if (!props()?.peek) focusNewChat();
+    if (!props()?.peek) { focusNewChat(); watchOrchestrated(); }
     if (!props()?.peek && !checking()) takeCleanUps(cx, toNewAgent);
     const el = super.render(cx);
     // The rail draws the full panel under drawer.js's veil.

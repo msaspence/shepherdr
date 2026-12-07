@@ -34,7 +34,9 @@ const STICKY_FG = "#3d2f00";
 const isNote = (k) => k.startsWith("note-");
 const SPAWN_KEY = "project-board.spawn"; // space -> { x, y }: the board point new cards are placed around (its center)
 const SPAWN_R = 16; // the spawn marker's radius, board units
-const MENU_START_KEY = "project-board.menu-start"; // { key, title, resume, at }: the agents menu's New agent (or resume), for the board to run
+const MENU_START_KEY = "project-board.menu-start"; // { key, title, resume, orchestrated?, at }: the agents menu's New agent (or resume), for the board to run
+// agents-sidebar-agents' watch: the next new chat, once sent, is spun out into its own space as its orchestrator.
+const ORCHESTRATED_KEY = "agents-sidebar.orchestrated";
 const OPEN_DRAFT_KEY = "project-board.open-draft"; // task key: a drafting agent picked in the agents menu, for the board to open
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
@@ -46,6 +48,8 @@ const REQUESTS = () => `${appHome()}/data/project-board/requests`; // board.sh's
 
 // A space's card positions (task key -> { x, y }). Positions, removed cards, the view and the frozen grid are kept
 // per space (key.<space id>), so two spaces on one database each have their own board.
+// An agent row hovered in the sidebar (agents-sidebar-agents) lights its task's card.
+const sidebarHovers = (workers) => workers.some((w) => w.address === shared("agents-sidebar.hovered-agent"));
 const posOf = (space) => shared(`${POS_KEY}.${space}`) ?? {};
 const setPos = (space, pos) => setShared(`${POS_KEY}.${space}`, pos);
 // Before boards were per space they shared one copy: it goes to the first board set up (config order), which had it.
@@ -804,7 +808,8 @@ export default class ProjectBoard extends View {
         .child(div().flex_1().min_w(0).truncate().child(n > 1 ? `Remove ${n} from board` : "Remove from board")));
   }
 
-  // The right-click list of a card's agents: each with a status dot; clicking one opens it. Last, "New agent".
+  // The right-click list of a card's agents: each with a status dot; clicking one opens it. Last, "New agent" and
+  // "New orchestrated space" (a new agent that, once sent, moves into a space of its own as its orchestrator).
   renderAgentMenu() {
     const t = theme();
     const checks = globalThis.projectBoardKept?.checks?.[this.agentMenu];
@@ -835,7 +840,12 @@ export default class ProjectBoard extends View {
         // The menu is its own view, closing now: the board starts it (render).
         .on_click(() => { closeOverlay(props().overlay); setShared(MENU_START_KEY, { ...task, resume: false, at: Date.now() }); })
         .child(svg("mods/project-board/icons/plus.svg").size(10).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().child("New agent")));
+        .child(div().flex_1().min_w(0).truncate().child("New agent")))
+      .child(h_flex().id("menu-orchestrated").h(30).px(10).gap(8).rounded(6).items_center().cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click(() => { closeOverlay(props().overlay); setShared(MENU_START_KEY, { ...task, resume: false, orchestrated: true, at: Date.now() }); })
+        .child(svg("mods/project-board/icons/plus.svg").size(10).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().child("New orchestrated space")));
   }
 
   render(cx) {
@@ -850,6 +860,7 @@ export default class ProjectBoard extends View {
       if (shared(MENU_START_KEY)?.at !== start.at) return;
       setShared(MENU_START_KEY, null);
       if (Date.now() - start.at > 10_000) return; // a click from before a reload, or while no board was showing
+      if (start.orchestrated) setShared(ORCHESTRATED_KEY, { at: Date.now() });
       start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
     });
     const openDraft = shared(OPEN_DRAFT_KEY);
@@ -1253,7 +1264,7 @@ export default class ProjectBoard extends View {
       .children(
         cards.filter((task) => cardOn(task.key)).flatMap((task) => [
           this.card(t, task, pos[task.key], byAgent[task.key] ?? []),
-          ...(task.draft ? [this.draftOutline(t, task, pos[task.key])] : []),
+          ...(task.draft ? [this.draftOutline(t, task, pos[task.key], byAgent[task.key] ?? [])] : []),
           this.agentCorner(t, task, pos[task.key], byAgent[task.key] ?? []),
         ])
       )
@@ -1449,13 +1460,14 @@ export default class ProjectBoard extends View {
     const u = (n) => n * z;
     const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
     const selected = this.selected.has(task.key);
+    const lit = sidebarHovers(workers);
     return this.cardFace(t, task, u)
       .id(`card-${task.key}`)
       .absolute()
       .left(p.x)
       .top(p.y)
       // A draft's outline is draftOutline's dashes, drawn over this border.
-      .border_color(task.draft ? t.background : dragging || selected ? t.accent : t.border)
+      .border_color(task.draft ? t.background : dragging || selected || lit ? t.accent : t.border)
       .when(!dragging && !selected && !task.draft, (el) => el.hover((s) => s.border_color(t.input)))
       .on_hover((hovered, cx) => {
         this.hovered = hovered ? task.key : this.hovered === task.key ? null : this.hovered;
@@ -1609,7 +1621,7 @@ export default class ProjectBoard extends View {
     const session = shared(SESSIONS_KEY)?.[task.key];
     // With no agents left, the menu lists the archived session instead.
     const rows = workers.length || (session ? 1 : 0);
-    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: (rows + 1) * 32 + 8,
+    const list = () => openOverlay({ mod: "project-board", kind: "popup", at: "pointer", width: 240, height: (rows + 2) * 32 + 8,
       props: { variant: "agents", task: task.key, title: task.title } });
     const menu = (el) => div().on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); list(); }).child(el);
     return h_flex()
@@ -1625,7 +1637,7 @@ export default class ProjectBoard extends View {
               : this.avatar(t, top, u, this.checks[task.key]))
           : session
             ? menu(this.closedAvatar(t, `closed-${task.key}`, u, this.checks[task.key], (cx) => this.resumeSession(task, cx)))
-            : this.startAvatar(t, task, u, dragging)
+            : menu(this.startAvatar(t, task, u, dragging))
       );
   }
 
@@ -1741,10 +1753,10 @@ export default class ProjectBoard extends View {
 
   // A draft card's dashed outline, over its border. GPUI's border_dashed has 2px dashes (dotted, at 1px), so
   // it's a path, as the arrows are: hover and selection color it as they do a card's border.
-  draftOutline(t, task, p) {
+  draftOutline(t, task, p, workers) {
     const z = this.view.z;
     const dragging = Boolean(this.drag && (this.drag.key === task.key || task.key in this.drag.group));
-    const color = dragging || this.selected.has(task.key) ? t.accent : this.hovered === task.key ? t.muted : t.input;
+    const color = dragging || this.selected.has(task.key) || sidebarHovers(workers) ? t.accent : this.hovered === task.key ? t.muted : t.input;
     const r = 10 * z, x = p.x + 0.5, y = p.y + 0.5, w = CARD_W * z - 1, h = this.height(task.key) * z - 1;
     const path = PathBuilder.stroke(Math.max(1, z)).dash_array([6 * z, 4 * z])
       .move_to(x + r, y).line_to(x + w - r, y).arc_to(r, r, 0, false, true, x + w, y + r)
