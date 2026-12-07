@@ -955,13 +955,19 @@ function statusRow(t, term, cx, prefs = null) {
     // panel's last frame still mounts it ("released and can no longer be mounted"). Only a reload leaves one behind.
     if (st.viewOf !== BookletView) { st.view = null; st.making = false; st.viewOf = BookletView; }
     VIEW_PROPS.set((st.pid ??= `booklet-${++pids}`), p);
-    // The host can release the child while the tab isn't shown; set_props then throws. Keep drawing the old one
-    // (if it can still mount) while a new one is made, so the booklet goes straight from old to new.
-    try {
-      if (st.view && st.viewKey !== key) { st.view.set_props({ pid: st.pid, key }); st.viewKey = key; }
-    } catch (err) {
-      if (!/released/.test(err?.message ?? "")) exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} set_props: ${err?.message} ${err?.stack ?? err}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
-      st.stale = true;
+    // set_props can't run during a render: from a task right after it. The view reads the props from VIEW_PROPS, so
+    // it goes straight from the old booklet to the new one. A child the host released (the tab hidden) is made again,
+    // the old one drawn (if it still mounts) until then.
+    if (st.view && st.viewKey !== key) {
+      st.viewKey = key;
+      const view = st.view;
+      cx.spawn(async (cx) => {
+        await null;
+        try { view.set_props({ pid: st.pid, key }); } catch (err) {
+          if (!/released/.test(err?.message ?? "")) exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} set_props: ${err?.message} ${err?.stack ?? err}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
+          if (st.view === view) { st.stale = true; cx.notify(); }
+        }
+      });
     }
     if ((!st.view || st.stale) && !st.making) {
       st.making = true;
