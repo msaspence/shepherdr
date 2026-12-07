@@ -9,8 +9,9 @@
 // Copies: only the panel's 1px loader window (props["context-panel"]).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popover } from "gpui-base";
-import { agents, appHome, exec, hc, notify, openOverlay, readTextFile, run, terminals } from "herdr";
+import { agents, appHome, exec, hc, notify, openOverlay, readTextFile, run, shared, terminals } from "herdr";
 import { reopenSide, sideEntries, sideTemplates, startSide } from "./side.js";
+import { PICK } from "./booklet.js";
 import { archived, keep, unarchive } from "./archive.js";
 import { labelOf } from "./labels.js";
 
@@ -346,6 +347,13 @@ function embed(ctx, s) {
     const { t } = ctx;
     const list = load(ctx);
     if (!ctx.agent) return div().px(4).py(6).text_size(12.5).text_color(t.muted).child("No agent");
+    // A row another mod asked to show, lately (side.js openBookletBuilder): picked as a click would.
+    const want = shared(PICK);
+    if (want && want.agent === ctx.agent.terminal && want.at !== ctx.state.pickedAt && Date.now() - want.at < 5000) {
+      ctx.state.pickedAt = want.at;
+      ctx.state.sel = want.key;
+      if (ctx.split) ctx.select(want.key);
+    }
     const one = (s) => {
       const click = (_e, cx) => pick(s, ctx, cx);
       const archive = (shown) => (s.archived || !s.addr ? null : (cx) => archiveOne(s, ctx, cx, shown));

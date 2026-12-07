@@ -2662,6 +2662,12 @@ export default class HerdrChat extends View {
     return this.sub ? terminals().find((t) => t.address === this.sub) ?? null : null;
   }
 
+  // Local edit: a chat that starts with a copy of another's conversation: a side chat, or a sub-agent forked from
+  // its parent (subagents-shepherdr's booklet builder, labelled shepherdr.side-since). Only what came after shows.
+  copied() {
+    return this.side || Boolean(this.subTerm()?.labels?.["shepherdr.side-since"]);
+  }
+
   subStatus() {
     return agents().find((a) => a.address === this.sub)?.status ?? this.subTerm()?.status ?? null;
   }
@@ -2847,14 +2853,14 @@ export default class HerdrChat extends View {
 
   // A new chat: nothing said yet (startup notices don't count).
   isEmpty() {
-    return (this.store.loaded || this.conn.hold || this.launching) && !this.pendingSends.length && (this.side || !this.store.hasOlder) && !this.ownItems().some((it) => it.kind !== "notice") && !this.store.working();
+    return (this.store.loaded || this.conn.hold || this.launching) && !this.pendingSends.length && (this.copied() || !this.store.hasOlder) && !this.ownItems().some((it) => it.kind !== "notice") && !this.store.working();
   }
 
   // Local edit: the items shown. A side chat's copy of the agent's conversation (its fork) is the agent's context, not
   // shown: only what came after its terminal started (nor is older history loaded).
   ownItems() {
     // Its start, kept through a reopen (subagents-shepherdr's shepherdr.side-since label), else its terminal's.
-    const t = this.side ? this.subTerm() : null;
+    const t = this.copied() ? this.subTerm() : null;
     const since = t ? Number(t.labels?.["shepherdr.side-since"]) || t.created_ms || 0 : 0;
     return since ? this.store.items.filter((it) => !(it.ts < since)) : this.store.items;
   }
@@ -3294,7 +3300,7 @@ export default class HerdrChat extends View {
 
   // From render: only notice; tick() fetches.
   wantOlder() {
-    if (this.store.hasOlder && !this.side && !this.loadingOlder && this.store.items.length) this.olderWanted = true;
+    if (this.store.hasOlder && !this.copied() && !this.loadingOlder && this.store.items.length) this.olderWanted = true;
   }
 
   fetchOlder(cx) {

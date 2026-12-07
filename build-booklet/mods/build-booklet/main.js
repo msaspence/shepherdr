@@ -4,7 +4,7 @@
 // props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Popup, ScrollHandle, TextView } from "gpui-base";
-import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, theme, watchFolder } from "herdr";
+import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, terminals, theme, watchFolder } from "herdr";
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
 // Herdr's Geist UI font draws at the normal weight here.
@@ -644,7 +644,7 @@ class Pages {
 // drawn, the others listed to pick from, and Open in tab. Every booklet's JSON is read once and again when its
 // file changes (by mtime), at most every POLL; shared by every panel.
 const POLL = 4000;
-const cache = { at: 0, busy: false, files: new Map() }; // file -> { m, b } (b null: unreadable)
+const cache = { at: 0, busy: false, files: new Map(), wanted: new Set(), talk: new Map() }; // files: file -> { m, b } (b null: unreadable); talk: terminal -> its conversation's last write (ms)
 function refresh(cx) {
   if (!cache.busy && !checking() && Date.now() - cache.at > POLL) {
     cache.busy = true;
@@ -661,6 +661,14 @@ function refresh(cx) {
         }
         changed = seen.size !== cache.files.size || [...seen].some(([f, e]) => cache.files.get(f) !== e);
         cache.files = seen;
+        // When each agent asked about (bookletOf) last wrote its conversation: its chat's session file's mtime.
+        for (const term of cache.wanted) {
+          const chat = terminals().find((x) => x.address === term)?.labels?.["herdr-chat.chat"];
+          const reg = chat && await readTextFile(`${home()}/.config/herdr-app/data/herdr-chat/chats/${chat}.json`).then(JSON.parse).catch(() => null);
+          const st = reg?.sessionFile && await exec("stat", ["-f", "%m", reg.sessionFile]);
+          const at = st?.code === 0 ? Number(st.stdout.trim()) * 1000 : 0;
+          if (cache.talk.get(term) !== at) { cache.talk.set(term, at); changed = true; }
+        }
       } finally {
         cache.at = Date.now();
         cache.busy = false;
@@ -747,10 +755,15 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
 
 // The agent's newest booklet ({ file, b }), or null.
 function bookletOf(term, cx) {
+  cache.wanted.add(term);
   refresh(cx);
   return [...cache.files].filter(([, e]) => e.b?.terminal === term).sort((x, y) => y[1].m - x[1].m)
-    .map(([file, e]) => ({ file, b: e.b }))[0] ?? null;
+    .map(([file, e]) => ({ file, b: e.b, at: Number(e.m) * 1000 }))[0] ?? null;
 }
+const ago = (ms) => {
+  const m = Math.floor((Date.now() - ms) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
+};
 // The agent's panel on its Booklet tab (opened if it's shut).
 function showBookletTab(term) {
   setShared("agents-sidebar.changes-goto", { agent: term, tab: "build-booklet", at: Date.now() });
@@ -759,31 +772,45 @@ function showBookletTab(term) {
 function cardState(term, cx) {
   const builder = globalThis.shepherdr?.bookletBuilder?.(term) ?? null, mine = bookletOf(term, cx);
   const building = Boolean(builder?.working);
+  // Behind: the agent's conversation was written to after the booklet was.
+  const behind = Boolean(mine && (cache.talk.get(term) ?? 0) > mine.at + 5000);
   return { builder, mine, building, title: mine?.b?.title ?? "Build booklet",
-    status: building ? (mine ? "Rebuilding the booklet…" : "Building the booklet…") : mine ? "Ready" : "No booklet yet" };
+    // Up to date: a check; behind the conversation: history (time has moved on); none yet: the box.
+    icon: mine ? (behind ? "history" : "circle-check") : "package",
+    status: building ? (mine ? "Updating the booklet…" : "Building the booklet…")
+      : mine ? (behind ? `Booklet generated ${ago(mine.at)}` : "Booklet up to date") : "No booklet yet" };
 }
 // The subtle way to the builder's chat.
 const builderLink = (t, id, term) => h_flex().id(id).gap(4).px(6).py(2).rounded(6).flex_none().cursor_pointer()
   .text_size(12).text_color(t.muted) // no hover style: it may sit in a scroller (the chat)
   .on_click((_e, cx) => { cx.stop_propagation?.(); globalThis.shepherdr?.openBookletBuilder?.(term); })
   .child(ico("bot", 12)).child("Builder");
-const stateIcon = (t, building, size) => (building
-  ? svg("mods/build-booklet/icons/spinner.svg").size(size).flex_none().spin(900).text_color(t.muted)
-  : ico("book", size).text_color(t.foreground));
+const stateIcon = (t, st, size) => (st.building
+  // The loop (an opacity change too small to see) keeps it redrawing every frame, as shepherdr-chat's spinner does:
+  // spin alone only moves when something else redraws.
+  ? svg("mods/build-booklet/icons/spinner.svg").size(size).flex_none().spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 }).text_color(t.muted)
+  : ico(st.icon, size).text_color(st.icon === "history" ? t.muted : t.foreground));
 
-// `key`: unique per place it's drawn. `open`: with the Open booklet button (not on the Booklet tab itself).
+// `key`: unique per place it's drawn. `open`: with the Open booklet button; else (the Booklet tab itself) an Update
+// button while the builder isn't at work.
 export function bookletCard(t, term, key, cx, open = true) {
   const st = cardState(term, cx);
-  return h_flex().id(`booklet-card-${key}`).gap(10).px(12).py(10).rounded(10).border_1().border_color(t.border).items_center()
-    .child(stateIcon(t, st.building, 18))
-    .child(v_flex().flex_1().min_w(0)
+  return h_flex().id(`booklet-card-${key}`).gap(10).px(12).py(open ? 10 : 6).rounded(10).border_1().border_color(t.border).items_center()
+    .child(stateIcon(t, st, open ? 18 : 16))
+    // On the Booklet tab (no Open button) the booklet's own heading is right below: the status alone.
+    .child(open ? v_flex().flex_1().min_w(0).line_height(1.25)
       .child(div().truncate().text_size(13.5).text_color(t.foreground).child(st.title))
-      .child(div().truncate().text_size(12).text_color(t.muted).child(st.status)))
+      .child(div().truncate().text_size(12).text_color(t.muted).child(st.status))
+      : div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(st.status))
     .when(Boolean(st.builder?.address), (e) => e.child(builderLink(t, `booklet-card-builder-${key}`, term)))
     .when(open, (e) => e.child(h_flex().id(`booklet-card-open-${key}`).gap(6).px(10).py(4).rounded(6).flex_none().cursor_pointer()
       .border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
       .on_click((_e, cx) => { cx.stop_propagation?.(); showBookletTab(term); })
-      .child("Open booklet")));
+      .child("Open booklet")))
+    .when(!open && !st.building && Boolean(globalThis.shepherdr?.buildBooklet), (e) => e.child(h_flex().id(`booklet-card-update-${key}`)
+      .gap(6).px(10).py(4).rounded(6).flex_none().cursor_pointer().border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
+      .on_click((_e, cx) => { cx.stop_propagation?.(); cx.spawn(async () => { try { await globalThis.shepherdr.buildBooklet(term); } catch {} }); cx.notify(); })
+      .child(st.mine ? "Update" : "Build")));
 }
 (globalThis.shepherdr ??= {}).bookletCard = bookletCard;
 
@@ -791,6 +818,7 @@ export function bookletCard(t, term, key, cx, open = true) {
 // detail column.
 (globalThis.contextPanel ??= {})["build-booklet"] = {
   fill: true,
+  header: "Booklet",
   // One line: the booklet (or its builder at work), to the Booklet tab; the builder's chat on the right.
   summary(ctx) {
     const { t, cx } = ctx, term = ctx.agent?.terminal;
@@ -799,17 +827,23 @@ export function bookletCard(t, term, key, cx, open = true) {
     if (!st.building && !st.mine) return null;
     return h_flex().id("booklet-summary").h(30).px(4).gap(8).items_center().flex_none().rounded(6).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click(() => ctx.show("build-booklet"))
-      .child(stateIcon(t, st.building, 14))
-      .child(div().flex_1().min_w(0).truncate().child(st.building ? st.status : st.title))
-      .when(Boolean(st.builder?.address), (e) => e.child(builderLink(t, "booklet-summary-builder", term)));
+      .child(stateIcon(t, st, 14))
+      .child(div().flex_1().min_w(0).truncate().child(st.status))
+      // Just its icon, styled as the folder row's Open In (the Summary isn't a scroller, so a hover style is fine).
+      .when(Boolean(st.builder?.address), (e) => e.child(div().id("booklet-summary-builder").size(24).flex().flex_none()
+        .items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Builder")
+        .on_click((_e, cx) => { cx.stop_propagation(); globalThis.shepherdr?.openBookletBuilder?.(term); })
+        .child(ico("bot", 14))));
   },
   render(ctx) {
     const { t, cx } = ctx;
     const list = booklets(ctx);
     const term = ctx.agent?.terminal, start = globalThis.shepherdr?.buildBooklet;
-    // While the booklet builder works (subagents-shepherdr's side.js): its card over the tab.
+    // The booklet card over the tab (its builder's progress, Update), once there's a booklet or one is building.
     const building = Boolean(term && globalThis.shepherdr?.bookletBuilder?.(term)?.working);
-    const card = building ? div().px(16).pt(12).pb(4).flex_none().font_family(FONT).child(bookletCard(t, term, "tab", cx, false)) : null;
+    const card = term && (building || list.length) ? div().pl(BUBBLE + 14).pr(16).pt(12).pb(4).flex_none().font_family(FONT)
+      .child(bookletCard(t, term, "tab", cx, false)) : null;
     if (!list.length) {
       if (card) return v_flex().size_full().child(card);
       return v_flex().p(16).gap(12).items_start().text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
