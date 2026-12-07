@@ -190,6 +190,16 @@ class Pages {
     cx?.notify();
   }
 
+  // A file (and line) the booklet names, shown in the Changes tab of the agent's panel: `ref` is "path" or
+  // "path:line", relative to the booklet's `cwd`. Null when the Changes mod isn't installed or there's no agent.
+  revealer(ref) {
+    const reveal = changes()?.revealComment, tab = this.talk?.tab;
+    const m = /^(.*?)(?::(\d+))?$/.exec(ref ?? "");
+    if (!reveal || !tab || !m?.[1] || (!this.cwd && !m[1].startsWith("/"))) return null;
+    const abs = m[1].startsWith("/") ? m[1] : `${this.cwd}/${m[1]}`;
+    return (_e, cx) => { cx.stop_propagation?.(); reveal(tab, { path: abs, end: m[2] ? Number(m[2]) : null, old: false, ...(this.commit ? { scope: `commit:${this.commit}` } : {}) }); };
+  }
+
   // The form's text: a new thread on the part, a reply on one (both queued in the agent's chat; `submit`: Fix, sent at
   // once), or an unsent comment's new text.
   sendDraft(el, where, quote, text, cx, submit = false) {
@@ -297,6 +307,8 @@ class Pages {
 
   draw(b, t, cx, { error = null, narrow = false, fit = null, talk = null } = {}) {
     this.narrow = narrow;
+    this.cwd = b.cwd ?? null; // the agent's folder: file paths are relative to it
+    this.commit = b.commit ?? null; // the commit the booklet explains: links show its diff (else the current scope)
     this.talk = talk; // { tab, file, title }: the agent's chat to send comments to; null: no comments
     sel.onSelect = talk ? (md, s, cx) => {
       const el = md.split("~")[0];
@@ -373,8 +385,11 @@ class Pages {
     return v_flex().gap(14).mt(10).children(groups.map((g, i) => this.commentable(t, `parts-${i}`, `the parts list's "${g.group}" group`,
       `${g.group}: ${(g.files ?? []).map((f) => f.name).join(", ")}`, v_flex().gap(8)
       .child(div().text_size(17).font_black().child(g.group))
-      .child(h_flex().flex_wrap().gap(10).children((g.files ?? []).map((f) => this.chip(t, c, f.kind ?? "chg", f.name,
-        { big: f.key, extra: [f.add && `+${f.add}`, f.del && `−${f.del}`].filter(Boolean).join(" ") || null })))))));
+      .child(h_flex().flex_wrap().gap(10).children((g.files ?? []).map((f, j) => {
+        const chip = this.chip(t, c, f.kind ?? "chg", f.name, { big: f.key, extra: [f.add && `+${f.add}`, f.del && `−${f.del}`].filter(Boolean).join(" ") || null });
+        const go = f.kind !== "del" && this.revealer(f.path);
+        return go ? chip.id(`part-${i}-${j}`).cursor_pointer().tooltip(`${f.path}: show in Changes`).hover((x) => x.border_color(t.accent)).on_click(go) : chip;
+      }))))));
   }
 
   diagram(t, c, d, id) {
@@ -473,13 +488,21 @@ class Pages {
     const font = mono();
     return v_flex().gap(30).mt(10).children(steps.map((s, i) => this.commentable(t, `step-${i}`, `build step ${i + 1}`,
       [s.title, s.why].filter(Boolean).join("\n"), h_flex().gap(this.narrow ? 10 : 18).items_start()
-      .child(div().w(this.narrow ? 30 : 48).flex_none().text_size(this.narrow ? 28 : 40).font_black().text_color(c.gear).line_height(1.1).child(String(i + 1)))
+      // Numbered as the gear train's gears are.
+      .child(div().size(30).flex_none().rounded(15).bg(c.gear).text_color(t.background).flex().items_center().justify_center()
+        .text_size(15).font_black().child(String(i + 1)))
       .child(v_flex().flex_1().min_w(0).gap(10)
         .child(md(`step-${i}~title`, `**${s.title ?? ""}**`, 19))
         .when(Boolean(s.parts?.length), (e) => e.child(h_flex().flex_wrap().gap(8).items_center().px(12).py(6).rounded(10).bg(t.raised)
           .child(h_flex().gap(6).items_center().child(ico("blocks", 14).text_color(t.muted)).child(div().text_size(14).font_black().child("Parts")))
-          .children(s.parts.map((p) => div().text_size(13).font_family(font).child(p)))))
+          .children(s.parts.map((p, j) => {
+            const go = this.revealer(p), el = div().text_size(13).font_family(font).child(p);
+            return go ? el.id(`step-${i}-part-${j}`).text_color(t.accent).cursor_pointer().tooltip("Show in Changes")
+              .hover((x) => x.underline()).on_click(go) : el;
+          }))))
         .when(Boolean(s.code?.length), (e) => e.child(v_flex().id(`code-${i}`).w_full().p(14).rounded(10).bg(t.chrome).overflow_x_scrollbar()
+          // The excerpt opens its file (the step's first part) in Changes.
+          .map((x) => { const go = this.revealer(s.parts?.[0]); return go ? x.cursor_pointer().tooltip(`${s.parts[0]}: show in Changes`).on_click(go) : x; })
           .children(s.code.map((l) => {
             const k = l[0] === "+" ? "new" : l[0] === "-" ? "del" : null;
             return div().px(6).rounded(3).text_size(13.5).line_height(1.6).font_family(font).whitespace_nowrap()

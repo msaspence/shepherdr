@@ -470,7 +470,8 @@ class Changes {
   // The picked scope, else against the base branch; one not on offer (yet) falls back without being saved, so a
   // refresh before the base branch is known doesn't stick this agent on Unstaged.
   get scope() {
-    const has = (id) => this.options.some((o) => o.id === id), s = this.prefs.scopePick ?? "base";
+    // `wanted`: a scope a jump asked for (revealComment's `scope`), kept while it's being resolved.
+    const has = (id) => this.options.some((o) => o.id === id) || id === this.wanted, s = this.prefs.scopePick ?? "base";
     return !this.options.length || has(s) ? s : has("base") ? "base" : this.options[0].id;
   }
   set scope(v) { this.prefs.scopePick = v; }
@@ -548,7 +549,14 @@ class Changes {
             id: `pr:${pr.url}`, group: "prs", pr, short: `#${pr.number}`,
             label: pr.state === "OPEN" ? pr.title : `${pr.title} (${pr.state.toLowerCase()})` })),
         ];
-        const opt = fixed.find((o) => o.id === this.scope) ?? commitOpts(await commitsP).find((o) => o.id === this.scope);
+        // A commit off the branch's own (a jump's, from build-booklet: one already on the base, say) is read on its own.
+        const listed = (cs) => commitOpts(cs).find((o) => o.id === this.scope);
+        if (this.scope.startsWith("commit:") && this.extra?.id !== this.scope && !listed(await commitsP)) {
+          const line = await tryGit(root, ["log", "-1", "--format=%H%x1f%P%x1f%h%x1f%s", this.scope.slice(7)]);
+          const [hash, parents, short, subject] = (line ?? "").trim().split("\x1f");
+          this.extra = hash ? { id: this.scope, group: "commits", a: parents?.split(" ")[0] || EMPTY, b: hash, short, label: subject } : null;
+        }
+        const opt = fixed.find((o) => o.id === this.scope) ?? listed(await commitsP) ?? (this.extra?.id === this.scope ? this.extra : null);
         if (!opt) throw new Error("This scope is gone");
         // A PR's files come from its patch; every other scope is `git diff a b`.
         let tree, a, b, key, patch;
@@ -567,7 +575,8 @@ class Changes {
           }
         }
         await reanchorUnder(root); // comments follow their files' edits before they're placed
-        this.options = [...fixed, ...commitOpts(await commitsP)];
+        const commits = commitOpts(await commitsP);
+        this.options = [...fixed, ...commits, ...(this.extra && !commits.some((o) => o.id === this.extra.id) ? [this.extra] : [])];
         this.error = null;
         if (!this.files.some((f) => f.path === this.sel)) this.sel = this.shown()[0]?.path ?? null;
         const diffKey = `${key} ${this.sel}`;
@@ -693,6 +702,7 @@ class Changes {
       this.scroll ??= g.scroll; this.xscroll ??= g.xscroll;
       const path = g.abs ? (g.abs.startsWith(`${this.root}/`) ? g.abs.slice(this.root.length + 1) : null) : g.path;
       this.sel = path ?? this.sel; this.gotoLine = g.line ?? null; this.gotoSide = g.side ?? "new";
+      if (g.scope?.startsWith("commit:")) this.wanted = g.scope;
       const scope = g.scope ?? (path && !this.files.some((f) => f.path === path) ? "base" : this.scope);
       if (scope !== this.scope) this.setScope(scope, cx); else this.refresh(cx);
     }
@@ -1512,7 +1522,8 @@ function revealComment(tab, c) {
   const agent = panes().find((p) => p.tab === tab && p.terminal);
   if (!agent || !c?.path) return;
   const abs = c.path.startsWith("/") ? c.path : `${agent.cwd}/${c.path}`;
-  gotos.set(agent.terminal, { abs, line: c.end, side: c.old ? "old" : "new", scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
+  // c.scope: a scope to show it in (build-booklet's "commit:<hash>"), else the current one.
+  gotos.set(agent.terminal, { abs, line: c.end, side: c.old ? "old" : "new", scope: c.scope ?? null, scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
   setShared(GOTO, { agent: agent.terminal, tab: MOD, at: Date.now() });
   globalThis.contextPanelShow?.(tab);
 }

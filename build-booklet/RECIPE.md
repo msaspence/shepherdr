@@ -35,6 +35,14 @@ there are no bubbles.
 - **A diagram's box**: click it. Its form and threads go under the diagram, headed by the box's label,
   and a box with threads wears a comment count.
 
+## Links to the Changes tab
+
+With changes-shepherdr installed, a file chip in the parts list, a build step's parts and its code excerpt
+open the file in the agent's Changes tab (its `revealComment`): a step part's `:line` scrolls there.
+Paths are relative to the booklet's `cwd`. A booklet with a `commit` shows that commit's diff, even one
+already on the base branch (Changes reads a commit it doesn't list on its own); without one, the tab's
+current scope.
+
 ## The page
 
 One scrolling column (900px at most), the theme's colours. Headings, labels, chips and diagram boxes are in
@@ -47,7 +55,7 @@ its icon:
 2. **Parts list** (blocks): the files as chips by group, `+adds −dels`, the key ones larger.
 3. **Sub-assemblies** (puzzle): a diagram of the modules, then a card each: is, studs, sockets, changed.
 4. **Gear train** (cog): a diagram of the runtime flow, then numbered blue gears, one line each.
-5. **Build steps** (hammer): a big number, a title, a Parts bar, a diff excerpt (added lines green, removed red),
+5. **Build steps** (hammer): a numbered circle (as the gear train's), a title, a Parts bar, a diff excerpt (added lines green, removed red),
    a why line (lightbulb), and a **More** fold.
 6. **Loose bricks** (triangle-alert): tagged lines: decision (blue), risk (red), untested (amber), todo (grey).
 7. **Check your build** (circle-check): question cards with an **Answer** fold.
@@ -66,12 +74,12 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
 
 ```json
 {
-  "title": "…", "cwd": "/abs/path/the/agent/worked/in", "terminal": "$HC_TERMINAL_ID", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
+  "title": "…", "cwd": "/abs/path/the/agent/worked/in", "terminal": "$HC_TERMINAL_ID", "commit": "abc123", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
   "lid": { "sentence": "…", "before": ["…"], "after": ["…"], "bullets": [{ "k": "You can now", "v": "…" }] },
-  "parts": [{ "group": "…", "files": [{ "name": "main.js", "kind": "chg", "add": 26, "del": 25, "key": true }] }],
+  "parts": [{ "group": "…", "files": [{ "name": "main.js", "path": "src/main.js", "kind": "chg", "add": 26, "del": 25, "key": true }] }],
   "subs": { "diagram": D, "cards": [{ "name": "…", "kind": "chg", "is": "…", "studs": "…", "sockets": "…", "changed": "…" }] },
   "gears": { "diagram": D, "steps": ["…"] },
-  "steps": [{ "title": "…", "parts": ["file"], "code": ["+added", "-removed", " same"], "why": "…", "more": "…" }],
+  "steps": [{ "title": "…", "parts": ["src/main.js:120"], "code": ["+added", "-removed", " same"], "why": "…", "more": "…" }],
   "bricks": [{ "tag": "decision|risk|untested|todo", "text": "…" }],
   "quiz": [{ "q": "…", "a": "…" }]
 }
