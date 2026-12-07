@@ -69,6 +69,7 @@ const FIELD_TYPES = ["rich_text", "number", "select", "status", "multi_select", 
 const specPath = (key) => `${appHome()}/data/project-board/drafts/${key}.json`;
 const TASK_SH = () => `${appHome()}/mods/project-board/task.sh`;
 const BOARD_SH = () => `${appHome()}/mods/project-board/board.sh`; // puts drafts, tasks, notes on the board
+const AGENT_MJS = () => `${appHome()}/mods/shepherdr-chat/agent.mjs`; // starts a first-class agent
 
 // The agent's brief: brief.md, with {{placeholders}} filled in.
 async function brief(vars) {
@@ -88,8 +89,8 @@ The project board, where ${task.key}'s card sits: \`${BOARD_SH()}\` puts things 
 - \`board.sh sticky "<text>"\`: a sticky note; \`board.sh text "<text>"\`: a heading or label written on the board.
 Use it when the person asks, or to put down a related task you've found. Say what you added.
 
-Agents you start are chats in this space. One for a part of this task (one per sub-task, say) reports back to you: \`hc run --bg --no-notify --outlive-parent --name <id> --cwd <dir> --label title="<ID title>" claude-chat "<brief>"\`. One for separate work the person wants handled in isolation, or calls a full session, is fire and forget: the same with \`claude-standalone\` in place of \`claude-chat\`; it doesn't report back. Never \`-- claude\`: that's a terminal UI the person can't open as a chat. Never \`--no-parent\`: a terminal with no parent shows in no space.`,
-  "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${BOARD_SH()}:*`] } })];
+Agents you start are chats in this space, of two kinds. A sub-agent plays a role on this task with a narrow brief (QA, a code review, a research lookup) and reports back to you: \`hc run --bg --no-notify --outlive-parent --name <id> --cwd <dir> --label title="<3-6 words>" claude-chat "<brief>"\`. A sub-task with its own ticket and its own PR (each part of a split, say), or separate work the person wants handled on its own, gets a first-class agent from the start, never a sub-agent: its own chat tab in the space, nothing reported back: \`${AGENT_MJS()} --title "<ID title>" --cwd <dir> "<brief>"\` (one per sub-task; its own worktree as --cwd when several change one repo). Never \`-- claude\`: that's a terminal UI the person can't open as a chat. Never \`hc run --no-parent\`: a terminal with no parent shows in no space.`,
+  "--settings", JSON.stringify({ sandbox: { excludedCommands: [`${BOARD_SH()}:*`, `${AGENT_MJS()}:*`] } })];
 
 // The space's first Notion database: its fields, and the workspace's people.
 async function target(space) {

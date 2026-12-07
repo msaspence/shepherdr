@@ -1,5 +1,5 @@
 ---
-description: Claude Code as a sub-agent the person can open as a chat in Herdr (its row in the agents list, or the context panel's Sub-agents tab). Give it the task in hc run; --label agent=<name> runs it as that .claude/agents agent.
+description: Claude Code as a sub-agent, a role on your own task with a narrow brief (QA, code review, a research lookup), whose report comes back to you; the person can open it as a chat in Herdr. Not for a sub-task with its own ticket or PR, or separate work handed off whole: start a first-class agent for those with ~/.config/herdr-app/mods/shepherdr-chat/agent.mjs. --label agent=<name> runs it as that .claude/agents agent.
 command: ~/.local/share/shepherdr-chat/0.6.0/bin/herdr-chat-subagent --provider claude
 installed-by: shepherdr-chat
 ---

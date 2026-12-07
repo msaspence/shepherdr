@@ -47,10 +47,14 @@ Marked `Local edit:` in the code.
   `[Report from sub-agent <name>]`; the chat record keeps `parent`, `parentChat`, `name` and `agent` (the context
   panel's Sub-agents tab lists ended ones from these). `bin/herdr-chat-subagent` reads `mods/shepherdr-chat/config.json`.
 - **Template (`templates/claude-chat.md`):** `hc run … claude-chat "<task>"` starts a sub-agent on this host
-  (upstream's template points at herdr-chat's own); its preamble says the last message is the report.
-- **Template (`templates/claude-standalone.md`):** `hc run … claude-standalone "<task>"` starts a standalone agent,
-  fire and forget: separate work handed off whole. `herdr-chat-subagent --standalone` sets `HERDR_CHAT_STANDALONE`,
-  so its turns don't report back to the parent; its preamble says the person follows it in its chat.
+  (upstream's template points at herdr-chat's own): a role on the caller's own task (QA, review, research), its
+  report sent back; its preamble says the last message is the report.
+- **First-class agents (`mods/shepherdr-chat/agent.mjs`):** `agent.mjs [--space <id|name>] [--cwd <dir>] [--title <name>]
+  [--session <id|file>] [--focus] "<brief>"` starts an agent of its own: a chat tab in the space (in the background
+  unless `--focus`), no parent, nothing reported back, for a sub-task with its own ticket and PR or separate work
+  handed off whole. It opens the tab (`tab.new`, mod `shepherdr-chat`), starts the chat's host as the chat would
+  (`connection.js` ensureHost), and sends the brief with `herdr-chat-host send`, so the agent works before anyone
+  shows its tab. A TUI agent already running becomes a chat with `shepherdr-new-chat.continue:<terminal>`.
 
 ## Installing
 
@@ -63,10 +67,12 @@ Marked `Local edit:` in the code.
    "node": …, "hc": …, "claude": …, "version": "0.6.0", "build": "de9f121ba161"}` (absolute paths; the shape
    herdr-chat's installer writes for `mods/chat`).
 4. `herdr-app check ~/.config/herdr-app/mods/<mod>` for each.
-5. Symlink `templates/claude-chat.md` and `templates/claude-standalone.md` into `~/.config/herdr-core/templates/` (over upstream's).
-6. Optional: a block in `~/.claude/CLAUDE.md` telling Claude Code to use `hc run … claude-chat` in place of its Agent
-   tool when `HC_TERMINAL_ID` is set, with `--label agent=<type>` for agent types and the report arriving by itself,
-   and `claude-standalone` (with `--outlive-parent`) for separate work the person wants handled in isolation.
+5. Symlink `templates/claude-chat.md` into `~/.config/herdr-core/templates/` (over upstream's).
+6. Optional: a block in `~/.claude/CLAUDE.md` (when `HC_TERMINAL_ID` is set) telling Claude Code which of two kinds
+   of agent to start. A sub-agent (`hc run … claude-chat`, in place of its Agent tool, `--label agent=<type>` for
+   agent types, its report arriving by itself) for a role on its own task: QA, review, research, a narrow brief. A
+   first-class agent (`agent.mjs`) for each sub-task with its own ticket and PR, from the start, and for separate
+   work the person wants handled on its own.
 
 Upstream herdr-chat can stay installed alongside (its `chat`, `new-chat`, …), and updating it doesn't
 touch the fork. Both hosts keep their state in `data/herdr-chat/`. To take an upstream change, diff its
