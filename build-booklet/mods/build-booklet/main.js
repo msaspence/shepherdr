@@ -124,9 +124,11 @@ function asComment(id, th, tab) {
 }
 
 const prompt = (talk, th, id, text, reply) => [
-  `${reply ? "A reply in our thread on" : "A comment on"} the build booklet you wrote, "${talk.title}" (${talk.file}), on ${th.where}:`,
+  `${reply ? "A reply in our thread on" : "A comment on"} the build booklet of your work, "${talk.title}" (${talk.file}), on ${th.where}:`,
   th.text.split("\n").map((l) => `> ${l}`).join("\n"),
-  "Change the code or the booklet only if it asks you to (the booklet redraws when you rewrite its file).",
+  // A booklet builder (a side chat) may have written it, so the agent may not have it in context yet.
+  "If you haven't read that booklet in this conversation, read the whole file first: it explains your work, and the comment is about it.",
+  "Change the code or the booklet only if it asks you to (rewrite the booklet's file following the build-booklet skill; it redraws).",
   `Answer in your reply as <comment-reply id="booklet-${id}">your answer</comment-reply>. My ${reply ? "reply" : "comment"}:`,
   text,
 ].join("\n");
@@ -643,10 +645,10 @@ class Pages {
 // file changes (by mtime), at most every POLL; shared by every panel.
 const POLL = 4000;
 const cache = { at: 0, busy: false, files: new Map() }; // file -> { m, b } (b null: unreadable)
-function booklets(ctx) {
+function refresh(cx) {
   if (!cache.busy && !checking() && Date.now() - cache.at > POLL) {
     cache.busy = true;
-    ctx.cx.spawn(async (cx) => {
+    cx.spawn(async (cx) => {
       let changed = true;
       try {
         const r = await exec("/bin/sh", ["-c", 'cd "$1" 2>/dev/null && stat -f "%m	%N" *.json 2>/dev/null', "_", `${home()}/build-booklets`]);
@@ -666,6 +668,9 @@ function booklets(ctx) {
       }
     });
   }
+}
+function booklets(ctx) {
+  refresh(ctx.cx);
   const cwd = ctx.cwd ?? "";
   // The agent's own (its terminal wrote them); one with no terminal (older) goes by folder.
   const term = ctx.agent?.terminal;
@@ -736,15 +741,84 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
     .when(Boolean(view?.mark), (e) => e.child(div().absolute().left(0).w(1).top(view.mark.top).h(view.mark.h)));
 }
 
+// ---- The booklet card: the booklet builder's progress and the way to the booklet ----
+// Drawn in the agent's chat (shepherdr-chat, under /build-booklet), condensed in Summary, and over the Booklet tab
+// while it builds. The builder is subagents-shepherdr's (side.js, through globalThis.shepherdr).
+
+// The agent's newest booklet ({ file, b }), or null.
+function bookletOf(term, cx) {
+  refresh(cx);
+  return [...cache.files].filter(([, e]) => e.b?.terminal === term).sort((x, y) => y[1].m - x[1].m)
+    .map(([file, e]) => ({ file, b: e.b }))[0] ?? null;
+}
+// The agent's panel on its Booklet tab (opened if it's shut).
+function showBookletTab(term) {
+  setShared("agents-sidebar.changes-goto", { agent: term, tab: "build-booklet", at: Date.now() });
+  globalThis.contextPanelShow?.(panes().find((p) => p.terminal === term)?.tab);
+}
+function cardState(term, cx) {
+  const builder = globalThis.shepherdr?.bookletBuilder?.(term) ?? null, mine = bookletOf(term, cx);
+  const building = Boolean(builder?.working);
+  return { builder, mine, building, title: mine?.b?.title ?? "Build booklet",
+    status: building ? (mine ? "Rebuilding the booklet…" : "Building the booklet…") : mine ? "Ready" : "No booklet yet" };
+}
+// The subtle way to the builder's chat.
+const builderLink = (t, id, term) => h_flex().id(id).gap(4).px(6).py(2).rounded(6).flex_none().cursor_pointer()
+  .text_size(12).text_color(t.muted) // no hover style: it may sit in a scroller (the chat)
+  .on_click((_e, cx) => { cx.stop_propagation?.(); globalThis.shepherdr?.openBookletBuilder?.(term); })
+  .child(ico("bot", 12)).child("Builder");
+const stateIcon = (t, building, size) => (building
+  ? svg("mods/build-booklet/icons/spinner.svg").size(size).flex_none().spin(900).text_color(t.muted)
+  : ico("book", size).text_color(t.foreground));
+
+// `key`: unique per place it's drawn. `open`: with the Open booklet button (not on the Booklet tab itself).
+export function bookletCard(t, term, key, cx, open = true) {
+  const st = cardState(term, cx);
+  return h_flex().id(`booklet-card-${key}`).gap(10).px(12).py(10).rounded(10).border_1().border_color(t.border).items_center()
+    .child(stateIcon(t, st.building, 18))
+    .child(v_flex().flex_1().min_w(0)
+      .child(div().truncate().text_size(13.5).text_color(t.foreground).child(st.title))
+      .child(div().truncate().text_size(12).text_color(t.muted).child(st.status)))
+    .when(Boolean(st.builder?.address), (e) => e.child(builderLink(t, `booklet-card-builder-${key}`, term)))
+    .when(open, (e) => e.child(h_flex().id(`booklet-card-open-${key}`).gap(6).px(10).py(4).rounded(6).flex_none().cursor_pointer()
+      .border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
+      .on_click((_e, cx) => { cx.stop_propagation?.(); showBookletTab(term); })
+      .child("Open booklet")));
+}
+(globalThis.shepherdr ??= {}).bookletCard = bookletCard;
+
 // fill: the whole tab body, laid out (padded, scrolled) by the booklet's view, so a wide panel doesn't keep a blank
 // detail column.
 (globalThis.contextPanel ??= {})["build-booklet"] = {
   fill: true,
+  // One line: the booklet (or its builder at work), to the Booklet tab; the builder's chat on the right.
+  summary(ctx) {
+    const { t, cx } = ctx, term = ctx.agent?.terminal;
+    if (!term) return null;
+    const st = cardState(term, cx);
+    if (!st.building && !st.mine) return null;
+    return h_flex().id("booklet-summary").h(30).px(4).gap(8).items_center().flex_none().rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click(() => ctx.show("build-booklet"))
+      .child(stateIcon(t, st.building, 14))
+      .child(div().flex_1().min_w(0).truncate().child(st.building ? st.status : st.title))
+      .when(Boolean(st.builder?.address), (e) => e.child(builderLink(t, "booklet-summary-builder", term)));
+  },
   render(ctx) {
     const { t, cx } = ctx;
     const list = booklets(ctx);
-    if (!list.length) return div().p(16).text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
-      .child(cache.at ? "No booklet for this agent yet. Ask it for a build booklet." : "Loading…");
+    const term = ctx.agent?.terminal, start = globalThis.shepherdr?.buildBooklet;
+    // While the booklet builder works (subagents-shepherdr's side.js): its card over the tab.
+    const building = Boolean(term && globalThis.shepherdr?.bookletBuilder?.(term)?.working);
+    const card = building ? div().px(16).pt(12).pb(4).flex_none().font_family(FONT).child(bookletCard(t, term, "tab", cx, false)) : null;
+    if (!list.length) {
+      if (card) return v_flex().size_full().child(card);
+      return v_flex().p(16).gap(12).items_start().text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
+        .child(cache.at ? "No booklet for this agent yet." : "Loading…")
+        .when(Boolean(cache.at && term && start), (e) => e.child(h_flex().id("build-booklet-ask").gap(6).px(10).py(5).rounded(6)
+          .border_1().border_color(t.border).text_color(t.foreground).cursor_pointer()
+          .on_click((_e, cx) => { cx.spawn(async () => { try { await start(term, ctx.cwd); } catch {} }); cx.notify(); }) // errors: its toast
+          .child(ico("package")).child("Build booklet")));
+    }
     // instanceof: a reload of this mod leaves the panel holding the old class's object.
     if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
     const st = ctx.state, fallback = ctx.agent?.tab ?? ctx.tab ?? null;
@@ -763,7 +837,7 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
     }
     if (!st.view) return div();
     // The host can release the child while the tab isn't shown; mounting it then throws. Make a new one.
-    try { return v_flex().size_full().min_h(0).child(st.view); } catch (err) {
+    try { return v_flex().size_full().min_h(0).when(Boolean(card), (e) => e.child(card)).child(v_flex().flex_1().min_h(0).child(st.view)); } catch (err) {
       if (!/released/.test(err?.message ?? "")) throw err;
       st.view = null; st.viewKey = null;
       cx.spawn(async (cx) => { await null; cx.notify(); });

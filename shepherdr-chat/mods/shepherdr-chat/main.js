@@ -139,6 +139,14 @@ function rememberPrefill(provider, fn) {
 // Local edit: a held chat's unsent text, per folder ({folder: text}), so a new chat there opens with it. Each new chat
 // is a new chat id, so the folder is the key; a project-board task's chat keys it by the task (task:<key>) instead,
 // kept apart from the folder's until it's sent. A send clears its key. Read, change, write, one at a time (every chat's queue, as rememberPrefill).
+// Local edit: each chat's booklet cards (/build-booklet), {chat: [{id, ts}]}: local timeline items, drawn by build-booklet.
+const cardsPath = () => `${stateDir()}/booklet-cards.json`;
+const loadCards = () => fs.readFile(cardsPath(), "utf8").then((s) => JSON.parse(s) ?? {}).catch(() => ({}));
+let cardWrites = Promise.resolve();
+function saveCards(chat, list) {
+  cardWrites = cardWrites.then(async () => { const d = await loadCards(); d[chat] = list; await fs.writeFile(cardsPath(), JSON.stringify(d)); }).catch(() => {});
+}
+
 const draftsPath = () => `${stateDir()}/drafts.json`;
 const loadDrafts = () => fs.readFile(draftsPath(), "utf8").then((s) => JSON.parse(s) ?? {}).catch(() => ({}));
 let draftWrites = Promise.resolve();
@@ -205,6 +213,8 @@ export default class HerdrChat extends View {
       return;
     }
     this.chat = p.chat ?? "c-unknown";
+    this.bookletCards = [];
+    cx.spawn(async (cx) => { const d = await loadCards(); this.bookletCards = [...(d[this.chat] ?? []), ...this.bookletCards]; cx.notify(); });
     // A sub-agent's chat (docs/dev/research/subagent-chat.md): its host is another agent's child, started
     // with `hc run` (bin/herdr-chat-subagent), and is the parent's to end. This view never starts, kills,
     // restarts, hides or moves it. `peek`: the chat as the agents list's peek dialog (no place, no
@@ -1306,6 +1316,19 @@ export default class HerdrChat extends View {
       this.updater.want();
       const quietNow = quiet(this.store.state, this.conn.hostTerminal()?.address);
       return this.flash(quietNow ? `Restarting on ${this.updater.label()}` : `Restarts on ${this.updater.label()} when ${this.providerName()} is done`, cx);
+    }
+    // Local edit: /build-booklet starts the booklet builder, a side chat forked from this session (subagents-shepherdr's
+    // side.js), instead of sending it here, so this conversation stays quiet. The text after it says what to cover.
+    const host = this.conn.hostTerminal()?.address, buildBooklet = globalThis.shepherdr?.buildBooklet;
+    if (m?.[1] === "build-booklet" && !images.length && !comments.length && host && buildBooklet && !this.sub && !this.side) {
+      this.composer.clear();
+      // Its card in the timeline (build-booklet's bookletCard): building, then the booklet.
+      this.bookletCards = [...this.bookletCards, { id: `booklet-${Date.now()}`, ts: Date.now() }];
+      saveCards(this.chat, this.bookletCards);
+      this.timeline.toBottom();
+      cx.spawn(async () => { try { await buildBooklet(host, this.cwd, m[2].trim()); } catch {} }); // errors: its toast
+      cx.notify();
+      return;
     }
     if (m && !images.length && !comments.length) {
       const cmd = this.commandList().find((c) => c.name === m[1]);
@@ -3027,13 +3050,20 @@ export default class HerdrChat extends View {
     // A held chat's session starts empty, so its n-th user item is the n-th pending send.
     const delivered = this.pendingSends.length ? this.store.items.filter((it) => it.kind === "user").length : 0;
     if (delivered >= this.pendingSends.length) this.pendingSends = [];
-    const own = this.ownItems();
+    let own = this.ownItems();
+    // Local edit: the booklet cards, at their time among the items.
+    for (const b of this.bookletCards) {
+      const i = own.findIndex((it) => it.ts > b.ts); // before the first item after it; items without a ts stay put
+      own = i < 0 ? [...own, { ...b, kind: "booklet" }] : [...own.slice(0, i), { ...b, kind: "booklet" }, ...own.slice(i)];
+    }
     const items = this.pendingSends.length ? [...own, ...this.pendingSends.slice(delivered)] : own;
     // Local edit: a sub-agent's chat marks the replies its host sent back to the parent (rows.js reportTo).
     const parent = (this.sub ? this.subTerm() : this.conn.hostTerminal())?.parent ?? null;
     const rows = (this.rows = space(buildRows(items, s, parent)));
     this.children = rows.children;
     const c = this.ctx(t);
+    const host = this.conn.hostTerminal()?.address;
+    c.booklet = (id) => (host ? globalThis.shepherdr?.bookletCard?.(t, host, id, cx) ?? null : null); // local edit
     const empty = this.isEmpty();
     const banner = this.banner(t);
     const widgets = s.capabilities?.extensionUi === false ? [] : s.widgets;
@@ -3188,6 +3218,7 @@ export default class HerdrChat extends View {
   // footer, and the hover when it's on one of them. null: built every render (live: a timer or a stream).
   rowKey(r, kids) {
     if (r.kind === "activity") return null;
+    if (r.item?.kind === "booklet") return null; // local edit: its state is the booklet builder's, not the chat's
     if (r.kind === "group" && this.groupAnims.has(r.id)) return null;
     const items = r.kind === "group" ? r.items : r.kind === "item" ? [r.item] : [];
     if (items.some((it) => this.busy(it, kids))) return null;

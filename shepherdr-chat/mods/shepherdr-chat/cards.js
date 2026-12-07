@@ -60,6 +60,7 @@ export function item(it, c, footer, slot = true) {
     case "notice": return notice(it, c);
     case "custom": return custom(it, c);
     case "plan": return plan(it, c);
+    case "booklet": return c.booklet?.(it.id) ?? div(); // local edit: /build-booklet's card (build-booklet draws it)
     default: return div().text_color(c.t.dim).child(`(${it.kind})`);
   }
 }
