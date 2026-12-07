@@ -680,9 +680,31 @@ function booklets(ctx) {
 // scroll the form into view.
 const FORM_H = 190; // about a comment form's height, for scrolling it into view
 class BookletView extends View {
-  init(p) { this.p = p; this.scroll = ScrollHandle.new(); this.mark = null; }
+  init(p, cx) { this.p = p; this.scroll = ScrollHandle.new(); this.mark = null; this.shield = cx.new(ScrollShield); }
   update(p) { this.p = p; }
-  render(cx) { return body(this.p, cx, this); }
+  render(cx) { return v_flex().relative().size_full().min_h(0).child(body(this.p, cx, this)).child(this.shield); }
+}
+
+// A see-through layer over the booklet that, while a scroll runs and until it has been still for SETTLE ms, keeps the
+// pointer from reaching the page: an arrow cursor over the text's I-beam, and no mouse moves (no comment buttons
+// appearing). Scrolls, clicks and presses go through. Its own view, so turning it on and off redraws only it.
+const SETTLE = 150;
+class ScrollShield extends View {
+  init() { this.on = false; this.last = 0; }
+  settle(cx) {
+    cx.timer.after(SETTLE, (cx) => {
+      if (Date.now() - this.last < SETTLE) return this.settle(cx);
+      this.on = false; cx.notify();
+    });
+  }
+  render() {
+    return div().id("scroll-shield").absolute().left(0).top(0).size_full()
+      .when(this.on, (e) => e.cursor_default().on_mouse_move((_ev, cx) => cx.stop_propagation()))
+      .on_scroll_wheel((_ev, cx) => {
+        this.last = Date.now();
+        if (!this.on) { this.on = true; cx.notify(); this.settle(cx); }
+      });
+  }
 }
 
 // view: the BookletView drawing it (its scroll and mark); none in herdr-app check.
