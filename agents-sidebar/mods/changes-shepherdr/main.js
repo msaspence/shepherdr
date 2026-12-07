@@ -531,6 +531,10 @@ class Changes {
         const branch = agent.branch;
         if (this.root !== root || this.branch !== branch) {
           this.root = root; this.branch = branch; this.files = []; this.key = null; this.last = null; this.setDiff(null, []);
+          this.refs = null;
+        }
+        // Read again while there's no base: a git read that failed once (a fresh worktree, say) mustn't stick.
+        if (!this.refs?.base) {
           const def = await defaultBranch(root);
           this.refs = { def, base: await baseBranch(root, branch, def) };
         }
@@ -556,8 +560,9 @@ class Changes {
           const [hash, parents, short, subject] = (line ?? "").trim().split("\x1f");
           this.extra = hash ? { id: this.scope, group: "commits", a: parents?.split(" ")[0] || EMPTY, b: hash, short, label: subject } : null;
         }
-        const opt = fixed.find((o) => o.id === this.scope) ?? listed(await commitsP) ?? (this.extra?.id === this.scope ? this.extra : null);
-        if (!opt) throw new Error("This scope is gone");
+        let opt = fixed.find((o) => o.id === this.scope) ?? listed(await commitsP) ?? (this.extra?.id === this.scope ? this.extra : null);
+        // A scope not on offer (no base branch, a commit rebased away) shows Unstaged, unsaved, as the scope getter does.
+        if (!opt) opt = fixed.find((o) => o.id === "base") ?? fixed[0];
         // A PR's files come from its patch; every other scope is `git diff a b`.
         let tree, a, b, key, patch;
         if (opt.pr) {
