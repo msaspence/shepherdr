@@ -10,7 +10,7 @@ redraws whenever the file changes.
 ## Opening it
 
 - `tab.new {mod: "build-booklet", name, props: {file}}`, for example from an agent:
-  `herdr-app do tab.new '{"mod":"build-booklet","name":"📦 Login fix","props":{"file":"/Users/me/build-booklets/x.json"}}'`.
+  `herdr-app do tab.new '{"mod":"build-booklet","name":"Booklet: Login fix","props":{"file":"/Users/me/build-booklets/x.json"}}'`.
 - With no `file`: the newest `.json` in `~/build-booklets`. The palette's **Build Booklet: open the newest**
   does this.
 - In the context panel: a **Booklet** tab shows the newest booklet whose `cwd` is the selected agent's folder
@@ -33,23 +33,24 @@ there are no bubbles.
 - **A selection**: select text in a part and a **Comment on selection** pill shows under it. Its comment
   quotes just that text, and the text stays highlighted (fainter once resolved).
 - **A diagram's box**: click it. Its form and threads go under the diagram, headed by the box's label,
-  and a box with threads wears a 💬 count.
+  and a box with threads wears a comment count.
 
 ## The page
 
 One scrolling column (900px at most), the theme's colours. Headings, labels, chips and diagram boxes are in
 Atkinson Hyperlegible (bundled in `fonts/`); body text is in the app's UI font (see below).
-A colour key (➕ new, ✏️ changed, ➖ removed, ▫️ untouched, ⚙️ flow) heads it; each section has a rule
-and a big emoji heading:
+Icons are lucide's (in `icons/`), as across shepherdr, not emoji. A colour key (plus: new, pencil: changed,
+minus: removed, dashed circle: untouched, cog: flow) heads it; each section has a rule and a heading with
+its icon:
 
-1. 📦 **Box lid**: the one-sentence result, a red BEFORE and green AFTER card, three bullets.
-2. 🧰 **Parts list**: the files as chips by group, `+adds −dels`, the key ones larger.
-3. 🧩 **Sub-assemblies**: a diagram of the modules, then a card each: is, studs, sockets, changed.
-4. ⚙️ **Gear train**: a diagram of the runtime flow, then numbered blue gears, one line each.
-5. 🔨 **Build steps**: a big number, a title, a Parts bar, a diff excerpt (added lines green, removed red),
-   a 💡 why line, and a **More** fold.
-6. ⚠️ **Loose bricks**: tagged lines: decision (blue), risk (red), untested (amber), todo (grey).
-7. ✅ **Check your build**: question cards with an **Answer** fold.
+1. **Box lid** (package): the one-sentence result, a red BEFORE and green AFTER card, three bullets.
+2. **Parts list** (blocks): the files as chips by group, `+adds −dels`, the key ones larger.
+3. **Sub-assemblies** (puzzle): a diagram of the modules, then a card each: is, studs, sockets, changed.
+4. **Gear train** (cog): a diagram of the runtime flow, then numbered blue gears, one line each.
+5. **Build steps** (hammer): a big number, a title, a Parts bar, a diff excerpt (added lines green, removed red),
+   a why line (lightbulb), and a **More** fold.
+6. **Loose bricks** (triangle-alert): tagged lines: decision (blue), risk (red), untested (amber), todo (grey).
+7. **Check your build** (circle-check): question cards with an **Answer** fold.
 
 Body text is Markdown (`**bold**`, `` `code` ``, blank-line paragraphs) in a selectable `TextView`, the only
 text that reports a selection. A TextView takes no `font_family`, so it's in the UI font; it does draw bold.
@@ -59,7 +60,7 @@ Diagrams: rows of 210×60 boxes, each row centred, coloured by kind (a removed o
 painted paths (`PathBuilder` + `window.paint_path`): a curve to the next row or sideways within one;
 an edge going up or skipping a row leaves through the gap beside its row, runs round the right of the
 diagram in its own lane, and comes in through the gap beside its target's, so it never crosses a box.
-`cut` edges are dashed red and end in ✕; `dashed` ones are dashed. Labels sit on the line, drawn last.
+`cut` edges are dashed red and end in an ×; `dashed` ones are dashed. Labels sit on the line, drawn last. A curve runs straight for its last few px, so its open chevron head sits square on it.
 
 ## The format
 

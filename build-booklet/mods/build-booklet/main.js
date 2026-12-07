@@ -10,11 +10,12 @@ import { checking, exec, home, panes, props, readTextFile, settings, setShared, 
 // Herdr's Geist UI font draws at the normal weight here.
 const FONT = "Atkinson Hyperlegible"; // its Bold face is what font_black (900) gets: font_bold (700) gets Regular
 const BOX_W = 210, BOX_H = 60, COL_GAP = 32, ROW_GAP = 66; // diagram boxes and the room between them (arrows, labels)
-const ICON = { new: "➕", chg: "✏️", del: "➖", old: "▫️", gear: "⚙️" };
+const ICON = { new: "plus", chg: "pencil", del: "minus", old: "circle-dashed", gear: "cog" }; // lucide, in icons/
+const ico = (name, size = 14) => svg(`mods/build-booklet/icons/${name}.svg`).size(size).flex_none();
 const KEY = [["new", "new"], ["chg", "changed"], ["del", "removed"], ["old", "untouched"], ["gear", "flow"]];
 const TAG = { decision: "gear", risk: "del", untested: "chg", todo: "old" }; // a loose brick's tag → its colour
-const SECTIONS = [["lid", "📦", "Box lid"], ["parts", "🧰", "Parts list"], ["subs", "🧩", "Sub-assemblies"],
-  ["gears", "⚙️", "Gear train"], ["steps", "🔨", "Build steps"], ["bricks", "⚠️", "Loose bricks"], ["quiz", "✅", "Check your build"]];
+const SECTIONS = [["lid", "package", "Box lid"], ["parts", "blocks", "Parts list"], ["subs", "puzzle", "Sub-assemblies"],
+  ["gears", "cog", "Gear train"], ["steps", "hammer", "Build steps"], ["bricks", "triangle-alert", "Loose bricks"], ["quiz", "circle-check", "Check your build"]];
 
 const colors = (t) => ({ new: t.ansi2, chg: t.ansi3, del: t.ansi1, old: t.muted, gear: t.ansi4 });
 const tint = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + a : c);
@@ -71,11 +72,13 @@ function route(a, b, lane, k = 1) {
     s = { x: a.x + bw / 2, y: a.y + bh };
     e = { x: b.x + bw / 2, y: b.y };
   }
-  const c1 = horiz ? { x: (s.x + e.x) / 2, y: s.y } : { x: s.x, y: (s.y + e.y) / 2 };
-  const c2 = horiz ? { x: (s.x + e.x) / 2, y: e.y } : { x: e.x, y: (s.y + e.y) / 2 };
-  const mid = { x: (s.x + 3 * c1.x + 3 * c2.x + e.x) / 8, y: (s.y + 3 * c1.y + 3 * c2.y + e.y) / 8 };
   const dir = horiz ? { x: Math.sign(e.x - s.x), y: 0 } : { x: 0, y: 1 };
-  return { e, dir, mid, path: (pb) => pb.move_to(s.x, s.y).cubic_bezier_to(e.x, e.y, c1.x, c1.y, c2.x, c2.y) };
+  // The curve ends a little short and runs straight in, so the arrowhead sits square on the line.
+  const run = 12 * k, f = { x: e.x - dir.x * run, y: e.y - dir.y * run };
+  const c1 = horiz ? { x: (s.x + f.x) / 2, y: s.y } : { x: s.x, y: (s.y + f.y) / 2 };
+  const c2 = horiz ? { x: (s.x + f.x) / 2, y: f.y } : { x: f.x, y: (s.y + f.y) / 2 };
+  const mid = { x: (s.x + 3 * c1.x + 3 * c2.x + f.x) / 8, y: (s.y + 3 * c1.y + 3 * c2.y + f.y) / 8 };
+  return { e, dir, mid, path: (pb) => pb.move_to(s.x, s.y).cubic_bezier_to(f.x, f.y, c1.x, c1.y, c2.x, c2.y).line_to(e.x, e.y) };
 }
 
 // ---- Comments on a booklet's parts, for the agent that wrote it ----
@@ -223,7 +226,7 @@ class Pages {
     const bubble = div().id(`cm-bubble-${el}`).size(GUTTER - 6).mt(4).flex_none().flex().items_center().justify_center().rounded(5)
       .cursor_pointer().text_color(threads.length ? t.accent : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Comment for the agent").on_click((_e, cx) => { cx.stop_propagation(); this.openDraft(el, cx); })
-      .when(this.hover === el || threads.length > 0, (e) => e.child(svg("mods/changes-shepherdr/message.svg").size(14)));
+      .when(this.hover === el || threads.length > 0, (e) => e.child(ico("message-square", 14)));
     return v_flex().w_full().gap(4)
       .child(h_flex().id(`cm-${el}`).w_full().gap(6).items_start()
         .on_hover((h, cx) => { if (h) this.hover = el; else if (this.hover === el) this.hover = null; cx.notify(); })
@@ -238,7 +241,7 @@ class Pages {
     return h_flex().id(`cm-sel-${el}`).gap(6).items_center().px(10).py(4).rounded(999).border_1().border_color(t.accent)
       .bg(tint(t.accent, "1a")).cursor_pointer().text_size(13).text_color(t.foreground).hover((x) => x.bg(tint(t.accent, "33")))
       .on_mouse_down("left", (_e, cx) => { this.selection = null; this.openDraft(el, cx, { on: s }); })
-      .child(svg("mods/changes-shepherdr/message.svg").size(13).text_color(t.accent))
+      .child(ico("message-square", 13).text_color(t.accent))
       .child(div().font_black().child("Comment on selection"))
       .child(div().min_w(0).max_w(260).truncate().text_color(t.muted).child(`“${s.text.replace(/\s+/g, " ")}”`));
   }
@@ -252,7 +255,7 @@ class Pages {
       if (!threads.length && !mine) return [];
       const label = n.label ?? key;
       return [v_flex().w_full().gap(2)
-        .child(div().text_size(13).font_black().text_color(t.muted).child(`💬 ${label}`))
+        .child(h_flex().gap(6).items_center().text_size(13).font_black().text_color(t.muted).child(ico("message-square", 13)).child(label))
         .child(this.threads(t, ch, el, `the "${label}" box in the ${name}`, [label, n.sub].filter(Boolean).join(": "), threads, mine))];
     }));
   }
@@ -310,7 +313,8 @@ class Pages {
     this.fit = fit;
     const c = colors(t);
     const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
-      .child(div().text_size(narrow ? 22 : 30).font_black().line_height(1.25).child(`📦 ${b.title ?? "Build booklet"}`))
+      .child(h_flex().gap(10).items_center().child(ico("package", narrow ? 20 : 26).text_color(t.muted))
+        .child(div().flex_1().min_w(0).text_size(narrow ? 22 : 28).font_black().line_height(1.25).child(b.title ?? "Build booklet")))
       .child(div().text_size(14).text_color(t.muted).child([b.meta, b.minutes && `~${b.minutes} min read`].filter(Boolean).join(" · ")))
       .child(h_flex().flex_wrap().gap(8).mt(12).children(KEY.map(([k, label]) => this.chip(t, c, k, label))));
     if (error) body.child(div().text_size(14).text_color(t.ansi1).child(error));
@@ -325,7 +329,8 @@ class Pages {
     };
     for (const [key, icon, title] of SECTIONS) {
       if (!parts[key]) continue;
-      body.child(div().mt(narrow ? 28 : 44).pt(14).border_t_2().border_color(t.border).text_size(narrow ? 20 : 24).font_black().child(`${icon}  ${title}`));
+      body.child(h_flex().mt(narrow ? 28 : 40).pt(14).gap(10).items_center().border_t_1().border_color(t.border)
+        .child(ico(icon, narrow ? 18 : 20).text_color(t.muted)).child(div().text_size(narrow ? 19 : 22).font_black().child(title)));
       // A section that throws shows its error in its place: Herdr reports none and drops the rest.
       try { body.child(parts[key]()); } catch (e) {
         if (checking()) throw e; // herdr-app check fails on it
@@ -336,14 +341,14 @@ class Pages {
   }
 
   chip(t, c, kind, label, { big = false, extra = null } = {}) {
-    return h_flex().gap(6).items_center().px(12).py(big ? 6 : 3).rounded(999).border_2().border_color(c[kind])
-      .bg(tint(c[kind], "26")).text_color(c[kind]).text_size(big ? 16 : 14).font_black()
-      .child(`${ICON[kind] ?? ""} ${label}`)
+    return h_flex().gap(6).items_center().px(10).py(big ? 5 : 3).rounded(999).border_1().border_color(tint(c[kind], "88"))
+      .bg(tint(c[kind], "1f")).text_color(c[kind]).text_size(big ? 15 : 13).font_black()
+      .child(ico(ICON[kind] ?? "circle-dashed", big ? 14 : 12)).child(label)
       .when(Boolean(extra), (e) => e.child(div().text_size(13).font_family(mono()).opacity(0.85).child(extra)));
   }
 
   card(t, color) {
-    return v_flex().gap(6).p(18).rounded(14).border_2().border_color(color ?? t.border).bg(t.surface);
+    return v_flex().gap(6).p(16).rounded(10).border_1().border_color(color ?? t.border).bg(t.surface);
   }
 
   lid(t, c, lid) {
@@ -351,7 +356,7 @@ class Pages {
       .child(div().text_size(12).font_black().text_color(t.muted).child(label))
       .children((lines ?? []).map((l, i) => md(`lid-ba~${id}-${i}`, l)));
     return v_flex().gap(14).mt(10)
-      .child(this.commentable(t, "lid", "the box lid", lid.sentence ?? "", h_flex().pl(20).pr(18).py(16).rounded(12).border_l(6).border_color(c.gear).bg(t.surface)
+      .child(this.commentable(t, "lid", "the box lid", lid.sentence ?? "", h_flex().pl(18).pr(16).py(14).rounded(10).border_l(3).border_color(c.gear).bg(t.surface)
         .child(div().flex_1().min_w(0).line_height(1.4).child(md("lid~", `**${lid.sentence ?? ""}**`, this.narrow ? 18 : 22)))))
       .when(Boolean(lid.before || lid.after), (e) => e.child(this.commentable(t, "lid-ba", "the box lid's before and after",
         `BEFORE: ${(lid.before ?? []).join(" ")}\nAFTER: ${(lid.after ?? []).join(" ")}`,
@@ -389,15 +394,16 @@ class Pages {
       const side = a.row !== b.row && b.row - a.row !== 1;
       const r = route(a, b, width + (30 + (side ? lane++ : 0) * 22) * k, k);
       const color = edge.cut ? c.del : t.muted;
-      let line = r.path(PathBuilder.stroke(2));
+      let line = r.path(PathBuilder.stroke(1.5));
       if (edge.dashed || edge.cut) line = line.dash_array([6, 5]);
       layer.child(div().absolute().inset_0().child(window.paint_path(line.build(), color)));
       if (edge.cut) {
-        layer.child(div().absolute().left(r.e.x - 9).top(r.e.y - (r.dir.y > 0 ? 20 : 0)).text_size(15).font_black().text_color(c.del).child("✕"));
+        layer.child(div().absolute().left(r.e.x - 7).top(r.e.y - 7 - r.dir.y * 8).child(ico("x", 14).text_color(c.del)));
       } else {
-        const { x, y } = r.e, { x: dx, y: dy } = r.dir;
-        const bx = x - dx * 10, by = y - dy * 10;
-        const head = PathBuilder.fill().add_polygon([[x, y], [bx - dy * 6, by + dx * 6], [bx + dy * 6, by - dx * 6]], true).build();
+        // An open chevron (lucide's arrows), stroked as the line is: its tip where the line ends.
+        const { x, y } = r.e, { x: dx, y: dy } = r.dir, L = 7, W = 5;
+        const head = PathBuilder.stroke(1.5).move_to(x - dx * L - dy * W, y - dy * L + dx * W).line_to(x, y)
+          .line_to(x - dx * L + dy * W, y - dy * L - dx * W).build();
         layer.child(div().absolute().inset_0().child(window.paint_path(head, color)));
       }
       if (edge.label) labels.push(h_flex().absolute().left(r.side ? r.mid.x + 6 : r.mid.x - 80).top(r.mid.y - 12).w(160)
@@ -413,13 +419,13 @@ class Pages {
       // A click comments on the box (its threads go under the diagram, nodeThreads).
       const el = `${id}:${key}`, count = this.talk ? threadsOf(this.talk.file, el).length : 0;
       layer.child(v_flex().id(`node-${el}`).absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).justify_center().px(12 * k).rounded(10)
-        .border_2().border_color(c[kind]).bg(tint(c[kind], "22")).when(kind === "del", (e) => e.border_dashed())
+        .border_1().border_color(c[kind]).bg(tint(c[kind], "1f")).when(kind === "del", (e) => e.border_dashed())
         .when(Boolean(this.talk && changes()), (e) => e.cursor_pointer().hover((s) => s.border_color(t.accent)).tooltip("Comment on this box")
           .on_click((_e, cx) => this.openDraft(el, cx)))
         .child(div().w_full().truncate().text_center().text_size(Math.max(11, 15 * k)).font_black().text_color(kind === "old" ? t.muted : t.foreground).child(n.label ?? key))
         .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(Math.max(10, 12.5 * k)).text_color(t.muted).child(n.sub))));
-      if (count) layer.child(div().absolute().left(p.x + BOX_W * k - 16).top(p.y - 10).px(6).rounded(999).bg(t.accent)
-        .text_size(11).font_black().text_color(t.background).child(`💬 ${count}`));
+      if (count) layer.child(h_flex().absolute().left(p.x + BOX_W * k - 22).top(p.y - 10).gap(3).items_center().px(6).rounded(999).bg(t.accent)
+        .text_size(11).font_black().text_color(t.background).child(ico("message-square", 11)).child(String(count)));
     }
     layer.children(labels);
     return h_flex().id(id).w_full().justify_center().p(this.narrow ? 10 : 20).rounded(14).border_1().border_color(t.border).bg(t.surface)
@@ -437,7 +443,8 @@ class Pages {
       .children((subs.cards ?? []).map((m, i) => this.commentable(t, `card-${i}`, `the "${m.name}" sub-assembly card`,
         [["is", m.is], ["studs", m.studs], ["sockets", m.sockets], ["changed", m.changed]].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("\n"),
         this.card(t, c[m.kind ?? "chg"])
-        .child(div().text_size(18).font_black().child(`${ICON[m.kind ?? "chg"]} ${m.name}`))
+        .child(h_flex().gap(8).items_center().child(ico(ICON[m.kind ?? "chg"], 16).text_color(c[m.kind ?? "chg"]))
+          .child(div().text_size(17).font_black().child(m.name)))
         .children([["is", m.is], ["studs", m.studs], ["sockets", m.sockets], ["changed", m.changed]]
           .filter(([, v]) => v).map(([k, v]) => row(k, v, `card-${i}~${k}`))))));
   }
@@ -470,7 +477,7 @@ class Pages {
       .child(v_flex().flex_1().min_w(0).gap(10)
         .child(md(`step-${i}~title`, `**${s.title ?? ""}**`, 19))
         .when(Boolean(s.parts?.length), (e) => e.child(h_flex().flex_wrap().gap(8).items_center().px(12).py(6).rounded(10).bg(t.raised)
-          .child(div().text_size(14).font_black().child("🧰 Parts:"))
+          .child(h_flex().gap(6).items_center().child(ico("blocks", 14).text_color(t.muted)).child(div().text_size(14).font_black().child("Parts")))
           .children(s.parts.map((p) => div().text_size(13).font_family(font).child(p)))))
         .when(Boolean(s.code?.length), (e) => e.child(v_flex().id(`code-${i}`).w_full().p(14).rounded(10).bg(t.chrome).overflow_x_scrollbar()
           .children(s.code.map((l) => {
@@ -480,7 +487,8 @@ class Pages {
               .text_color(k === "del" ? c.del : t.foreground)
               .child(`${k === "new" ? "+" : k === "del" ? "−" : " "} ${l.slice(1) || " "}`);
           }))))
-        .when(Boolean(s.why), (e) => e.child(md(`step-${i}~why`, `💡 ${s.why}`)))
+        .when(Boolean(s.why), (e) => e.child(h_flex().gap(8).items_start().child(ico("lightbulb", 16).mt(4).text_color(c.chg))
+          .child(div().flex_1().min_w(0).child(md(`step-${i}~why`, s.why)))))
         .when(Boolean(s.more), (e) => e.child(this.fold(t, `more-${i}`, "More", () => md(`step-${i}~more`, s.more), cx)))))));
   }
 
@@ -576,7 +584,7 @@ const SAMPLE = {
       edges: [{ from: "a", to: "b", label: "uses" }, { from: "a", to: "c", cut: true }, { from: "b", to: "c", dashed: true }, { from: "b", to: "a" }] },
     cards: [{ name: "A", kind: "new", is: "a module", studs: "`f()`", sockets: "B", changed: "new" }],
   },
-  gears: { diagram: { rows: [["t"], ["m"]], nodes: { t: { label: "👆 click", kind: "gear" }, m: { label: "✨ moves", kind: "gear" } }, edges: [{ from: "t", to: "m" }] }, steps: ["**Trigger**", "**Movement**"] },
+  gears: { diagram: { rows: [["t"], ["m"]], nodes: { t: { label: "click", kind: "gear" }, m: { label: "moves", kind: "gear" } }, edges: [{ from: "t", to: "m" }] }, steps: ["**Trigger**", "**Movement**"] },
   steps: [{ title: "Step", parts: ["a.js"], code: ["+added", "-removed", " same"], why: "because", more: "detail" }],
   bricks: [{ tag: "decision", text: "**Chose** x" }, { tag: "risk", text: "y" }],
   quiz: [{ q: "Why?", a: "Because." }],

@@ -7,7 +7,7 @@
       "command": "tab.new",
       "args": {
         "mod": "build-booklet",
-        "name": "📦 Booklet",
+        "name": "Booklet",
         "props": {}
       },
       "words": "booklet explain changes catch up walkthrough lego"
