@@ -948,14 +948,20 @@ function statusRow(t, term, cx, prefs = null) {
     // A reload's old child is dropped, not released: release() is refused during a render, and right after one the
     // panel's last frame still mounts it ("released and can no longer be mounted"). Only a reload leaves one behind.
     if (st.viewOf !== BookletView) { st.view = null; st.making = false; st.viewOf = BookletView; }
-    if (st.view && st.viewKey !== key) { st.viewKey = key; st.view.set_props(p); }
+    // The host can release the child while the tab isn't shown; set_props or mounting it then throws. Make a new one.
+    try {
+      if (st.view && st.viewKey !== key) { st.view.set_props(p); st.viewKey = key; }
+    } catch (err) {
+      // Any failure (a released or stale handle): rebuild rather than flash the error; logged in case it's something else.
+      if (!/released/.test(err?.message ?? "")) exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} set_props: ${err?.stack ?? err}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
+      st.view = null; st.viewKey = null;
+    }
     if (!st.view && !st.making) {
       st.making = true;
       // A task's body runs at once, inside this render, until its first await; cx.new isn't allowed there.
       cx.spawn(async (cx) => { await null; try { st.view = cx.new(BookletView, p); st.viewKey = key; cx.notify(); } finally { st.making = false; } });
     }
     if (!st.view) return div();
-    // The host can release the child while the tab isn't shown; mounting it then throws. Make a new one.
     try { return v_flex().size_full().min_h(0).child(st.view); } catch (err) {
       if (!/released/.test(err?.message ?? "")) throw err;
       st.view = null; st.viewKey = null;
