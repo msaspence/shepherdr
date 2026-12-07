@@ -280,12 +280,11 @@ class Pages {
   }
 
   // The comment button floating left of a part (place it with left/top): drawn while the pointer last moved over the
-  // part (its curtain's hoverEl), or always, in the accent, once it has threads. Not by hover styles: each hover change
-  // redraws the whole window, and a scroll slides part after part under a still pointer, which made scrolling drop
-  // frames. A mouse move only comes from moving the mouse.
+  // part (its curtain's hoverEl), or always, in the accent, once it has threads. Nothing in the scrolling page has a
+  // hover style, tooltip or pointer cursor: each hover change of one redraws the whole window, and a scroll slides part
+  // after part under a still pointer, which made scrolling drop frames. A mouse move only comes from moving the mouse.
   bubble(t, el, threads, open) {
     return div().id(`cm-bubble-${el}`).absolute().size(BUBBLE).flex().items_center().justify_center().rounded(6)
-      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Comment for the agent")
       .on_click((_e, cx) => { cx.stop_propagation(); open(cx); })
       .child(ico("message-square", 14).text_color(threads > 0 ? t.accent : t.muted));
   }
@@ -460,7 +459,7 @@ class Pages {
       .child(h_flex().flex_wrap().gap(10).children((g.files ?? []).map((f, j) => {
         const chip = this.chip(t, c, f.kind ?? "chg", f.name, { big: f.key, extra: f.add || f.del ? `${f.add ? `+${f.add}` : ""} ${f.del ? `−${f.del}` : ""}`.trim() : null });
         const go = f.kind !== "del" && this.revealer(f.path);
-        return go ? chip.id(`part-${i}-${j}`).cursor_pointer().tooltip(`${f.path}: show in Changes`).hover((x) => x.border_color(t.accent)).on_click(go) : chip;
+        return go ? chip.id(`part-${i}-${j}`).on_click(go) : chip;
       }))))));
   }
 
@@ -558,7 +557,7 @@ class Pages {
   fold(t, key, label, content, cx) {
     const shown = this.open.has(key);
     return v_flex().gap(6)
-      .child(div().id(`fold-${key}`).cursor_pointer().text_size(15).font_black().text_color(t.ansi4)
+      .child(div().id(`fold-${key}`).text_size(15).font_black().text_color(t.ansi4)
         .on_click((_e, cx) => { shown ? this.open.delete(key) : this.open.add(key); cx.notify(); })
         .child(`${shown ? "▾" : "▸"} ${label}`))
       .when(shown, (e) => e.child(content()));
@@ -577,13 +576,12 @@ class Pages {
           .child(h_flex().gap(6).items_center().child(ico("blocks", 14).text_color(t.muted)).child(div().text_size(14).font_black().child("Parts")))
           .children(s.parts.map((p, j) => {
             const go = this.revealer(p), el = div().text_size(13).font_family(font).child(p);
-            return go ? el.id(`step-${i}-part-${j}`).text_color(t.accent).cursor_pointer().tooltip("Show in Changes")
-              .hover((x) => x.underline()).on_click(go) : el;
+            return go ? el.id(`step-${i}-part-${j}`).text_color(t.accent).on_click(go) : el;
           }))))
         .when(Boolean(s.code?.length), (e) => e.child(v_flex().id(`code-${i}`).w_full().p(14).rounded(10).bg(t.chrome).overflow_hidden()
           // Lines wrap rather than scroll sideways: a sideways scroller under the pointer took the page's scroll
           // momentum, so scrolling stuck on every excerpt. The excerpt opens its file (the step's first part) in Changes.
-          .map((x) => { const go = this.revealer(s.parts?.[0]); return go ? x.cursor_pointer().tooltip(`${s.parts[0]}: show in Changes`).on_click(go) : x; })
+          .map((x) => { const go = this.revealer(s.parts?.[0]); return go ? x.on_click(go) : x; })
           .children(s.code.map((l) => {
             const k = l[0] === "+" ? "new" : l[0] === "-" ? "del" : null;
             return div().px(6).rounded(3).text_size(13.5).line_height(1.6).font_family(font)
@@ -614,7 +612,7 @@ class Pages {
       const k = x.kind;
       const key = `${id}-${i}`, open = this.open.has(key);
       return this.commentable(t, key, x.what, x.text ?? "", v_flex().id(`${id}-row-${i}`).gap(8).px(8).py(6).rounded(8)
-        .when(Boolean(x.more), (e) => e.cursor_pointer() // no hover style: see bubble
+        .when(Boolean(x.more), (e) => e // no hover style or pointer cursor: see bubble
           // A press that selected text (a drag, a double click) isn't a toggle. The selection settles as the press
           // ends, maybe after the click, so the toggle waits a moment to see whether one did.
           .on_mouse_down("left", () => { this.downAt = Date.now(); })
@@ -709,8 +707,8 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
       .on_hover((over, cx) => { if (!over && pages.hoverEl) { pages.hoverEl = null; cx.notify(); } }))
     .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
     .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
-      .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { state.file = x.file; cx.notify(); })
+      .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6)
+        .on_click((_e, cx) => { state.file = x.file; cx.notify(); })
         .child(md(`other~${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
     .child(pages.draw(shown.b, t, cx, { narrow: width < 700, fit: width - 32, talk }).flex_none())
     .when(Boolean(view?.mark), (e) => e.child(div().absolute().left(0).w(1).top(view.mark.top).h(view.mark.h)));
