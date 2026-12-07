@@ -73,3 +73,40 @@ export function tokenize(text, lang, open = false) {
   }
   return { tokens, open };
 }
+
+// Within a changed line: pairs each run of removed lines with the added lines after it (the nth with the nth, as side
+// by side does) and, where a pair has a lot in common, sets r.spans on both: [[from, to]] columns of the words that
+// differ, by a word-level LCS. A pair with little in common is a rewrite, so it gets none.
+export function markChanges(rows) {
+  let dels = [], adds = [];
+  const flush = () => {
+    for (let i = 0; i < Math.min(dels.length, adds.length); i++) [dels[i].spans, adds[i].spans] = wordDiff(dels[i].text, adds[i].text);
+    dels = []; adds = [];
+  };
+  for (const r of rows) {
+    if (r.kind === "-") { if (adds.length) flush(); dels.push(r); }
+    else if (r.kind === "+") adds.push(r);
+    else flush();
+  }
+  flush();
+  return rows;
+}
+
+// Two lines -> [oldSpans, newSpans], or [null, null] when under half their length is in common.
+// O(words²) per pair; lines over 400 words are skipped.
+export function wordDiff(a, b) {
+  const wa = a.match(/\w+|\s+|./g) ?? [], wb = b.match(/\w+|\s+|./g) ?? [];
+  const n = wa.length, m = wb.length;
+  if (!n || !m || n > 400 || m > 400) return [null, null];
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = wa[i] === wb[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const sa = [], sb = [], add = (s, c0, c1) => { const last = s[s.length - 1]; if (last && last[1] === c0) last[1] = c1; else s.push([c0, c1]); };
+  let i = 0, j = 0, ca = 0, cb = 0, same = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && wa[i] === wb[j]) { same += wa[i].trim() ? wa[i].length : 0; ca += wa[i++].length; cb += wb[j++].length; }
+    else if (j < m && (i === n || L[i][j + 1] >= L[i + 1][j])) { add(sb, cb, cb += wb[j++].length); }
+    else add(sa, ca, ca += wa[i++].length);
+  }
+  const len = Math.max(a.trim().length, b.trim().length);
+  return !len || same * 2 < len ? [null, null] : [sa, sb];
+}

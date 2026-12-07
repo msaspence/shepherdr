@@ -12,7 +12,7 @@
 // Copies: the panel's 1px loader window; the tab itself is drawn in the panel's render.
 import { View, div, list, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, v_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
-import { langOf, tokenize } from "./syntax.js";
+import { langOf, markChanges, tokenize } from "./syntax.js";
 import { actionHit, cardAction, updateComment, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, reanchor, reanchorUnder,
   formHeights, formHit, formTextProbe, lineSpan, replyComment, resolvedToggle, showResolved, submitComment, toggleShowResolved } from "./comments.js";
 import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
@@ -637,7 +637,7 @@ class Changes {
 
   buildRows() {
     const path = this.diffPath;
-    this.rows = highlight(expandRows(diffRows(this.diffLines), this.diffText, this.revealed.ranges), path && langOf(path));
+    this.rows = markChanges(highlight(expandRows(diffRows(this.diffLines), this.diffText, this.revealed.ranges), path && langOf(path)));
     if (isMarkdown(path)) {
       markTables(markFences(markMeta(this.rows)));
       // Fenced code in its language's colors, each line on its own (a block comment over lines isn't followed).
@@ -981,9 +981,12 @@ class Changes {
       const c0 = i === s0.i ? s0.c : 0, c1 = Math.min(r.text.length, i === e0.i ? e0.c : Infinity);
       return c1 > c0 ? div().absolute().top(0).bottom(0).left(c0 * cw - sx).w((c1 - c0) * cw).bg(t.accent + "40") : null;
     };
+    // The words that changed within a changed line (markChanges), a stronger wash of the line's own color.
+    const spans = (r) => (r.spans ?? []).map(([c0, c1]) => div().absolute().top(0).bottom(0).left(c0 * cw - sx).w((c1 - c0) * cw)
+      .bg((r.kind === "+" ? t.ansi2 : t.ansi1) + "50"));
     const code = (r, i, side = null) => {
       const m = mark(r, i, side); // first, so the text draws over it
-      return (!r.tokens ? div() : h_flex()).flex_1().min_w(0).relative().overflow_hidden().cursor_text().children(m ? [m] : [])
+      return (!r.tokens ? div() : h_flex()).flex_1().min_w(0).relative().overflow_hidden().cursor_text().children([...spans(r), ...(m ? [m] : [])])
         .child(!r.tokens ? div().ml(-sx).whitespace_nowrap().child(r.text)
           : h_flex().flex_none().ml(-sx).children(r.tokens.map(([s, kind]) => div().flex_none().whitespace_nowrap()
             .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s))));
