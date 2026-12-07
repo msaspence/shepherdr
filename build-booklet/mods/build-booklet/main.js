@@ -351,10 +351,12 @@ class Pages {
       bricks: b.bricks?.length && (() => this.bricks(t, c, b.bricks, cx)),
       quiz: b.quiz?.length && (() => this.quiz(t, c, b.quiz, cx)),
     };
+    let first = true; // the first section's rule sits closer to the header
     for (const [key, icon, title] of SECTIONS) {
       if (!parts[key]) continue;
-      body.child(h_flex().mt(narrow ? 28 : 40).pt(14).gap(10).items_center().border_t_1().border_color(t.border)
+      body.child(h_flex().mt(first ? 14 : narrow ? 28 : 40).pt(14).gap(10).items_center().border_t_1().border_color(t.border)
         .child(ico(icon, narrow ? 18 : 20).text_color(t.muted)).child(div().text_size(narrow ? 19 : 22).font_black().child(title)));
+      first = false;
       // A section that throws shows its error in its place: Herdr reports none and drops the rest.
       try { body.child(parts[key]()); } catch (e) {
         if (checking()) throw e; // herdr-app check fails on it
