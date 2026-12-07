@@ -3,7 +3,7 @@
 // build-booklet skill writes it as JSON (see RECIPE.md for the format).
 // props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
 import { View, div, svg, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex, Popup, TextView } from "gpui-base";
+import { h_flex, v_flex, Popup, ScrollHandle, TextView } from "gpui-base";
 import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, theme, watchFolder } from "herdr";
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
@@ -190,6 +190,7 @@ class Pages {
     Object.assign(this.draft, { el, replying, editing, on });
     this.draft.state.set_value(text);
     this.draft.state.focus();
+    this.reveal?.(this.pressBounds);
     cx.notify();
   }
 
@@ -245,8 +246,10 @@ class Pages {
     const bubble = this.bubble(t, el, threads.length, (cx) => this.openDraft(el, cx)).left(-GUTTER).top(0);
     // The selection button sits under where the selection ended (its window position, less the part's, from the press).
     const at = s?.el === el && !mine && s.position && this.origin?.el === el
-      ? { x: Math.max(-GUTTER, (s.position.x - this.origin.x) / this.zoom() - GUTTER - 40), y: (s.position.y - this.origin.y) / this.zoom() + 14 } : null;
-    return v_flex().w_full().gap(4)
+      // centred between where the press began and where the selection ended
+      ? { x: Math.max(60, (((this.origin.px ?? s.position.x) + s.position.x) / 2 - this.origin.x) / this.zoom()) - GUTTER,
+        y: (s.position.y - this.origin.y) / this.zoom() + 14 } : null;
+    return v_flex().id(`cm-block-${el}`).w_full().gap(4).on_mouse_down("left", (ev) => { this.pressBounds = ev.bounds ?? null; })
       .child(v_flex().relative().w_full()
         // Under the curtain until a thread shows it for good.
         .when(!threads.length, (e) => e.child(bubble))
@@ -255,7 +258,7 @@ class Pages {
         .when(threads.length > 0, (e) => e.child(bubble))
         // In a Popup: drawn in a layer above the whole window, as a plain absolute child was under the parts after it.
         .when(Boolean(at), (e) => e.child(Popup.new(`cm-sel-pop-${el}`, div().size(1)).absolute().left(at.x).top(at.y)
-          .anchor("top_left").content(this.selectionPill(t, el)))))
+          .anchor("top_center").content(this.selectionPill(t, el)))))
       .when(s?.el === el && !mine && !at, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
       .when(threads.length > 0 || mine, (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
   }
@@ -278,7 +281,7 @@ class Pages {
       .on_mouse_down("left", (ev) => {
         const lx = ev.local_position?.x ?? -1, ly = ev.local_position?.y ?? 0;
         this.pressX = lx / this.zoom();
-        if (ev.position) press?.({ x: ev.position.x - lx, y: ev.position.y - ly });
+        if (ev.position) press?.({ x: ev.position.x - lx, y: ev.position.y - ly, px: ev.position.x });
       })
       .on_click((_e, cx) => { if (this.pressX >= 0 && this.pressX < GUTTER) { cx.stop_propagation(); open(cx); } });
   }
@@ -288,11 +291,12 @@ class Pages {
   // Under a part with text selected in it: comments on just that text.
   selectionPill(t, el) {
     const s = this.selection;
-    return h_flex().id(`cm-sel-${el}`).gap(6).items_center().px(10).py(4).rounded(999).border_1().border_color(t.accent)
+    // On an opaque backing: the tint alone let the text under it show through.
+    return h_flex().rounded(999).bg(t.chrome).shadow_md().child(h_flex().id(`cm-sel-${el}`).gap(6).items_center().px(10).py(4).rounded(999).border_1().border_color(t.accent)
       .bg(tint(t.accent, "1a")).cursor_pointer().text_size(13).text_color(t.foreground).hover((x) => x.bg(tint(t.accent, "33")))
       .on_mouse_down("left", (_e, cx) => { this.selection = null; this.openDraft(el, cx, { on: s }); })
       .child(ico("message-square", 13).text_color(t.accent))
-      .child(div().font_black().child("Comment"));
+      .child(div().font_black().child("Comment")));
   }
 
   // The threads on a diagram's boxes (and a box's open form), under the diagram: a box's are headed by its label.
@@ -644,59 +648,77 @@ function booklets(ctx) {
     .sort((x, y) => y[1].m - x[1].m).map(([file, e]) => ({ file, b: e.b }));
 }
 
+// The booklet tab's body, a retained child of the panel: the panel redraws whenever any shared value changes (about
+// once a second while an agent works), and rebuilding the whole booklet then made scrolling stutter. It gets new
+// props only when what it shows changes (the panel's render), and owns the scroll, so opening a comment form can
+// scroll the form into view.
+const FORM_H = 190; // about a comment form's height, for scrolling it into view
 class BookletView extends View {
-  init(p) { this.p = p; }
+  init(p) { this.p = p; this.scroll = ScrollHandle.new(); this.mark = null; }
   update(p) { this.p = p; }
-  render(cx) { const { pages, b, t, opts } = this.p; return pages.draw(b, t, cx, opts).flex_none(); }
+  render(cx) { return body(this.p, cx, this); }
 }
 
-// fill: the whole tab body, laid out (padded, scrolled) here, so a wide panel doesn't keep a blank detail column.
+// view: the BookletView drawing it (its scroll and mark); none in herdr-app check.
+function body({ pages, list, state, t, fallback, width }, cx, view = null) {
+  const shown = list.find((x) => x.file === state.file) ?? list[0];
+  const tab = agentTabOf(shown.b, fallback);
+  const talk = tab ? { tab, file: shown.file, title: shown.b.title ?? "Build booklet" } : null;
+  const kids = 2 + (list.length > 1 ? 1 : 0); // the scroll's children before the mark: the reveal's target
+  // A comment form opening under a part (its block's window bounds, from the press) is scrolled into view: an
+  // invisible mark over where it will be, as the scroll's last child, which scroll_to_item reveals.
+  pages.reveal = view && ((bounds) => {
+    if (!bounds || view.top == null) return;
+    const top = (bounds.y + bounds.height - view.top) / pages.zoom() + view.scroll.offset().y;
+    view.mark = { top: Math.max(0, top - 40), h: FORM_H + 40 };
+    view.scroll.scroll_to_item(kids);
+  });
+  return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().pl(BUBBLE + 14).pr(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
+    .when(Boolean(view), (e) => e.track_scroll(view.scroll)
+      // The scroll's top in the window, from each press (seen after the pressed part's own handler); a press drops the mark.
+      .on_mouse_down("left", (ev) => { view.mark = null; if (ev.bounds) view.top = ev.bounds.y; }))
+    .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
+    .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
+      .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { state.file = x.file; cx.notify(); })
+        .child(md(`other~${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
+    .child(pages.draw(shown.b, t, cx, { narrow: width < 700, fit: width - 32, talk }).flex_none())
+    .when(Boolean(view?.mark), (e) => e.child(div().absolute().left(0).w(1).top(view.mark.top).h(view.mark.h)));
+}
+
+// fill: the whole tab body, laid out (padded, scrolled) by the booklet's view, so a wide panel doesn't keep a blank
+// detail column.
 (globalThis.contextPanel ??= {})["build-booklet"] = {
   fill: true,
-  badge: (ctx) => { const n = booklets(ctx).length; return n > 1 ? String(n) : null; },
   render(ctx) {
     const { t, cx } = ctx;
     const list = booklets(ctx);
     if (!list.length) return div().p(16).text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
       .child(cache.at ? "No booklet for this agent yet. Ask it for a build booklet." : "Loading…");
-    const shown = list.find((x) => x.file === ctx.state.file) ?? list[0];
-    const tab = agentTabOf(shown.b, ctx.agent?.tab ?? ctx.tab ?? null);
-    const talk = tab ? { tab, file: shown.file, title: shown.b.title ?? "Build booklet" } : null;
     // instanceof: a reload of this mod leaves the panel holding the old class's object.
     if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
-    const pages = ctx.state.pages;
-    // The booklet is a retained child: the panel redraws whenever any shared value changes (about once a second
-    // while an agent works), and rebuilding the whole booklet then made scrolling stutter. It's given new props
-    // only when what it shows changes: the booklet, the width, the theme, its comments.
-    const p = { pages, b: shown.b, t, opts: { narrow: ctx.width < 700, fit: ctx.width - 32, talk } };
-    const key = JSON.stringify([shown.file, cache.files.get(shown.file)?.m, ctx.width, tab, t.bg, t.text, t.accent,
-      Object.values(threadsAll()).filter((th) => th.file === shown.file), shared(CHAT_QUEUE)?.[tab]?.length ?? 0]);
-    const st = ctx.state;
+    const st = ctx.state, fallback = ctx.agent?.tab ?? ctx.tab ?? null;
+    const p = { pages: st.pages, list, state: st, t, fallback, width: ctx.width };
+    const key = JSON.stringify([list.map((x) => [x.file, cache.files.get(x.file)?.m]), ctx.width, fallback, t.bg, t.text, t.accent,
+      threadsAll(), Object.values(shared(CHAT_QUEUE) ?? {}).map((q) => q.length)]);
+    if (checking()) return body(p, cx);
     // A reload's old child is dropped, not released: release() is refused during a render, and right after one the
     // panel's last frame still mounts it ("released and can no longer be mounted"). Only a reload leaves one behind.
     if (st.viewOf !== BookletView) { st.view = null; st.making = false; st.viewOf = BookletView; }
     if (st.view && st.viewKey !== key) { st.viewKey = key; st.view.set_props(p); }
-    if (!st.view && !st.making && !checking()) {
+    if (!st.view && !st.making) {
       st.making = true;
       // A task's body runs at once, inside this render, until its first await; cx.new isn't allowed there.
       cx.spawn(async (cx) => { await null; try { st.view = cx.new(BookletView, p); st.viewKey = key; cx.notify(); } finally { st.making = false; } });
     }
-    const drawn = st.view ?? (checking() ? pages.draw(shown.b, t, cx, p.opts) : div());
-    return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().pl(BUBBLE + 14).pr(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
-      .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
-      .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
-        .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
-          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { ctx.state.file = x.file; cx.notify(); })
-          .child(md(`other~${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
-      .map((e) => {
-        // The host can release the child while the tab isn't shown; mounting it then throws. Make a new one.
-        try { return e.child(drawn); } catch (err) {
-          if (drawn !== st.view || !/released/.test(err?.message ?? "")) throw err;
-          st.view = null; st.viewKey = null;
-          cx.spawn(async (cx) => { await null; cx.notify(); });
-          return e;
-        }
-      });
+    if (!st.view) return div();
+    // The host can release the child while the tab isn't shown; mounting it then throws. Make a new one.
+    try { return v_flex().size_full().min_h(0).child(st.view); } catch (err) {
+      if (!/released/.test(err?.message ?? "")) throw err;
+      st.view = null; st.viewKey = null;
+      cx.spawn(async (cx) => { await null; cx.notify(); });
+      return div();
+    }
   },
 };
 
