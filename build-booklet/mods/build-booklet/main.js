@@ -190,8 +190,23 @@ class Pages {
     Object.assign(this.draft, { el, replying, editing, on });
     this.draft.state.set_value(text);
     this.draft.state.focus();
-    this.reveal?.(this.pressBounds);
+    if (!this.floating(el)) this.reveal?.(this.pressBounds); // a floating form opens where it's looked at
     cx.notify();
+  }
+
+  // A new comment on a selection or a diagram's box: its form floats by that, not under the whole part.
+  floating(el) {
+    const d = this.draft;
+    return Boolean(d?.el === el && !d.replying && !d.editing && (d.on ? this.floatAt?.el === el : el.includes(":")));
+  }
+
+  // The floating form, in a Popup at `x`/`y` (place it in a relative parent) under its anchor.
+  floatForm(t, ch, el, where, quote, x, y) {
+    const W = Math.min(420, Math.max(260, (this.fit ?? 460) - 40));
+    return Popup.new(`cm-float-${el}`, div().size(1)).absolute().left(x).top(y).anchor("top_center")
+      // The form draws its own frame: this only backs it, so what's under it doesn't show through.
+      .content(v_flex().w(W).rounded(10).bg(t.chrome).shadow_lg().line_height(1.3)
+        .children(this.form(t, ch, el, where, quote, W, false)));
   }
 
   closeDraft(cx) {
@@ -258,7 +273,8 @@ class Pages {
         .when(threads.length > 0, (e) => e.child(bubble))
         // In a Popup: drawn in a layer above the whole window, as a plain absolute child was under the parts after it.
         .when(Boolean(at), (e) => e.child(Popup.new(`cm-sel-pop-${el}`, div().size(1)).absolute().left(at.x).top(at.y)
-          .anchor("top_center").content(this.selectionPill(t, el)))))
+          .anchor("top_center").content(this.selectionPill(t, el, at))))
+        .when(this.floating(el), (e) => e.child(this.floatForm(t, ch, el, where, quote, this.floatAt.x, this.floatAt.y))))
       .when(s?.el === el && !mine && !at, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
       .when(threads.length > 0 || mine, (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
   }
@@ -289,12 +305,13 @@ class Pages {
   zoom() { return Number(settings()?.zoom) || 1; }
 
   // Under a part with text selected in it: comments on just that text.
-  selectionPill(t, el) {
+  // at: where it's drawn, where the form then floats (none: the form goes under the part).
+  selectionPill(t, el, at = null) {
     const s = this.selection;
     // On an opaque backing: the tint alone let the text under it show through.
     return h_flex().rounded(999).bg(t.chrome).shadow_md().child(h_flex().id(`cm-sel-${el}`).gap(6).items_center().px(10).py(4).rounded(999).border_1().border_color(t.accent)
       .bg(tint(t.accent, "1a")).cursor_pointer().text_size(13).text_color(t.foreground).hover((x) => x.bg(tint(t.accent, "33")))
-      .on_mouse_down("left", (_e, cx) => { this.selection = null; this.openDraft(el, cx, { on: s }); })
+      .on_mouse_down("left", (_e, cx) => { this.selection = null; this.floatAt = at && { el, ...at }; this.openDraft(el, cx, { on: s }); })
       .child(ico("message-square", 13).text_color(t.accent))
       .child(div().font_black().child("Comment")));
   }
@@ -305,7 +322,7 @@ class Pages {
     if (!talk || !ch) return div();
     return v_flex().w_full().gap(6).children(Object.entries(d.nodes ?? {}).flatMap(([key, n]) => {
       const el = `${id}:${key}`, threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
-      if (!threads.length && !mine) return [];
+      if (!threads.length && !(mine && !this.floating(el))) return [];
       const label = n.label ?? key;
       return [v_flex().w_full().gap(2)
         .child(h_flex().gap(6).items_center().text_size(13).font_black().text_color(t.muted).child(ico("message-square", 13)).child(label))
@@ -313,21 +330,27 @@ class Pages {
     }));
   }
 
-  threads(t, ch, el, where, quote, threads, mine) {
-    const tab = this.talk.tab, W = this.widths.get(el) ?? 320;
-    const zoom = Number(settings()?.zoom) || 1;
-    const pressed = (e, id, onClick) => e.id(id).on_mouse_down("left", (ev) => { this.pressX = (ev.local_position?.x ?? -1) / zoom; })
-      .on_click((_e, cx) => onClick(cx));
+  // The comment form (W wide): a new thread's, a reply's (`joined` under its card) or an edit's.
+  form(t, ch, el, where, quote, W, joined) {
+    const zoom = this.zoom();
     const sendLabel = this.draft?.editing ? "Save" : this.draft?.replying ? "Reply" : SEND;
-    if (mine) this.draft.send = (text, cx) => this.sendDraft(el, where, quote, text, cx);
-    const form = (joined) => [
+    this.draft.send = (text, cx) => this.sendDraft(el, where, quote, text, cx);
+    return [
       ch.commentForm(t, { input: this.draft.state, w: W, joined }),
-      pressed(div(), `cm-form-${el}`, (cx) => {
+      div().id(`cm-form-${el}`).on_mouse_down("left", (ev) => { this.pressX = (ev.local_position?.x ?? -1) / zoom; }).on_click((_e, cx) => {
         const hit = ch.formHit(this.pressX, W, sendLabel), text = this.draft.state.value().trim();
         if (hit === "cancel") this.closeDraft(cx);
         else if ((hit === "send" || hit === "fix") && text) this.sendDraft(el, where, quote, text, cx, hit === "fix");
       }).child(ch.commentFormButtons(t, { where: joined ? "" : this.draft.on ? `On “${this.draft.on.text.replace(/\s+/g, " ")}”` : `On ${where}`, input: this.draft.state, w: W, send: sendLabel, joined })),
     ];
+  }
+
+  threads(t, ch, el, where, quote, threads, mine) {
+    const tab = this.talk.tab, W = this.widths.get(el) ?? 320;
+    const zoom = Number(settings()?.zoom) || 1;
+    const pressed = (e, id, onClick) => e.id(id).on_mouse_down("left", (ev) => { this.pressX = (ev.local_position?.x ?? -1) / zoom; })
+      .on_click((_e, cx) => onClick(cx));
+    const form = (joined) => this.form(t, ch, el, where, quote, W, joined);
     const items = threads.filter(([id]) => !(mine && this.draft.editing === id)).flatMap(([id, th]) => {
       const c = asComment(id, th, tab), open = mine && this.draft.replying === id;
       const card = pressed(div(), `cm-card-${id}`, (cx) => {
@@ -340,7 +363,7 @@ class Pages {
       }).child(ch.commentCard(t, c, { w: W, open }));
       return open ? [card, ...form(true)] : [card];
     });
-    if (mine && !this.draft.replying) items.push(...form(false));
+    if (mine && !this.draft.replying && !this.floating(el)) items.push(...form(false));
     // The cards' text is the app's font, as in Changes.
     return v_flex().w_full().line_height(1.3).on_size_change((sz, cx) => {
       const w = Math.floor(sz.width / zoom);
@@ -440,6 +463,7 @@ class Pages {
   }
 
   diagram(t, c, d, id) {
+    const name = id === "gears-diagram" ? "gear train diagram" : "sub-assemblies diagram"; // as nodeThreads names it
     // Lanes right of the boxes for the edges routed round them: one each, 22px apart (150: room for a side label).
     const rows = Object.fromEntries(d.rows.flatMap((r, ri) => r.map((n) => [n, ri])));
     const sides = (d.edges ?? []).filter((e) => e.from in rows && e.to in rows && rows[e.from] !== rows[e.to] && rows[e.to] - rows[e.from] !== 1).length;
@@ -491,6 +515,9 @@ class Pages {
       layer.child((talks ? this.curtain(t, `node-${el}`, t.surface, (cx) => this.openDraft(el, cx)) : div().id(`node-${el}`))
         .absolute().left(p.x - BUBBLE - 4).top(p.y).w(BOX_W * k + BUBBLE + 4).h(BOX_H * k).child(box));
       if (talks && count) layer.child(button());
+      // A new comment's form floats under the box (its threads stay under the diagram).
+      if (talks && this.floating(el)) layer.child(this.floatForm(t, changes(), el, `the "${n.label ?? key}" box in the ${name}`,
+        [n.label ?? key, n.sub].filter(Boolean).join(": "), p.x + BOX_W * k / 2, p.y + BOX_H * k + 8));
       if (count) layer.child(h_flex().absolute().left(p.x + BOX_W * k - 22).top(p.y - 10).gap(3).items_center().px(6).rounded(999).bg(t.accent)
         .text_size(11).font_black().text_color(t.background).child(ico("message-square", 11)).child(String(count)));
     }
@@ -669,13 +696,14 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
   // invisible mark over where it will be, as the scroll's last child, which scroll_to_item reveals.
   pages.reveal = view && ((bounds) => {
     if (!bounds || view.top == null) return;
-    const top = (bounds.y + bounds.height - view.top) / pages.zoom() + view.scroll.offset().y;
+    // view.top is the content's top (its bounds move with the scroll), so this is already a content position.
+    const top = (bounds.y + bounds.height - view.top) / pages.zoom();
     view.mark = { top: Math.max(0, top - 40), h: FORM_H + 40 };
     view.scroll.scroll_to_item(kids);
   });
   return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().pl(BUBBLE + 14).pr(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
     .when(Boolean(view), (e) => e.track_scroll(view.scroll)
-      // The scroll's top in the window, from each press (seen after the pressed part's own handler); a press drops the mark.
+      // The content's top in the window (it moves with the scroll), from each press (seen after the pressed part's own handler); a press drops the mark.
       .on_mouse_down("left", (ev) => { view.mark = null; if (ev.bounds) view.top = ev.bounds.y; }))
     .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
     .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
