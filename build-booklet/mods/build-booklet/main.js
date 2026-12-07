@@ -277,7 +277,7 @@ class Pages {
           .anchor("top_center").content(this.selectionPill(t, el, at))))
         .when(this.floating(el), (e) => e.child(this.floatForm(t, ch, el, where, quote, this.floatAt.x, this.floatAt.y))))
       .when(s?.el === el && !mine && !at, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
-      .when(threads.length > 0 || mine, (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
+      .when(threads.length > 0 || (mine && !this.floating(el)), (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
   }
 
   // The comment button floating left of a part (place it with left/top). Before the part has threads it's drawn
