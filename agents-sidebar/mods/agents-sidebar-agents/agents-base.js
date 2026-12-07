@@ -468,6 +468,8 @@ export default class Agents extends View {
           .cursor_pointer()
           .when(selected(a), (el) => el.bg(t.selected))
           .when(!selected(a), (el) => el.hover((s) => (sidebarIdle() ? s.bg(t.hover) : s)))
+          .on_hover((on) => on ? setShared("agents-sidebar.hovered-agent", a.address)
+            : shared("agents-sidebar.hovered-agent") === a.address && setShared("agents-sidebar.hovered-agent", null))
           .on_click(() => focusAgent(a))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -493,6 +495,9 @@ export default class Agents extends View {
         .on_hover((on, cx) => {
           if (on) this.hovered = a.address;
           else if (this.hovered === a.address) this.hovered = null;
+          // The project board lights this agent's task card.
+          if (on) setShared("agents-sidebar.hovered-agent", a.address);
+          else if (shared("agents-sidebar.hovered-agent") === a.address) setShared("agents-sidebar.hovered-agent", null);
           cx.notify();
         })
         .on_click((e, cx) => {
