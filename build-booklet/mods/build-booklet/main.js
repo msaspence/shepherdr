@@ -19,6 +19,12 @@ const SECTIONS = [["lid", "package", "Box lid"], ["parts", "blocks", "Parts list
 
 const colors = (t) => ({ new: t.ansi2, chg: t.ansi3, del: t.ansi1, old: t.muted, gear: t.ansi4 });
 const tint = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + a : c);
+// Text with its +adds green and −dels red, wherever line counts appear (the meta line, the file chips).
+function counts(t, text, size) {
+  return h_flex().flex_wrap().items_baseline().gap_x(size * 0.3).text_size(size).text_color(t.muted)
+    .children(String(text ?? "").split(/\s+/).filter(Boolean).map((w) => div().child(w)
+      .when(/^\+\d/.test(w), (e) => e.font_family(mono()).text_color(t.ansi2)).when(/^[−-]\d/.test(w), (e) => e.font_family(mono()).text_color(t.ansi1))));
+}
 // A booklet's inline text (Markdown: **bold**, `code`, paragraphs), selectable. A TextView, the only text that reports
 // a selection: it draws **bold** (in the app's UI font: it takes no font_family). `id` is "<part key>~<field>": a
 // selection in it can be commented on as that part's (Pages.commentable), and the selections commented on stay
@@ -167,7 +173,6 @@ class Pages {
     this.open = new Set();
     this.draft = null; // the open form: { el, replying (thread id), editing (thread id), state, send }
     this.widths = new Map(); // a part's key -> its threads' width, measured (the card and its hits need it)
-    this.hover = null; // the hovered part's key
     this.pressX = -1; // the last press on a card or form, from its left
     this.selection = null; // the settled selection: { md (its TextView's id), el (its part), text, range }
   }
@@ -232,15 +237,16 @@ class Pages {
     const talk = this.talk, ch = changes();
     if (!talk || !ch) return content;
     const threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
-    // Clickable hovered or not: the icon shows on hover (or while it has threads), the click works either way.
+    // The icon shows while the part is hovered (or has threads) by colour alone: the row's hover style colours it
+    // (text colour reaches children) and the part keeps its own. No hover state, so no render as the pointer moves:
+    // re-rendering on every part the pointer crossed made scrolling stick.
     const bubble = div().id(`cm-bubble-${el}`).size(GUTTER - 6).mt(4).flex_none().flex().items_center().justify_center().rounded(5)
-      .cursor_pointer().text_color(threads.length ? t.accent : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .cursor_pointer().when(threads.length > 0, (e) => e.text_color(t.accent)).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Comment for the agent").on_click((_e, cx) => { cx.stop_propagation(); this.openDraft(el, cx); })
-      .when(this.hover === el || threads.length > 0, (e) => e.child(ico("message-square", 14)));
+      .child(ico("message-square", 14));
     return v_flex().w_full().gap(4)
-      .child(h_flex().id(`cm-${el}`).w_full().gap(6).items_start()
-        .on_hover((h, cx) => { if (h) this.hover = el; else if (this.hover === el) this.hover = null; cx.notify(); })
-        .child(bubble).child(div().flex_1().min_w(0).child(content)))
+      .child(h_flex().id(`cm-${el}`).w_full().gap(6).items_start().text_color(tint(t.muted, "00")).hover((s) => s.text_color(t.muted))
+        .child(bubble).child(div().flex_1().min_w(0).text_color(t.foreground).child(content)))
       .when(this.selection?.el === el && !mine, (e) => e.child(h_flex().pl(GUTTER).child(this.selectionPill(t, el))))
       .when(threads.length > 0 || mine, (e) => e.child(div().pl(GUTTER).child(this.threads(t, ch, el, where, quote, threads, mine))));
   }
@@ -326,9 +332,9 @@ class Pages {
     const c = colors(t);
     const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
       .child(h_flex().gap(10).items_center().child(ico("package", narrow ? 20 : 26).text_color(t.muted))
-        .child(div().flex_1().min_w(0).text_size(narrow ? 22 : 28).font_black().line_height(1.25).child(b.title ?? "Build booklet")))
-      .child(div().text_size(14).text_color(t.muted).child([b.meta, b.minutes && `~${b.minutes} min read`].filter(Boolean).join(" · ")))
-      .child(h_flex().flex_wrap().gap(8).mt(12).children(KEY.map(([k, label]) => this.chip(t, c, k, label))));
+        .child(div().flex_1().min_w(0).text_size(narrow ? 22 : 28).font_black().line_height(1.15).child(b.title ?? "Build booklet")))
+      .child(counts(t, [b.meta, b.minutes && `~${b.minutes} min read`].filter(Boolean).join(" · "), 14).mt(-4))
+      .child(h_flex().flex_wrap().gap(6).mt(8).children(KEY.map(([k, label]) => this.chip(t, c, k, label, { small: true }))));
     if (error) body.child(div().text_size(14).text_color(t.ansi1).child(error));
     const parts = {
       lid: b.lid && (() => this.lid(t, c, b.lid)),
@@ -336,7 +342,7 @@ class Pages {
       subs: b.subs && (() => this.subs(t, c, b.subs)),
       gears: b.gears && (() => this.gears(t, c, b.gears)),
       steps: b.steps?.length && (() => this.steps(t, c, b.steps, cx)),
-      bricks: b.bricks?.length && (() => this.bricks(t, c, b.bricks)),
+      bricks: b.bricks?.length && (() => this.bricks(t, c, b.bricks, cx)),
       quiz: b.quiz?.length && (() => this.quiz(t, c, b.quiz, cx)),
     };
     for (const [key, icon, title] of SECTIONS) {
@@ -352,11 +358,12 @@ class Pages {
     return body;
   }
 
-  chip(t, c, kind, label, { big = false, extra = null } = {}) {
-    return h_flex().gap(6).items_center().px(10).py(big ? 5 : 3).rounded(999).border_1().border_color(tint(c[kind], "88"))
-      .bg(tint(c[kind], "1f")).text_color(c[kind]).text_size(big ? 15 : 13).font_black()
-      .child(ico(ICON[kind] ?? "circle-dashed", big ? 14 : 12)).child(label)
-      .when(Boolean(extra), (e) => e.child(div().text_size(13).font_family(mono()).opacity(0.85).child(extra)));
+  // `small`: the header's colour key.
+  chip(t, c, kind, label, { big = false, small = false, extra = null } = {}) {
+    return h_flex().gap(small ? 4 : 6).items_center().px(small ? 7 : 10).py(big ? 5 : small ? 1 : 3).rounded(999).border_1().border_color(tint(c[kind], "88"))
+      .bg(tint(c[kind], "1f")).text_color(c[kind]).text_size(big ? 15 : small ? 11 : 13).font_black()
+      .child(ico(ICON[kind] ?? "circle-dashed", big ? 14 : small ? 10 : 12)).child(label)
+      .when(Boolean(extra), (e) => e.child(counts(t, extra, 12)));
   }
 
   card(t, color) {
@@ -386,7 +393,7 @@ class Pages {
       `${g.group}: ${(g.files ?? []).map((f) => f.name).join(", ")}`, v_flex().gap(8)
       .child(div().text_size(17).font_black().child(g.group))
       .child(h_flex().flex_wrap().gap(10).children((g.files ?? []).map((f, j) => {
-        const chip = this.chip(t, c, f.kind ?? "chg", f.name, { big: f.key, extra: [f.add && `+${f.add}`, f.del && `−${f.del}`].filter(Boolean).join(" ") || null });
+        const chip = this.chip(t, c, f.kind ?? "chg", f.name, { big: f.key, extra: f.add || f.del ? `${f.add ? `+${f.add}` : ""} ${f.del ? `−${f.del}` : ""}`.trim() : null });
         const go = f.kind !== "del" && this.revealer(f.path);
         return go ? chip.id(`part-${i}-${j}`).cursor_pointer().tooltip(`${f.path}: show in Changes`).hover((x) => x.border_color(t.accent)).on_click(go) : chip;
       }))))));
@@ -515,12 +522,14 @@ class Pages {
         .when(Boolean(s.more), (e) => e.child(this.fold(t, `more-${i}`, "More", () => md(`step-${i}~more`, s.more), cx)))))));
   }
 
-  bricks(t, c, bricks) {
+  bricks(t, c, bricks, cx) {
     return v_flex().gap(12).mt(10).children(bricks.map((x, i) => {
       const k = TAG[x.tag] ?? "old";
       return this.commentable(t, `brick-${i}`, `the ${x.tag ?? ""} loose brick`, x.text ?? "", h_flex().gap(12).items_start()
         .child(div().w(92).flex_none().py(2).rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_center().text_size(13).font_black().child(x.tag ?? ""))
-        .child(div().flex_1().min_w(0).child(md(`brick-${i}~`, x.text))));
+        .child(v_flex().flex_1().min_w(0).gap(4).child(md(`brick-${i}~`, x.text))
+          // `more`: the brick in plain words, folded: what it is, why it matters, what to do.
+          .when(Boolean(x.more), (e) => e.child(this.fold(t, `brick-${i}`, "Explain", () => md(`brick-${i}~more`, x.more, 15), cx)))));
     }));
   }
 

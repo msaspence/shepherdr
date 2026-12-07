@@ -57,7 +57,8 @@ its icon:
 4. **Gear train** (cog): a diagram of the runtime flow, then numbered blue gears, one line each.
 5. **Build steps** (hammer): a numbered circle (as the gear train's), a title, a Parts bar, a diff excerpt (added lines green, removed red),
    a why line (lightbulb), and a **More** fold.
-6. **Loose bricks** (triangle-alert): tagged lines: decision (blue), risk (red), untested (amber), todo (grey).
+6. **Loose bricks** (triangle-alert): tagged lines: decision (blue), risk (red), untested (amber), todo (grey);
+   each with an **Explain** fold (`more`): the brick in plain words.
 7. **Check your build** (circle-check): question cards with an **Answer** fold.
 
 Body text is Markdown (`**bold**`, `` `code` ``, blank-line paragraphs) in a selectable `TextView`, the only
@@ -80,13 +81,15 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
   "subs": { "diagram": D, "cards": [{ "name": "…", "kind": "chg", "is": "…", "studs": "…", "sockets": "…", "changed": "…" }] },
   "gears": { "diagram": D, "steps": ["…"] },
   "steps": [{ "title": "…", "parts": ["src/main.js:120"], "code": ["+added", "-removed", " same"], "why": "…", "more": "…" }],
-  "bricks": [{ "tag": "decision|risk|untested|todo", "text": "…" }],
+  "bricks": [{ "tag": "decision|risk|untested|todo", "text": "…", "more": "…" }],
   "quiz": [{ "q": "…", "a": "…" }]
 }
 ```
 
 `D` is `{ "rows": [["a"], ["b", "c"]], "nodes": { "a": { "label": "…", "sub": "…", "kind": "new|chg|del|old|gear" } },
 "edges": [{ "from": "a", "to": "b", "label": "…", "dashed": true, "cut": true }] }`. Any section can be left out.
+
+Line counts (`+adds`, `−dels`) are green and red wherever they show: the meta line and the file chips.
 
 ## Herdr quirks it works around
 
@@ -98,3 +101,6 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
   but quits the whole app when drawn. Check scale maths in the real window.
 - A failed import (`TextView` from `gpui-kit` rather than `gpui-base`) leaves the old module running, with
   no error in `herdr-app status`. Run `herdr-app check` after every edit.
+- A hover handler that re-renders (`on_hover` + `cx.notify()`) on every part makes scrolling stick: each part
+  the content slides under the pointer re-renders the page. The comment bubble shows by colour instead: the
+  part's row has a `.hover()` text colour, which reaches the bubble's icon, and the part keeps its own.
