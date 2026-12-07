@@ -2,6 +2,18 @@
   "place": "none",
   "title": "Build Booklet",
   "palette": [
-    { "title": "Build Booklet: open the newest", "command": "tab.new", "args": { "mod": "build-booklet", "name": "📦 Booklet", "props": {} }, "words": "booklet explain changes catch up walkthrough lego" }
-  ]
+    {
+      "title": "Build Booklet: open the newest",
+      "command": "tab.new",
+      "args": {
+        "mod": "build-booklet",
+        "name": "📦 Booklet",
+        "props": {}
+      },
+      "words": "booklet explain changes catch up walkthrough lego"
+    }
+  ],
+  "context-panel": {
+    "title": "Booklet"
+  }
 }

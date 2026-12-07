@@ -13,6 +13,11 @@ redraws whenever the file changes.
   `herdr-app do tab.new '{"mod":"build-booklet","name":"📦 Login fix","props":{"file":"/Users/me/build-booklets/x.json"}}'`.
 - With no `file`: the newest `.json` in `~/build-booklets`. The palette's **Build Booklet: open the newest**
   does this.
+- In the context panel: a **Booklet** tab shows the newest booklet whose `cwd` is the selected agent's folder
+  (or a folder above it), with **Open in tab ↗** and a fold listing the others (the tab's badge counts them
+  when there's more than one). It scans `~/build-booklets` at most every 4s, rereading only changed files.
+  It's a `fill` tab: it pads and scrolls itself, so a wide panel gives it the whole width, not a list
+  beside a blank detail column. Diagrams scale down (to 0.55 at most) to fit it.
 
 ## The page
 
@@ -43,7 +48,7 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
 
 ```json
 {
-  "title": "…", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
+  "title": "…", "cwd": "/abs/path/the/agent/worked/in", "meta": "commit abc123 · 4 files · +42 −36", "minutes": 4,
   "lid": { "sentence": "…", "before": ["…"], "after": ["…"], "bullets": [{ "k": "You can now", "v": "…" }] },
   "parts": [{ "group": "…", "files": [{ "name": "main.js", "kind": "chg", "add": 26, "del": 25, "key": true }] }],
   "subs": { "diagram": D, "cards": [{ "name": "…", "kind": "chg", "is": "…", "studs": "…", "sockets": "…", "changed": "…" }] },
@@ -63,3 +68,5 @@ diagram in its own lane, and comes in through the gap beside its target's, so it
 - Herdr's Geist UI font has no bold face, so `font_bold` changes nothing; and in Atkinson Hyperlegible
   `font_bold` (700) picks Regular. Bold is `font_black` (900).
 - A scrolling `v_flex` squeezes its children to its height unless they're `flex_none`.
+- A NaN size or text size (here a `k` shadowed by a node's kind, so `210 * "chg"`) passes `herdr-app check`
+  but quits the whole app when drawn. Check scale maths in the real window.

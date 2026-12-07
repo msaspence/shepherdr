@@ -4,7 +4,7 @@
 // props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
 import { View, div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, exec, home, props, readTextFile, settings, theme, watchFolder } from "herdr";
+import { checking, exec, home, props, readTextFile, run, settings, theme, watchFolder } from "herdr";
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
 // Herdr's Geist UI font draws at the normal weight here.
@@ -46,25 +46,27 @@ function md(_id, text, size = 16) {
 }
 
 // Rows of boxes, each row centred; a box's top-left, by node id.
-function layout(d) {
-  const span = (n) => n * (BOX_W + COL_GAP) - COL_GAP;
+function layout(d, k = 1) {
+  const [BW, BH, CG, RG] = [BOX_W * k, BOX_H * k, COL_GAP * k, ROW_GAP * k];
+  const span = (n) => n * (BW + CG) - CG;
   const width = span(Math.max(1, ...d.rows.map((r) => r.length)));
   const pos = {};
   d.rows.forEach((row, ri) => row.forEach((id, ci) => {
-    pos[id] = { x: (width - span(row.length)) / 2 + ci * (BOX_W + COL_GAP), y: ri * (BOX_H + ROW_GAP), row: ri };
+    pos[id] = { x: (width - span(row.length)) / 2 + ci * (BW + CG), y: ri * (BH + RG), row: ri };
   }));
-  return { pos, width, height: d.rows.length * (BOX_H + ROW_GAP) - ROW_GAP };
+  return { pos, width, height: d.rows.length * (BH + RG) - RG };
 }
 
 // An edge's line: a curve down to the next row or sideways within one. One that goes up, or skips a row, would cut
 // through the boxes between, so it leaves its box through the gap beside its row (above if it goes up), runs round
 // the right of the diagram in its own lane (`lane` x), and comes in through the gap beside the target's row.
 // `path(stroke)`: the line on a PathBuilder; its end and direction there (for the arrowhead); its middle (the label).
-function route(a, b, lane) {
+function route(a, b, lane, k = 1) {
+  const [bw, bh] = [BOX_W * k, BOX_H * k];
   if (a.row !== b.row && b.row - a.row !== 1) {
-    const up = b.row < a.row, gap = 18, x0 = a.x + BOX_W * 0.8, x1 = b.x + BOX_W * 0.8;
-    const sy = up ? a.y : a.y + BOX_H, gy0 = up ? a.y - gap : a.y + BOX_H + gap;
-    const ey = up ? b.y + BOX_H : b.y, gy1 = up ? b.y + BOX_H + gap : b.y - gap;
+    const up = b.row < a.row, gap = 18 * k, x0 = a.x + bw * 0.8, x1 = b.x + bw * 0.8;
+    const sy = up ? a.y : a.y + bh, gy0 = up ? a.y - gap : a.y + bh + gap;
+    const ey = up ? b.y + bh : b.y, gy1 = up ? b.y + bh + gap : b.y - gap;
     return { e: { x: x1, y: ey }, dir: { x: 0, y: up ? -1 : 1 }, mid: { x: lane, y: (gy0 + gy1) / 2 }, side: true,
       path: (pb) => pb.move_to(x0, sy).line_to(x0, gy0).line_to(lane, gy0).line_to(lane, gy1).line_to(x1, gy1).line_to(x1, ey) };
   }
@@ -72,11 +74,11 @@ function route(a, b, lane) {
   const horiz = a.row === b.row;
   if (horiz) {
     const ltr = a.x < b.x;
-    s = { x: ltr ? a.x + BOX_W : a.x, y: a.y + BOX_H / 2 };
-    e = { x: ltr ? b.x : b.x + BOX_W, y: b.y + BOX_H / 2 };
+    s = { x: ltr ? a.x + bw : a.x, y: a.y + bh / 2 };
+    e = { x: ltr ? b.x : b.x + bw, y: b.y + bh / 2 };
   } else {
-    s = { x: a.x + BOX_W / 2, y: a.y + BOX_H };
-    e = { x: b.x + BOX_W / 2, y: b.y };
+    s = { x: a.x + bw / 2, y: a.y + bh };
+    e = { x: b.x + bw / 2, y: b.y };
   }
   const c1 = horiz ? { x: (s.x + e.x) / 2, y: s.y } : { x: s.x, y: (s.y + e.y) / 2 };
   const c2 = horiz ? { x: (s.x + e.x) / 2, y: e.y } : { x: e.x, y: (s.y + e.y) / 2 };
@@ -87,9 +89,11 @@ function route(a, b, lane) {
 
 export default class BuildBooklet extends View {
   init(_props, cx) {
+    // The context panel's loader copy (props["context-panel"]): its module code has registered the tab; it draws nothing.
+    if (props()?.["context-panel"]) return (this.loader = true);
     this.booklet = null;
     this.error = null;
-    this.open = new Set(); // the More and Answer folds opened
+    this.pages = new Pages();
     if (checking() && !props()?.file) { this.booklet = SAMPLE; return; }
     cx.spawn(async (cx) => {
       this.file = props()?.file ?? await newest();
@@ -111,17 +115,30 @@ export default class BuildBooklet extends View {
   }
 
   render(cx) {
+    if (this.loader) return div();
     const t = theme();
     const page = v_flex().id("root").size_full().font_family(FONT).line_height(1.55).bg(t.background).text_color(t.foreground).overflow_y_scrollbar();
     const b = this.booklet;
     if (!b) return page.child(div().p(32).text_size(16).text_color(this.error ? t.ansi1 : t.muted).child(this.error ?? "Loading…"));
-    const c = colors(t);
     // flex_none: its full height, scrolled, rather than squeezed into the pane's.
-    const body = v_flex().flex_none().w_full().max_w(900).mx_auto().px(32).pt(28).pb(96).gap(6)
-      .child(div().text_size(30).font_black().line_height(1.25).child(`📦 ${b.title ?? "Build booklet"}`))
+    return page.child(this.pages.draw(b, t, cx, { error: this.error }).flex_none().max_w(900).mx_auto().px(32).pt(28).pb(96));
+  }
+}
+
+// A booklet's page, drawn for the tab (wide) or the context panel (`narrow`: its sections stacked, diagrams scaled to
+// `fit` px). One per view that shows booklets: it keeps which folds are open.
+class Pages {
+  constructor() { this.open = new Set(); }
+
+  draw(b, t, cx, { error = null, narrow = false, fit = null } = {}) {
+    this.narrow = narrow;
+    this.fit = fit;
+    const c = colors(t);
+    const body = v_flex().w_full().font_family(FONT).line_height(1.55).gap(6)
+      .child(div().text_size(narrow ? 22 : 30).font_black().line_height(1.25).child(`📦 ${b.title ?? "Build booklet"}`))
       .child(div().text_size(14).text_color(t.muted).child([b.meta, b.minutes && `~${b.minutes} min read`].filter(Boolean).join(" · ")))
       .child(h_flex().flex_wrap().gap(8).mt(12).children(KEY.map(([k, label]) => this.chip(t, c, k, label))));
-    if (this.error) body.child(div().text_size(14).text_color(t.ansi1).child(this.error));
+    if (error) body.child(div().text_size(14).text_color(t.ansi1).child(error));
     const parts = {
       lid: b.lid && (() => this.lid(t, c, b.lid)),
       parts: b.parts?.length && (() => this.parts(t, c, b.parts)),
@@ -133,11 +150,14 @@ export default class BuildBooklet extends View {
     };
     for (const [key, icon, title] of SECTIONS) {
       if (!parts[key]) continue;
-      body.child(div().mt(44).pt(14).border_t_2().border_color(t.border).text_size(24).font_black().child(`${icon}  ${title}`));
+      body.child(div().mt(narrow ? 28 : 44).pt(14).border_t_2().border_color(t.border).text_size(narrow ? 20 : 24).font_black().child(`${icon}  ${title}`));
       // A section that throws shows its error in its place: Herdr reports none and drops the rest.
-      try { body.child(parts[key]()); } catch (e) { body.child(div().text_size(14).text_color(t.ansi1).child(`${key}: ${e?.stack ?? e}`)); }
+      try { body.child(parts[key]()); } catch (e) {
+        if (checking()) throw e; // herdr-app check fails on it
+        body.child(div().text_size(14).text_color(t.ansi1).child(`${key}: ${e?.stack ?? e}`));
+      }
     }
-    return page.child(body);
+    return body;
   }
 
   chip(t, c, kind, label, { big = false, extra = null } = {}) {
@@ -157,10 +177,10 @@ export default class BuildBooklet extends View {
       .children((lines ?? []).map((l, i) => md(`${id}-${i}`, l)));
     return v_flex().gap(14).mt(10)
       .child(h_flex().pl(20).pr(18).py(16).rounded(12).border_l(6).border_color(c.gear).bg(t.surface)
-        .child(div().flex_1().min_w(0).text_size(22).font_black().line_height(1.4).child(lid.sentence ?? "")))
-      .when(Boolean(lid.before || lid.after), (e) => e.child(h_flex().gap(14).items_center()
+        .child(div().flex_1().min_w(0).text_size(this.narrow ? 18 : 22).font_black().line_height(1.4).child(lid.sentence ?? "")))
+      .when(Boolean(lid.before || lid.after), (e) => e.child((this.narrow ? v_flex().items_stretch() : h_flex().items_center()).gap(this.narrow ? 6 : 14)
         .child(side("del", "BEFORE", lid.before, "before"))
-        .child(div().text_size(28).text_color(t.muted).child("→"))
+        .child(div().text_size(28).text_color(t.muted).text_center().child(this.narrow ? "↓" : "→"))
         .child(side("new", "AFTER", lid.after, "after"))))
       .children((lid.bullets ?? []).map((x, i) => h_flex().gap(8).items_start()
         .child(div().text_size(16).text_color(t.muted).child("•"))
@@ -175,17 +195,21 @@ export default class BuildBooklet extends View {
   }
 
   diagram(t, c, d, id) {
-    const { pos, width, height } = layout(d);
-    // Lanes right of the boxes for the edges routed round them: one each, 22px apart.
-    const sides = (d.edges ?? []).filter((e) => pos[e.from] && pos[e.to] && pos[e.from].row !== pos[e.to].row && pos[e.to].row - pos[e.from].row !== 1).length;
-    const layer = div().relative().w(width + (sides ? 30 + sides * 22 + 150 : 0)).h(height).flex_none(); // 150: a side label
+    // Lanes right of the boxes for the edges routed round them: one each, 22px apart (150: room for a side label).
+    const rows = Object.fromEntries(d.rows.flatMap((r, ri) => r.map((n) => [n, ri])));
+    const sides = (d.edges ?? []).filter((e) => e.from in rows && e.to in rows && rows[e.from] !== rows[e.to] && rows[e.to] - rows[e.from] !== 1).length;
+    const extra = (k) => (sides ? (30 + sides * 22) * k + 150 : 0);
+    // Scaled down (not below 0.55) to fit the panel; past that it scrolls sideways.
+    const k = this.fit ? Math.max(0.55, Math.min(1, (this.fit - 40 - extra(0)) / (layout(d).width + extra(1) - extra(0)))) : 1;
+    const { pos, width, height } = layout(d, k);
+    const layer = div().relative().w(width + extra(k)).h(height).flex_none();
     let lane = 0;
     const labels = []; // drawn over the boxes
     for (const edge of d.edges ?? []) {
       const a = pos[edge.from], b = pos[edge.to];
       if (!a || !b) continue;
       const side = a.row !== b.row && b.row - a.row !== 1;
-      const r = route(a, b, width + 30 + (side ? lane++ : 0) * 22);
+      const r = route(a, b, width + (30 + (side ? lane++ : 0) * 22) * k, k);
       const color = edge.cut ? c.del : t.muted;
       let line = r.path(PathBuilder.stroke(2));
       if (edge.dashed || edge.cut) line = line.dash_array([6, 5]);
@@ -205,16 +229,16 @@ export default class BuildBooklet extends View {
     for (const [key, n] of Object.entries(d.nodes ?? {})) {
       const p = pos[key];
       if (!p) continue;
-      const k = n.kind ?? "old";
+      const kind = n.kind ?? "old";
       // Over a plain surface, so the tint is opaque: lines behind a box don't show through it.
-      layer.child(div().absolute().left(p.x).top(p.y).w(BOX_W).h(BOX_H).rounded(10).bg(t.surface));
-      layer.child(v_flex().absolute().left(p.x).top(p.y).w(BOX_W).h(BOX_H).justify_center().px(12).rounded(10)
-        .border_2().border_color(c[k]).bg(tint(c[k], "22")).when(k === "del", (e) => e.border_dashed())
-        .child(div().w_full().truncate().text_center().text_size(15).font_black().text_color(k === "old" ? t.muted : t.foreground).child(n.label ?? key))
-        .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(12.5).text_color(t.muted).child(n.sub))));
+      layer.child(div().absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).rounded(10).bg(t.surface));
+      layer.child(v_flex().absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).justify_center().px(12 * k).rounded(10)
+        .border_2().border_color(c[kind]).bg(tint(c[kind], "22")).when(kind === "del", (e) => e.border_dashed())
+        .child(div().w_full().truncate().text_center().text_size(Math.max(11, 15 * k)).font_black().text_color(kind === "old" ? t.muted : t.foreground).child(n.label ?? key))
+        .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(Math.max(10, 12.5 * k)).text_color(t.muted).child(n.sub))));
     }
     layer.children(labels);
-    return h_flex().id(id).w_full().justify_center().p(20).rounded(14).border_1().border_color(t.border).bg(t.surface)
+    return h_flex().id(id).w_full().justify_center().p(this.narrow ? 10 : 20).rounded(14).border_1().border_color(t.border).bg(t.surface)
       .overflow_x_scrollbar().child(layer);
   }
 
@@ -250,8 +274,8 @@ export default class BuildBooklet extends View {
 
   steps(t, c, steps, cx) {
     const font = mono();
-    return v_flex().gap(30).mt(10).children(steps.map((s, i) => h_flex().gap(18).items_start()
-      .child(div().w(48).flex_none().text_size(40).font_black().text_color(c.gear).line_height(1.1).child(String(i + 1)))
+    return v_flex().gap(30).mt(10).children(steps.map((s, i) => h_flex().gap(this.narrow ? 10 : 18).items_start()
+      .child(div().w(this.narrow ? 30 : 48).flex_none().text_size(this.narrow ? 28 : 40).font_black().text_color(c.gear).line_height(1.1).child(String(i + 1)))
       .child(v_flex().flex_1().min_w(0).gap(10)
         .child(div().text_size(19).font_black().child(s.title ?? ""))
         .when(Boolean(s.parts?.length), (e) => e.child(h_flex().flex_wrap().gap(8).items_center().px(12).py(6).rounded(10).bg(t.raised)
@@ -284,6 +308,65 @@ export default class BuildBooklet extends View {
       .child(this.fold(t, `a-${i}`, "Answer", () => md(`a-${i}`, x.a), cx))));
   }
 }
+
+// ---- The context panel's Booklet tab (agents-sidebar-context-panel) ----
+// The booklets for the agent's folder (a booklet's `cwd` is the folder, or one above it), newest first: the newest
+// drawn, the others listed to pick from, and Open in tab. Every booklet's JSON is read once and again when its
+// file changes (by mtime), at most every POLL; shared by every panel.
+const POLL = 4000;
+const cache = { at: 0, busy: false, files: new Map() }; // file -> { m, b } (b null: unreadable)
+function booklets(ctx) {
+  if (!cache.busy && !checking() && Date.now() - cache.at > POLL) {
+    cache.busy = true;
+    ctx.cx.spawn(async (cx) => {
+      try {
+        const r = await exec("/bin/sh", ["-c", 'cd "$1" 2>/dev/null && stat -f "%m	%N" *.json 2>/dev/null', "_", `${home()}/build-booklets`]);
+        const seen = new Map();
+        for (const line of (r.stdout ?? "").split("\n").filter(Boolean)) {
+          const [m, name] = line.split("\t");
+          const file = `${home()}/build-booklets/${name}`;
+          const old = cache.files.get(file);
+          seen.set(file, old?.m === m ? old : { m, b: await readTextFile(file).then(JSON.parse).catch(() => null) });
+        }
+        cache.files = seen;
+      } finally {
+        cache.at = Date.now();
+        cache.busy = false;
+        cx.notify();
+      }
+    });
+  }
+  const cwd = ctx.cwd ?? "";
+  return [...cache.files].filter(([, e]) => e.b?.cwd && (cwd === e.b.cwd || cwd.startsWith(`${e.b.cwd}/`)))
+    .sort((x, y) => y[1].m - x[1].m).map(([file, e]) => ({ file, b: e.b }));
+}
+
+const openTab = (file, b) => run("tab.new", { mod: "build-booklet", name: `📦 ${(b.title ?? "Booklet").slice(0, 28)}`, props: { file } });
+
+// fill: the whole tab body, laid out (padded, scrolled) here, so a wide panel doesn't keep a blank detail column.
+(globalThis.contextPanel ??= {})["build-booklet"] = {
+  fill: true,
+  badge: (ctx) => { const n = booklets(ctx).length; return n > 1 ? String(n) : null; },
+  render(ctx) {
+    const { t, cx } = ctx;
+    const list = booklets(ctx);
+    if (!list.length) return div().p(16).text_size(14).text_color(t.muted).font_family(FONT).line_height(1.5)
+      .child(cache.at ? "No booklet for this agent's folder yet. Ask it for a build booklet." : "Loading…");
+    const shown = list.find((x) => x.file === ctx.state.file) ?? list[0];
+    const pages = (ctx.state.pages ??= new Pages());
+    const button = (id, label, onClick) => div().id(id).px(10).py(4).rounded(7).border_1().border_color(t.border).cursor_pointer()
+      .text_size(13).font_black().hover((s) => s.bg(t.hover)).on_click(onClick).child(label);
+    return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().px(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
+        .child(button("booklet-open", "Open in tab ↗", () => openTab(shown.file, shown.b))))
+      .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
+        .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { ctx.state.file = x.file; cx.notify(); })
+          .child(md(`other-${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
+      .child(pages.draw(shown.b, t, cx, { narrow: ctx.width < 700, fit: ctx.width - 32 }).flex_none());
+  },
+};
 
 const mono = () => { const s = settings() ?? {}; return s.font_family ?? s.font ?? "JetBrains Mono"; };
 
