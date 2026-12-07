@@ -101,7 +101,7 @@ function route(a, b, lane, k = 1) {
 const BOOKLET_LOCAL = "build-booklet.local";
 const CHAT_QUEUE = "chat.comments";
 const SEND = "Send to chat";
-const BUBBLE = 26; // the floating comment button's size; it sits this far (and a gap) left of its part
+const BUBBLE = 26, GUTTER = BUBBLE + 6; // the floating comment button's size; it sits this far (and a gap) left of its part
 const changes = () => globalThis.contextPanel?.["changes-shepherdr"]; // null while that mod isn't loaded
 const threadsAll = () => shared(BOOKLET_LOCAL) ?? {};
 const setThread = (id, th) => { const { [id]: _old, ...rest } = threadsAll(); setShared(BOOKLET_LOCAL, th ? { ...rest, [id]: th } : rest); };
@@ -239,26 +239,47 @@ class Pages {
   commentable(t, el, where, quote, content) {
     const talk = this.talk, ch = changes();
     if (!talk || !ch) return content;
-    const threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
+    const threads = threadsOf(talk.file, el), mine = this.draft?.el === el, s = this.selection;
+    const bubble = this.bubble(t, el, threads.length, (cx) => this.openDraft(el, cx)).left(-GUTTER).top(0);
+    // The selection button sits under where the selection ended (its window position, less the part's, from the press).
+    const at = s?.el === el && !mine && s.position && this.origin?.el === el
+      ? { x: Math.max(-GUTTER, (s.position.x - this.origin.x) / this.zoom() - GUTTER - 40), y: (s.position.y - this.origin.y) / this.zoom() + 14 } : null;
     return v_flex().w_full().gap(4)
-      .child(div().id(`cm-${el}`).relative().w_full().text_color(tint(t.muted, "00")).hover((s) => s.text_color(t.muted))
-        .child(div().w_full().text_color(t.foreground).child(content))
-        .child(this.bubble(t, el, threads.length, (cx) => this.openDraft(el, cx)).left(-BUBBLE - 6).top(0)))
-      .when(this.selection?.el === el && !mine, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
+      .child(v_flex().relative().w_full()
+        // Under the curtain until a thread shows it for good.
+        .when(!threads.length, (e) => e.child(bubble))
+        .child(this.curtain(t, `cm-${el}`, t.chrome, (cx) => this.openDraft(el, cx), (ev) => { this.origin = { el, ...ev }; })
+          .ml(-GUTTER).pl(GUTTER).child(content))
+        .when(threads.length > 0, (e) => e.child(bubble))
+        .when(Boolean(at), (e) => e.child(div().absolute().left(at.x).top(at.y).child(this.selectionPill(t, el)))))
+      .when(s?.el === el && !mine && !at, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
       .when(threads.length > 0 || mine, (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
   }
 
-  // The comment button floating left of a part (place it with left/top): shown while the part is hovered, by colour
-  // alone (the part's row has a hover text colour, which reaches it; the part keeps its own), or while it's hovered
-  // itself, as it sits outside the part. Always shown, in the accent, once the part has threads. No hover state, so no
-  // render as the pointer moves: re-rendering on every part the pointer crossed made scrolling stick.
+  // The comment button floating left of a part (place it with left/top). Before the part has threads it's drawn
+  // under the part's curtain, which reaches over it and is see-through only while hovered: an svg ignores a hover
+  // colour, so hiding it by colour left the button blank, and hover state (a render per part the pointer crossed)
+  // made scrolling stick. The curtain takes its clicks. With threads it's drawn on top, in the accent.
   bubble(t, el, threads, open) {
     return div().id(`cm-bubble-${el}`).absolute().size(BUBBLE).flex().items_center().justify_center().rounded(6)
-      .cursor_pointer().when(threads > 0, (e) => e.text_color(t.accent))
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Comment for the agent")
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Comment for the agent")
       .on_click((_e, cx) => { cx.stop_propagation(); open(cx); })
-      .child(ico("message-square", 14));
+      .child(ico("message-square", 14).text_color(threads > 0 ? t.accent : t.muted));
   }
+
+  // A part's curtain: `bg` (what's behind it) until hovered, over its comment button in the GUTTER left of it; a
+  // press there opens the comment form. `press` gets each press's window origin of the curtain.
+  curtain(t, id, bg, open, press) {
+    return div().id(id).bg(bg).hover((s) => s.bg(tint(bg, "00")))
+      .on_mouse_down("left", (ev) => {
+        const lx = ev.local_position?.x ?? -1, ly = ev.local_position?.y ?? 0;
+        this.pressX = lx / this.zoom();
+        if (ev.position) press?.({ x: ev.position.x - lx, y: ev.position.y - ly });
+      })
+      .on_click((_e, cx) => { if (this.pressX >= 0 && this.pressX < GUTTER) { cx.stop_propagation(); open(cx); } });
+  }
+
+  zoom() { return Number(settings()?.zoom) || 1; }
 
   // Under a part with text selected in it: comments on just that text.
   selectionPill(t, el) {
@@ -327,7 +348,7 @@ class Pages {
     this.talk = talk; // { tab, file, title }: the agent's chat to send comments to; null: no comments
     sel.onSelect = talk ? (md, s, cx) => {
       const el = md.split("~")[0];
-      if (s?.text && md.includes("~") && el !== "other") { this.selection = { md, el, text: s.text, range: s.range ?? null, at: Date.now() }; cx.notify(); return; }
+      if (s?.text && md.includes("~") && el !== "other") { this.selection = { md, el, text: s.text, range: s.range ?? null, position: s.position ?? null, at: Date.now() }; cx.notify(); return; }
       // Cleared: kept a moment, as pressing the pill clears it before the press lands.
       const at = this.selection?.at;
       cx.timer.after(600, (cx) => { if (this.selection?.at === at) { this.selection = null; cx.notify(); } });
@@ -416,8 +437,8 @@ class Pages {
     const rows = Object.fromEntries(d.rows.flatMap((r, ri) => r.map((n) => [n, ri])));
     const sides = (d.edges ?? []).filter((e) => e.from in rows && e.to in rows && rows[e.from] !== rows[e.to] && rows[e.to] - rows[e.from] !== 1).length;
     const extra = (k) => (sides ? (30 + sides * 22) * k + 150 : 0);
-    // Scaled down (not below 0.55) to fit the panel; past that it scrolls sideways.
-    const k = this.fit ? Math.max(0.55, Math.min(1, (this.fit - 40 - extra(0)) / (layout(d).width + extra(1) - extra(0)))) : 1;
+    // Scaled down (not below 0.35) to fit the panel; past that it is cut off (no sideways scroll: see the return).
+    const k = this.fit ? Math.max(0.35, Math.min(1, (this.fit - 40 - BUBBLE - extra(0)) / (layout(d).width + extra(1) - extra(0)))) : 1;
     const { pos, width, height } = layout(d, k);
     const layer = div().relative().w(width + extra(k)).h(height).flex_none();
     let lane = 0;
@@ -456,16 +477,19 @@ class Pages {
         .border_1().border_color(c[kind]).bg(tint(c[kind], "1f")).when(kind === "del", (e) => e.border_dashed())
         .child(div().w_full().truncate().text_center().text_size(Math.max(11, 15 * k)).font_black().text_color(kind === "old" ? t.muted : t.foreground).child(n.label ?? key))
         .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(Math.max(10, 12.5 * k)).text_color(t.muted).child(n.sub)));
-      layer.child(div().id(`node-${el}`).absolute().left(p.x - BUBBLE - 4).top(p.y).w(BOX_W * k + BUBBLE + 4).h(BOX_H * k)
-        .when(Boolean(this.talk && changes()), (e) => e.text_color(tint(t.muted, "00")).hover((s) => s.text_color(t.muted))
-          .child(this.bubble(t, el, count, (cx) => this.openDraft(el, cx)).left(0).top((BOX_H * k - BUBBLE) / 2)))
-        .child(box));
+      // Its comment button, under the box's curtain (as a part's is) until the box has threads.
+      const talks = Boolean(this.talk && changes()), button = () => this.bubble(t, el, count, (cx) => this.openDraft(el, cx))
+        .left(p.x - BUBBLE - 4).top(p.y + (BOX_H * k - BUBBLE) / 2);
+      if (talks && !count) layer.child(button());
+      layer.child((talks ? this.curtain(t, `node-${el}`, t.surface, (cx) => this.openDraft(el, cx)) : div().id(`node-${el}`))
+        .absolute().left(p.x - BUBBLE - 4).top(p.y).w(BOX_W * k + BUBBLE + 4).h(BOX_H * k).child(box));
+      if (talks && count) layer.child(button());
       if (count) layer.child(h_flex().absolute().left(p.x + BOX_W * k - 22).top(p.y - 10).gap(3).items_center().px(6).rounded(999).bg(t.accent)
         .text_size(11).font_black().text_color(t.background).child(ico("message-square", 11)).child(String(count)));
     }
     layer.children(labels);
     return h_flex().id(id).w_full().justify_center().p(this.narrow ? 10 : 20).pl(BUBBLE + 10).rounded(14).border_1().border_color(t.border).bg(t.surface)
-      .overflow_x_scrollbar().child(layer);
+      .overflow_hidden().child(layer); // not a sideways scroller: it took the page's scroll momentum
   }
 
   subs(t, c, subs) {
@@ -521,12 +545,13 @@ class Pages {
             return go ? el.id(`step-${i}-part-${j}`).text_color(t.accent).cursor_pointer().tooltip("Show in Changes")
               .hover((x) => x.underline()).on_click(go) : el;
           }))))
-        .when(Boolean(s.code?.length), (e) => e.child(v_flex().id(`code-${i}`).w_full().p(14).rounded(10).bg(t.chrome).overflow_x_scrollbar()
-          // The excerpt opens its file (the step's first part) in Changes.
+        .when(Boolean(s.code?.length), (e) => e.child(v_flex().id(`code-${i}`).w_full().p(14).rounded(10).bg(t.chrome).overflow_hidden()
+          // Lines wrap rather than scroll sideways: a sideways scroller under the pointer took the page's scroll
+          // momentum, so scrolling stuck on every excerpt. The excerpt opens its file (the step's first part) in Changes.
           .map((x) => { const go = this.revealer(s.parts?.[0]); return go ? x.cursor_pointer().tooltip(`${s.parts[0]}: show in Changes`).on_click(go) : x; })
           .children(s.code.map((l) => {
             const k = l[0] === "+" ? "new" : l[0] === "-" ? "del" : null;
-            return div().px(6).rounded(3).text_size(13.5).line_height(1.6).font_family(font).whitespace_nowrap()
+            return div().px(6).rounded(3).text_size(13.5).line_height(1.6).font_family(font)
               .when(Boolean(k), (e) => e.bg(tint(c[k], "33")))
               .text_color(k === "del" ? c.del : t.foreground)
               .child(`${k === "new" ? "+" : k === "del" ? "−" : " "} ${l.slice(1) || " "}`);
@@ -555,7 +580,13 @@ class Pages {
       const key = `${id}-${i}`, open = this.open.has(key);
       return this.commentable(t, key, x.what, x.text ?? "", v_flex().id(`${id}-row-${i}`).gap(8).px(8).py(6).rounded(8)
         .when(Boolean(x.more), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); }))
+          // A press that selected text (a drag, a double click) isn't a toggle. The selection settles as the press
+          // ends, maybe after the click, so the toggle waits a moment to see whether one did.
+          .on_mouse_down("left", () => { this.downAt = Date.now(); })
+          .on_click((_e, cx) => cx.timer.after(80, (cx) => {
+            if (this.selection?.el === key && this.selection.at >= this.downAt) return;
+            this.open.has(key) ? this.open.delete(key) : this.open.add(key); cx.notify();
+          })))
         .child(h_flex().gap(12).items_start()
           .child(h_flex().w(92).flex_none().py(2).gap(4).justify_center().items_center().rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_size(13).font_black()
             .when(Boolean(x.icon), (e) => e.child(ico(x.icon, 12))).child(div().truncate().child(x.label)))
@@ -638,7 +669,9 @@ class BookletView extends View {
     const key = JSON.stringify([shown.file, cache.files.get(shown.file)?.m, ctx.width, tab, t.bg, t.text, t.accent,
       Object.values(threadsAll()).filter((th) => th.file === shown.file), shared(CHAT_QUEUE)?.[tab]?.length ?? 0]);
     const st = ctx.state;
-    if (st.viewOf !== BookletView) { st.view?.release?.(); st.view = null; st.making = false; st.viewOf = BookletView; } // a reload's
+    // A reload's old child is dropped, not released: release() is refused during a render, and right after one the
+    // panel's last frame still mounts it ("released and can no longer be mounted"). Only a reload leaves one behind.
+    if (st.viewOf !== BookletView) { st.view = null; st.making = false; st.viewOf = BookletView; }
     if (st.view && st.viewKey !== key) { st.viewKey = key; st.view.set_props(p); }
     if (!st.view && !st.making && !checking()) {
       st.making = true;
@@ -652,7 +685,15 @@ class BookletView extends View {
         .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { ctx.state.file = x.file; cx.notify(); })
           .child(md(`other~${i}`, `**${x.b.title ?? "Booklet"}** · ${x.b.meta ?? ""}`, 13)))), cx)))
-      .child(drawn);
+      .map((e) => {
+        // The host can release the child while the tab isn't shown; mounting it then throws. Make a new one.
+        try { return e.child(drawn); } catch (err) {
+          if (drawn !== st.view || !/released/.test(err?.message ?? "")) throw err;
+          st.view = null; st.viewKey = null;
+          cx.spawn(async (cx) => { await null; cx.notify(); });
+          return e;
+        }
+      });
   },
 };
 
