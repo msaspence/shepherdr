@@ -48,7 +48,9 @@ const diagramText = (d) => [
 
 // Rows of boxes, each row centred; a box's top-left, by node id.
 function layout(d, k = 1) {
-  const [BW, BH, CG, RG] = [BOX_W * k, BOX_H * k, COL_GAP * k, ROW_GAP * k];
+  // Each box's comment button (not scaled) sits in the gap left of it: the gap gets its room on top, so the button
+  // stays well clear of the box to its left and close to its own.
+  const [BW, BH, CG, RG] = [BOX_W * k, BOX_H * k, COL_GAP * k + GUTTER, ROW_GAP * k];
   const span = (n) => n * (BW + CG) - CG;
   const width = span(Math.max(1, ...d.rows.map((r) => r.length)));
   const pos = {};
