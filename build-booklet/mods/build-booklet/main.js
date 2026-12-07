@@ -268,10 +268,9 @@ class Pages {
     return v_flex().id(`cm-block-${el}`).w_full().gap(4).on_mouse_down("left", (ev) => { this.pressBounds = ev.bounds ?? null; })
       .child(v_flex().relative().w_full()
         // Under the curtain until a thread shows it for good.
-        .when(!threads.length, (e) => e.child(bubble))
-        .child(this.curtain(t, `cm-${el}`, t.chrome, (cx) => this.openDraft(el, cx), (ev) => { this.origin = { el, ...ev }; })
+        .child(this.curtain(t, el, `cm-${el}`, (cx) => this.openDraft(el, cx), (ev) => { this.origin = { el, ...ev }; })
           .ml(-GUTTER).pl(GUTTER).child(content))
-        .when(threads.length > 0, (e) => e.child(bubble))
+        .when(threads.length > 0 || this.hoverEl === el, (e) => e.child(bubble))
         // In a Popup: drawn in a layer above the whole window, as a plain absolute child was under the parts after it.
         .when(Boolean(at), (e) => e.child(Popup.new(`cm-sel-pop-${el}`, div().size(1)).absolute().left(at.x).top(at.y)
           .anchor("top_center").content(this.selectionPill(t, el, at))))
@@ -280,10 +279,10 @@ class Pages {
       .when(threads.length > 0 || (mine && !this.floating(el)), (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
   }
 
-  // The comment button floating left of a part (place it with left/top). Before the part has threads it's drawn
-  // under the part's curtain, which reaches over it and is see-through only while hovered: an svg ignores a hover
-  // colour, so hiding it by colour left the button blank, and hover state (a render per part the pointer crossed)
-  // made scrolling stick. The curtain takes its clicks. With threads it's drawn on top, in the accent.
+  // The comment button floating left of a part (place it with left/top): drawn while the pointer last moved over the
+  // part (its curtain's hoverEl), or always, in the accent, once it has threads. Not by hover styles: each hover change
+  // redraws the whole window, and a scroll slides part after part under a still pointer, which made scrolling drop
+  // frames. A mouse move only comes from moving the mouse.
   bubble(t, el, threads, open) {
     return div().id(`cm-bubble-${el}`).absolute().size(BUBBLE).flex().items_center().justify_center().rounded(6)
       .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Comment for the agent")
@@ -291,10 +290,12 @@ class Pages {
       .child(ico("message-square", 14).text_color(threads > 0 ? t.accent : t.muted));
   }
 
-  // A part's curtain: `bg` (what's behind it) until hovered, over its comment button in the GUTTER left of it; a
-  // press there opens the comment form. `press` gets each press's window origin of the curtain.
-  curtain(t, id, bg, open, press) {
-    return div().id(id).bg(bg).hover((s) => s.bg(tint(bg, "00")))
+  // A part's hover area, reaching over the GUTTER left of it where its comment button goes: the pointer moving over it
+  // shows the button (hoverEl; the innermost part's, a diagram box's over its diagram's), and a press in the gutter
+  // opens the comment form. `press` gets each press's window origin of the area.
+  curtain(t, el, id, open, press) {
+    return div().id(id)
+      .on_mouse_move((_ev, cx) => { cx.stop_propagation(); if (this.hoverEl !== el) { this.hoverEl = el; cx.notify(); } })
       .on_mouse_down("left", (ev) => {
         const lx = ev.local_position?.x ?? -1, ly = ev.local_position?.y ?? 0;
         this.pressX = lx / this.zoom();
@@ -512,10 +513,9 @@ class Pages {
       // Its comment button, under the box's curtain (as a part's is) until the box has threads.
       const talks = Boolean(this.talk && changes()), button = () => this.bubble(t, el, count, (cx) => this.openDraft(el, cx))
         .left(p.x - BUBBLE - 4).top(p.y + (BOX_H * k - BUBBLE) / 2);
-      if (talks && !count) layer.child(button());
-      layer.child((talks ? this.curtain(t, `node-${el}`, t.surface, (cx) => this.openDraft(el, cx)) : div().id(`node-${el}`))
+      layer.child((talks ? this.curtain(t, el, `node-${el}`, (cx) => this.openDraft(el, cx)) : div().id(`node-${el}`))
         .absolute().left(p.x - BUBBLE - 4).top(p.y).w(BOX_W * k + BUBBLE + 4).h(BOX_H * k).child(box));
-      if (talks && count) layer.child(button());
+      if (talks && (count || this.hoverEl === el)) layer.child(button());
       // A new comment's form floats under the box (its threads stay under the diagram).
       if (talks && this.floating(el)) layer.child(this.floatForm(t, changes(), el, `the "${n.label ?? key}" box in the ${name}`,
         [n.label ?? key, n.sub].filter(Boolean).join(": "), p.x + BOX_W * k / 2, p.y + BOX_H * k + 8));
@@ -614,7 +614,7 @@ class Pages {
       const k = x.kind;
       const key = `${id}-${i}`, open = this.open.has(key);
       return this.commentable(t, key, x.what, x.text ?? "", v_flex().id(`${id}-row-${i}`).gap(8).px(8).py(6).rounded(8)
-        .when(Boolean(x.more), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))
+        .when(Boolean(x.more), (e) => e.cursor_pointer() // no hover style: see bubble
           // A press that selected text (a drag, a double click) isn't a toggle. The selection settles as the press
           // ends, maybe after the click, so the toggle waits a moment to see whether one did.
           .on_mouse_down("left", () => { this.downAt = Date.now(); })
@@ -705,7 +705,8 @@ function body({ pages, list, state, t, fallback, width }, cx, view = null) {
   return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().pl(BUBBLE + 14).pr(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
     .when(Boolean(view), (e) => e.track_scroll(view.scroll)
       // The content's top in the window (it moves with the scroll), from each press (seen after the pressed part's own handler); a press drops the mark.
-      .on_mouse_down("left", (ev) => { view.mark = null; if (ev.bounds) view.top = ev.bounds.y; }))
+      .on_mouse_down("left", (ev) => { view.mark = null; if (ev.bounds) view.top = ev.bounds.y; })
+      .on_hover((over, cx) => { if (!over && pages.hoverEl) { pages.hoverEl = null; cx.notify(); } }))
     .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
     .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
       .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
