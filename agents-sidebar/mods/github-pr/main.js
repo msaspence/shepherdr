@@ -1273,7 +1273,8 @@ function unmarkSent(terminal, keys) {
 // run there (load fetches each agent's PRs at most every POLL).
 const holdItem = (pr) => ({ id: `hold:${pr.url}`, label: `Hold the push for #${pr.number}'s checks`, url: pr.url,
   prompt: [`Don't push these fixes to PR #${pr.number} (${pr.url}) until every check on its currently pushed commit has reported: commit locally, then wait with \`gh pr checks ${pr.url} --watch\` (it returns once none are pending).`,
-    "If more checks fail meanwhile, fix those too, then push everything together once."].join("\n") });
+    "If more checks fail meanwhile, fix those too, then push everything together once.",
+    "If anything needs my decision before you can push (a force-push, which history to keep, a request from another session, a product call), don't end your turn with the question in your reply: ask me with the AskUserQuestion tool, then act on my answer."].join("\n") });
 // Sent by Auto fix alongside CodeRabbit's comments: the agent answers CodeRabbit on GitHub, fix or not, until it agrees
 // (its replies come back here as the thread listed afresh); what needs the person goes to them as a question.
 const rabbitItem = (pr) => ({ id: `rabbit:${pr.url}`, label: `Answer CodeRabbit on #${pr.number}`, url: pr.url,
