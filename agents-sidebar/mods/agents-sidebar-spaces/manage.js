@@ -5,10 +5,13 @@
 // The project folder is shared "space.dirs": where new agents, chats
 // and board drafts in the space start, and what the Files and Changes panels show. Herdr can't change
 // a space's own folder after space.new, so the form sets that override and leaves the folder alone.
+// Edit also sets the space's agent defaults, shared "space.defaults" ({space id: {model, thinking, permissionMode,
+// worktree}}): what a new chat there starts on (shepherdr-chat), each over what the space last used. The choices
+// are the ones Claude's chat host last reported (herdr-chat's prefill.json).
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, machines, run, openOverlay, closeOverlay, props, home, shared, setShared, pickFolder } from "herdr";
+import { spaces, machines, run, openOverlay, closeOverlay, props, home, shared, setShared, pickFolder, appHome, readTextFile } from "herdr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const expand = (path) => (path.startsWith("~") ? home() + path.slice(1) : path);
@@ -40,7 +43,7 @@ const projectDir = (w) => shared("space.dirs")?.[w.id] || w.folder || "";
 
 // The New space form takes { create: true, machine } to start on that machine.
 export const openForm = (p) => openOverlay({ mod: "agents-sidebar-spaces", kind: "dialog", width: 460,
-  height: p.create && machines().length > 1 ? 330 : 260, props: p });
+  height: p.edit ? 600 : p.create && machines().length > 1 ? 330 : 260, props: p });
 
 const confirmClose = (w) => openOverlay({ mod: "confirm", kind: "dialog", width: 380, height: 170,
   props: { title: `Close ${w.name}?`, detail: `Its ${w.tabs.length} tab${w.tabs.length === 1 ? "" : "s"} and everything running in them stop.`,
@@ -120,6 +123,14 @@ export function initCreate(view, cx) {
   view.machine = props()?.machine ?? null; // null: this computer
   view.newName = input(view, "name", "Automatic name", w?.named ? w.name : "");
   view.newFolder = input(view, "folder", "~ (home)", w ? tildify(projectDir(w)) : "");
+  view.defaults = { ...shared("space.defaults")?.[w?.id] };
+  view.choices = null;
+  if (w) cx.spawn(async (cx) => {
+    const pre = JSON.parse(await readTextFile(`${appHome()}/data/herdr-chat/prefill.json`).catch(() => null) ?? "{}")?.claude ?? {};
+    view.choices = { models: (pre.models ?? []).filter((m) => m.enabled !== false), thinking: pre.caps?.thinkingLevels ?? [],
+      modes: pre.caps?.permissionModes ?? [] };
+    cx.notify();
+  });
   view.newName.focus();
   cx.timer.after(600, () => view.newName.focus());
   view.handle = cx.focus_handle();
@@ -131,7 +142,7 @@ function save(view) {
   const w = editing();
   closeOverlay(props().overlay);
   if (!props()?.edit) {
-    run("space.new", { ...(name && { name }), ...(folder && { folder }), machine: view.machine ?? "", focus: false });
+    run("space.new", { ...(name && { name }), ...(folder && { folder }), machine: view.machine ?? "" });
     return;
   }
   if (!w) return; // closed meanwhile
@@ -140,6 +151,12 @@ function save(view) {
     // Emptied, or set back to where it was made: drop the override.
     const { [w.id]: _, ...dirs } = shared("space.dirs") ?? {};
     setShared("space.dirs", folder && folder !== w.folder ? { ...dirs, [w.id]: folder } : dirs);
+  }
+  const d = Object.fromEntries(Object.entries(view.defaults).filter(([, x]) => x != null));
+  const all = shared("space.defaults") ?? {};
+  if (JSON.stringify(d) !== JSON.stringify(all[w.id] ?? {})) {
+    const { [w.id]: _, ...rest } = all;
+    setShared("space.defaults", Object.keys(d).length ? { ...rest, [w.id]: d } : rest);
   }
 }
 
@@ -162,17 +179,35 @@ export function renderCreate(view, t) {
       .text_size(12).text_color(t.foreground)
       .on_click((_e, cx) => { view.machine = m; cx.notify(); })
       .child(svg(I(m ? "server" : "monitor")).size(12)).child(m ?? "This computer")))] : [];
+  // Agent defaults: a row of choices each, "Last used" (null) leaving it to what the space last used.
+  const chip = (id, text, on, action) => h_flex().id(id).h(26).px(9).flex_none().items_center().rounded(7).border_1().cursor_pointer()
+    .border_color(on ? t.accent : t.input).bg(on ? t.raised : t.background).text_size(12).text_color(t.foreground)
+    .on_click((_e, cx) => { action(); cx.notify(); }).child(text);
+  const choiceRow = (key, items, same = (a, b) => a === b) => h_flex().gap(6).flex_wrap()
+    .child(chip(`${key}-last`, "Last used", view.defaults[key] == null, () => { view.defaults[key] = null; }))
+    .children(items.map(([value, text], i) => chip(`${key}-${i}`, text, view.defaults[key] != null && same(view.defaults[key], value),
+      () => { view.defaults[key] = value; })));
+  const c = view.choices;
+  const defaults = !edit ? [] : !c ? [label("Loading agent defaults…")] : [
+    div().pt(18).text_size(13).font_semibold().child("New agents"),
+    label("Model"), choiceRow("model", c.models.map((m) => [{ provider: m.provider, id: m.id, name: m.name }, m.name]),
+      (a, b) => a.id === b.id && a.provider === b.provider),
+    label("Thinking"), choiceRow("thinking", c.thinking.map((l) => [l, l])),
+    label("Permission mode"), choiceRow("permissionMode", c.modes.map((m) => [m.id, m.label])),
+    label("Worktree"), choiceRow("worktree", [[true, "New worktree"], [false, "No worktree"]]),
+  ];
   // The picker browses this computer only.
   const local = edit ? !w.machine : !view.machine;
   return escCloses(v_flex().id("space-form").track_focus(view.handle))
     .size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
     .child(title(t, edit ? `Edit ${w.name}` : "New space"))
-    .child(label("Name")).child(field("name", view.newName))
-    .child(label("Project folder"))
-    .child(h_flex().gap(8).child(div().flex_1().min_w(0).child(field("folder", view.newFolder)))
-      .when(local, (el) => el.child(button(t, "form-browse", "Browse…", false, () => browse(view)))))
-    .children(machinePicker)
-    .child(div().flex_1())
+    .child(v_flex().id("form-body").flex_1().min_h(0).overflow_y_scrollbar().children([
+      label("Name"), field("name", view.newName),
+      label("Project folder"),
+      h_flex().gap(8).child(div().flex_1().min_w(0).child(field("folder", view.newFolder)))
+        .when(local, (el) => el.child(button(t, "form-browse", "Browse…", false, () => browse(view)))),
+      ...machinePicker, ...defaults,
+    ].map((el) => el.flex_none())))
     .child(h_flex().pt(16).gap(8).justify_end()
       .child(button(t, "form-cancel", "Cancel", false, () => closeOverlay(props().overlay)))
       .child(button(t, "form-save", edit ? "Save" : "Create", true, () => save(view))));
