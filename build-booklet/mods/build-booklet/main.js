@@ -3,7 +3,7 @@
 // build-booklet skill writes it as JSON (see RECIPE.md for the format).
 // props.file: the booklet's JSON; none: the newest in ~/build-booklets. Redraws when the file changes.
 import { View, div, svg, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex, TextView } from "gpui-base";
+import { h_flex, v_flex, Popup, TextView } from "gpui-base";
 import { checking, exec, home, panes, props, readTextFile, settings, setShared, shared, theme, watchFolder } from "herdr";
 
 // Atkinson Hyperlegible (Braille Institute, OFL, in fonts/): easy-to-tell-apart letters, and a real bold, which
@@ -253,7 +253,9 @@ class Pages {
         .child(this.curtain(t, `cm-${el}`, t.chrome, (cx) => this.openDraft(el, cx), (ev) => { this.origin = { el, ...ev }; })
           .ml(-GUTTER).pl(GUTTER).child(content))
         .when(threads.length > 0, (e) => e.child(bubble))
-        .when(Boolean(at), (e) => e.child(div().absolute().left(at.x).top(at.y).child(this.selectionPill(t, el)))))
+        // In a Popup: drawn in a layer above the whole window, as a plain absolute child was under the parts after it.
+        .when(Boolean(at), (e) => e.child(Popup.new(`cm-sel-pop-${el}`, div().size(1)).absolute().left(at.x).top(at.y)
+          .anchor("top_left").content(this.selectionPill(t, el)))))
       .when(s?.el === el && !mine && !at, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
       .when(threads.length > 0 || mine, (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
   }
