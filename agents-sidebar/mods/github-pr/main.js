@@ -1285,12 +1285,23 @@ const rabbitItem = (pr) => ({ id: `rabbit:${pr.url}`, label: `Answer CodeRabbit 
     "- If CodeRabbit pushes back, weigh its point again: fix it, or answer with more evidence. Its next reply comes back to you here.",
     "If a comment needs a person's decision (a product or design choice, a trade-off, or a disagreement with CodeRabbit you can't settle), don't guess and don't reply to CodeRabbit on it: ask me with the AskUserQuestion tool, then act on my answer."].join("\n") });
 const AUTO_UI = "agents-sidebar.context-panel-ui"; // the context panel's per-agent UI: terminal -> { mods: { [mod]: prefs } }
+// An agent's Auto fix as its panel shows it. One whose panel hasn't opened yet has no entry of its own: the panel
+// shows it inheriting (its uiOf), last-changed defaults over its space's last active agent's, so read the same here.
+// Without this, Auto fix only started for an agent once you viewed it (which saves its entry).
+function autoOn(ui, terminal, tab) {
+  const R = "github-pr-repairs";
+  if (ui[terminal]) return ui[terminal].mods?.[R]?.auto;
+  const d = shared("agents-sidebar.context-panel-defaults")?.[R];
+  if (d && "auto" in d) return d.auto;
+  const space = spaces().find((s) => s.tabs.some((x) => x.id === tab))?.id;
+  return ui[(shared("agents-sidebar.context-panel-last-agent") ?? {})[space]]?.mods?.[R]?.auto;
+}
 function autoFixAll(cx) {
   const ui = shared(AUTO_UI) ?? {}, seen = new Set();
   for (const p of panes()) {
     if (!p.terminal || seen.has(p.tab)) continue;
     seen.add(p.tab); // a tab's agent is its first terminal, as the panel takes it
-    if (!ui[p.terminal]?.mods?.["github-pr-repairs"]?.auto || !p.cwd) continue;
+    if (!autoOn(ui, p.terminal, p.tab) || !p.cwd) continue;
     // hc send won't type into a program that's blocked (on a dialog): wait, rather than fail and notify every tick.
     if (!hasChat(p.terminal) && agents().find((a) => a.address === p.terminal)?.status === "blocked") continue;
     const ctx = { cx, t: theme(), cwd: p.cwd, branch: p.branch ?? null, agent: { terminal: p.terminal, tab: p.tab } };
