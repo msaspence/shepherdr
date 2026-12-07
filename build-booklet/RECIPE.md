@@ -22,7 +22,8 @@ redraws whenever the file changes.
 ## Comments
 
 Any part of the page (the lid, a parts group, a diagram, a card, a gear, a build step, a brick, a quiz
-question) has a bubble in its left gutter, shown on hover. It opens the project board's line-comment form
+question, and each box in a diagram) has a comment button floating left of it, in the page's margin, shown
+on hover (and always, in the accent, once it has threads). It opens the project board's line-comment form
 and cards (changes-shepherdr's `comments.js`): **Send to chat** or **Fix**, then edit or delete until the
 chat sends it, **Reply** and **Resolve** after. A comment is queued in the booklet's agent's chat as a
 `booklet-comment` (that agent is the booklet's `terminal` while it's open; in the panel, else the panel's
@@ -32,8 +33,8 @@ there are no bubbles.
 
 - **A selection**: select text in a part and a **Comment on selection** pill shows under it. Its comment
   quotes just that text, and the text stays highlighted (fainter once resolved).
-- **A diagram's box**: click it. Its form and threads go under the diagram, headed by the box's label,
-  and a box with threads wears a comment count.
+- **A diagram's box**: its button floats left of the box. Its form and threads go under the diagram,
+  headed by the box's label, and a box with threads wears a comment count.
 
 ## Links to the Changes tab
 
@@ -58,7 +59,7 @@ its icon:
 5. **Build steps** (hammer): a numbered circle (as the gear train's), a title, a Parts bar, a diff excerpt (added lines green, removed red),
    a why line (lightbulb), and a **More** fold.
 6. **Loose bricks** (triangle-alert): tagged lines: decision (blue), risk (red), untested (amber), todo (grey);
-   each with an **Explain** fold (`more`): the brick in plain words.
+   a brick with a `more` opens it (the brick in plain words) when clicked; a chevron says it can.
 7. **Check your build** (circle-check): question cards with an **Answer** fold.
 
 Body text is Markdown (`**bold**`, `` `code` ``, blank-line paragraphs) in a selectable `TextView`, the only
@@ -102,5 +103,6 @@ Line counts (`+adds`, `−dels`) are green and red wherever they show: the meta 
 - A failed import (`TextView` from `gpui-kit` rather than `gpui-base`) leaves the old module running, with
   no error in `herdr-app status`. Run `herdr-app check` after every edit.
 - A hover handler that re-renders (`on_hover` + `cx.notify()`) on every part makes scrolling stick: each part
-  the content slides under the pointer re-renders the page. The comment bubble shows by colour instead: the
-  part's row has a `.hover()` text colour, which reaches the bubble's icon, and the part keeps its own.
+  the content slides under the pointer re-renders the page. The comment button shows by colour instead: the
+  part's row has a `.hover()` text colour, which reaches the button's icon, and the part keeps its own. The button
+  sits outside the part, so its own `.hover()` keeps it shown while the pointer is on it.

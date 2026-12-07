@@ -98,7 +98,7 @@ function route(a, b, lane, k = 1) {
 const BOOKLET_LOCAL = "build-booklet.local";
 const CHAT_QUEUE = "chat.comments";
 const SEND = "Send to chat";
-const GUTTER = 28; // the bubble's column, left of a part, and its gap
+const BUBBLE = 26; // the floating comment button's size; it sits this far (and a gap) left of its part
 const changes = () => globalThis.contextPanel?.["changes-shepherdr"]; // null while that mod isn't loaded
 const threadsAll = () => shared(BOOKLET_LOCAL) ?? {};
 const setThread = (id, th) => { const { [id]: _old, ...rest } = threadsAll(); setShared(BOOKLET_LOCAL, th ? { ...rest, [id]: th } : rest); };
@@ -237,18 +237,24 @@ class Pages {
     const talk = this.talk, ch = changes();
     if (!talk || !ch) return content;
     const threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
-    // The icon shows while the part is hovered (or has threads) by colour alone: the row's hover style colours it
-    // (text colour reaches children) and the part keeps its own. No hover state, so no render as the pointer moves:
-    // re-rendering on every part the pointer crossed made scrolling stick.
-    const bubble = div().id(`cm-bubble-${el}`).size(GUTTER - 6).mt(4).flex_none().flex().items_center().justify_center().rounded(5)
-      .cursor_pointer().when(threads.length > 0, (e) => e.text_color(t.accent)).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip("Comment for the agent").on_click((_e, cx) => { cx.stop_propagation(); this.openDraft(el, cx); })
-      .child(ico("message-square", 14));
     return v_flex().w_full().gap(4)
-      .child(h_flex().id(`cm-${el}`).w_full().gap(6).items_start().text_color(tint(t.muted, "00")).hover((s) => s.text_color(t.muted))
-        .child(bubble).child(div().flex_1().min_w(0).text_color(t.foreground).child(content)))
-      .when(this.selection?.el === el && !mine, (e) => e.child(h_flex().pl(GUTTER).child(this.selectionPill(t, el))))
-      .when(threads.length > 0 || mine, (e) => e.child(div().pl(GUTTER).child(this.threads(t, ch, el, where, quote, threads, mine))));
+      .child(div().id(`cm-${el}`).relative().w_full().text_color(tint(t.muted, "00")).hover((s) => s.text_color(t.muted))
+        .child(div().w_full().text_color(t.foreground).child(content))
+        .child(this.bubble(t, el, threads.length, (cx) => this.openDraft(el, cx)).left(-BUBBLE - 6).top(0)))
+      .when(this.selection?.el === el && !mine, (e) => e.child(h_flex().child(this.selectionPill(t, el))))
+      .when(threads.length > 0 || mine, (e) => e.child(this.threads(t, ch, el, where, quote, threads, mine)));
+  }
+
+  // The comment button floating left of a part (place it with left/top): shown while the part is hovered, by colour
+  // alone (the part's row has a hover text colour, which reaches it; the part keeps its own), or while it's hovered
+  // itself, as it sits outside the part. Always shown, in the accent, once the part has threads. No hover state, so no
+  // render as the pointer moves: re-rendering on every part the pointer crossed made scrolling stick.
+  bubble(t, el, threads, open) {
+    return div().id(`cm-bubble-${el}`).absolute().size(BUBBLE).flex().items_center().justify_center().rounded(6)
+      .cursor_pointer().when(threads > 0, (e) => e.text_color(t.accent))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Comment for the agent")
+      .on_click((_e, cx) => { cx.stop_propagation(); open(cx); })
+      .child(ico("message-square", 14));
   }
 
   // Under a part with text selected in it: comments on just that text.
@@ -266,7 +272,7 @@ class Pages {
   nodeThreads(t, d, id, name) {
     const talk = this.talk, ch = changes();
     if (!talk || !ch) return div();
-    return v_flex().w_full().gap(6).pl(GUTTER).children(Object.entries(d.nodes ?? {}).flatMap(([key, n]) => {
+    return v_flex().w_full().gap(6).children(Object.entries(d.nodes ?? {}).flatMap(([key, n]) => {
       const el = `${id}:${key}`, threads = threadsOf(talk.file, el), mine = this.draft?.el === el;
       if (!threads.length && !mine) return [];
       const label = n.label ?? key;
@@ -438,19 +444,21 @@ class Pages {
       const kind = n.kind ?? "old";
       // Over a plain surface, so the tint is opaque: lines behind a box don't show through it.
       layer.child(div().absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).rounded(10).bg(t.surface));
-      // A click comments on the box (its threads go under the diagram, nodeThreads).
+      // Its comment button floats left of it on hover, as a part's does (its threads go under the diagram, nodeThreads).
       const el = `${id}:${key}`, count = this.talk ? threadsOf(this.talk.file, el).length : 0;
-      layer.child(v_flex().id(`node-${el}`).absolute().left(p.x).top(p.y).w(BOX_W * k).h(BOX_H * k).justify_center().px(12 * k).rounded(10)
+      const box = v_flex().absolute().left(BUBBLE + 4).top(0).w(BOX_W * k).h(BOX_H * k).justify_center().px(12 * k).rounded(10)
         .border_1().border_color(c[kind]).bg(tint(c[kind], "1f")).when(kind === "del", (e) => e.border_dashed())
-        .when(Boolean(this.talk && changes()), (e) => e.cursor_pointer().hover((s) => s.border_color(t.accent)).tooltip("Comment on this box")
-          .on_click((_e, cx) => this.openDraft(el, cx)))
         .child(div().w_full().truncate().text_center().text_size(Math.max(11, 15 * k)).font_black().text_color(kind === "old" ? t.muted : t.foreground).child(n.label ?? key))
-        .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(Math.max(10, 12.5 * k)).text_color(t.muted).child(n.sub))));
+        .when(Boolean(n.sub), (e) => e.child(div().w_full().truncate().text_center().text_size(Math.max(10, 12.5 * k)).text_color(t.muted).child(n.sub)));
+      layer.child(div().id(`node-${el}`).absolute().left(p.x - BUBBLE - 4).top(p.y).w(BOX_W * k + BUBBLE + 4).h(BOX_H * k)
+        .when(Boolean(this.talk && changes()), (e) => e.text_color(tint(t.muted, "00")).hover((s) => s.text_color(t.muted))
+          .child(this.bubble(t, el, count, (cx) => this.openDraft(el, cx)).left(0).top((BOX_H * k - BUBBLE) / 2)))
+        .child(box));
       if (count) layer.child(h_flex().absolute().left(p.x + BOX_W * k - 22).top(p.y - 10).gap(3).items_center().px(6).rounded(999).bg(t.accent)
         .text_size(11).font_black().text_color(t.background).child(ico("message-square", 11)).child(String(count)));
     }
     layer.children(labels);
-    return h_flex().id(id).w_full().justify_center().p(this.narrow ? 10 : 20).rounded(14).border_1().border_color(t.border).bg(t.surface)
+    return h_flex().id(id).w_full().justify_center().p(this.narrow ? 10 : 20).pl(BUBBLE + 10).rounded(14).border_1().border_color(t.border).bg(t.surface)
       .overflow_x_scrollbar().child(layer);
   }
 
@@ -525,11 +533,16 @@ class Pages {
   bricks(t, c, bricks, cx) {
     return v_flex().gap(12).mt(10).children(bricks.map((x, i) => {
       const k = TAG[x.tag] ?? "old";
-      return this.commentable(t, `brick-${i}`, `the ${x.tag ?? ""} loose brick`, x.text ?? "", h_flex().gap(12).items_start()
-        .child(div().w(92).flex_none().py(2).rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_center().text_size(13).font_black().child(x.tag ?? ""))
-        .child(v_flex().flex_1().min_w(0).gap(4).child(md(`brick-${i}~`, x.text))
-          // `more`: the brick in plain words, folded: what it is, why it matters, what to do.
-          .when(Boolean(x.more), (e) => e.child(this.fold(t, `brick-${i}`, "Explain", () => md(`brick-${i}~more`, x.more, 15), cx)))));
+      // `more`: the brick in plain words (what it is, why it matters, what to do), shown by clicking the brick.
+      const key = `brick-${i}`, open = this.open.has(key);
+      return this.commentable(t, key, `the ${x.tag ?? ""} loose brick`, x.text ?? "", v_flex().id(`brick-row-${i}`).gap(8).px(8).py(6).rounded(8)
+        .when(Boolean(x.more), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); }))
+        .child(h_flex().gap(12).items_start()
+          .child(div().w(92).flex_none().py(2).rounded(6).bg(tint(c[k], "33")).text_color(c[k]).text_center().text_size(13).font_black().child(x.tag ?? ""))
+          .child(div().flex_1().min_w(0).child(md(`brick-${i}~`, x.text)))
+          .when(Boolean(x.more), (e) => e.child(ico(open ? "chevron-down" : "chevron-right", 16).mt(4).text_color(t.muted))))
+        .when(open && Boolean(x.more), (e) => e.child(div().pl(104).child(md(`brick-${i}~more`, x.more, 15)))));
     }));
   }
 
@@ -588,7 +601,7 @@ function booklets(ctx) {
     // instanceof: a reload of this mod leaves the panel holding the old class's object.
     if (!(ctx.state.pages instanceof Pages)) ctx.state.pages = new Pages();
     const pages = ctx.state.pages;
-    return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().px(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
+    return v_flex().id("booklet-panel").size_full().min_h(0).overflow_y_scrollbar().pl(BUBBLE + 14).pr(16).pt(12).pb(48).gap(10).font_family(FONT).line_height(1.55)
       .child(div().w_full().truncate().text_size(13).text_color(t.muted).child(shown.file.split("/").pop().replace(/\.json$/, "")))
       .when(list.length > 1, (e) => e.child(pages.fold(t, "others", `Other booklets (${list.length - 1})`, () => v_flex().gap(4)
         .children(list.filter((x) => x !== shown).map((x, i) => div().id(`booklet-${i}`).px(8).py(4).rounded(6).cursor_pointer()
