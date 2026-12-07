@@ -10,7 +10,7 @@
 // are the ones Claude's chat host last reported (herdr-chat's prefill.json).
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Select, Popup } from "gpui-base";
 import { spaces, machines, run, openOverlay, closeOverlay, props, home, shared, setShared, pickFolder, appHome, readTextFile } from "herdr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -43,7 +43,7 @@ const projectDir = (w) => shared("space.dirs")?.[w.id] || w.folder || "";
 
 // The New space form takes { create: true, machine } to start on that machine.
 export const openForm = (p) => openOverlay({ mod: "agents-sidebar-spaces", kind: "dialog", width: 460,
-  height: p.edit ? 600 : p.create && machines().length > 1 ? 330 : 260, props: p });
+  height: p.edit ? 540 : p.create && machines().length > 1 ? 330 : 260, props: p });
 
 const confirmClose = (w) => openOverlay({ mod: "confirm", kind: "dialog", width: 380, height: 170,
   props: { title: `Close ${w.name}?`, detail: `Its ${w.tabs.length} tab${w.tabs.length === 1 ? "" : "s"} and everything running in them stop.`,
@@ -125,6 +125,8 @@ export function initCreate(view, cx) {
   view.newFolder = input(view, "folder", "~ (home)", w ? tildify(projectDir(w)) : "");
   view.defaults = { ...shared("space.defaults")?.[w?.id] };
   view.choices = null;
+  view.open = null; // the open select's key
+  view.selectFocus = Object.fromEntries(["model", "thinking", "permissionMode"].map((k) => [k, cx.focus_handle()]));
   if (w) cx.spawn(async (cx) => {
     const pre = JSON.parse(await readTextFile(`${appHome()}/data/herdr-chat/prefill.json`).catch(() => null) ?? "{}")?.claude ?? {};
     view.choices = { models: (pre.models ?? []).filter((m) => m.enabled !== false), thinking: pre.caps?.thinkingLevels ?? [],
@@ -179,22 +181,42 @@ export function renderCreate(view, t) {
       .text_size(12).text_color(t.foreground)
       .on_click((_e, cx) => { view.machine = m; cx.notify(); })
       .child(svg(I(m ? "server" : "monitor")).size(12)).child(m ?? "This computer")))] : [];
-  // Agent defaults: a row of choices each, "Last used" (null) leaving it to what the space last used.
-  const chip = (id, text, on, action) => h_flex().id(id).h(26).px(9).flex_none().items_center().rounded(7).border_1().cursor_pointer()
-    .border_color(on ? t.accent : t.input).bg(on ? t.raised : t.background).text_size(12).text_color(t.foreground)
-    .on_click((_e, cx) => { action(); cx.notify(); }).child(text);
-  const choiceRow = (key, items, same = (a, b) => a === b) => h_flex().gap(6).flex_wrap()
-    .child(chip(`${key}-last`, "Last used", view.defaults[key] == null, () => { view.defaults[key] = null; }))
-    .children(items.map(([value, text], i) => chip(`${key}-${i}`, text, view.defaults[key] != null && same(view.defaults[key], value),
-      () => { view.defaults[key] = value; })));
+  // Agent defaults: a select each, "Last used" (null) leaving it to what the space last used.
+  // ponytail: pointer only; arrow keys don't move through an open list (Select leaves that to the script).
+  const select = (key, name, items, same = (a, b) => a === b) => {
+    const options = [[null, "Last used"], ...items];
+    const current = options.find(([v]) => v != null && view.defaults[key] != null && same(v, view.defaults[key])) ?? options[0];
+    const open = view.open === key;
+    const trigger = h_flex().id(`${key}-trigger`).h(32).px(10).gap(8).items_center().rounded(8).border_1().cursor_pointer()
+      .border_color(open ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)
+      .on_click((_e, cx) => { view.open = open ? null : key; cx.notify(); })
+      .child(div().flex_1().min_w(0).truncate().text_color(current[0] == null ? t.dim : t.foreground).child(current[1]))
+      .child(svg(I("chevron-down")).size(12).flex_none().text_color(t.dim));
+    const list = v_flex().id(`${key}-list`).w(424).max_h(240).overflow_y_scrollbar().p(4).gap(1).rounded(8).border_1()
+      .border_color(t.input).bg(t.popover).shadow_md()
+      .children(options.map(([v, text], i) => h_flex().id(`${key}-${i}`).h(28).px(8).gap(8).flex_none().items_center().rounded(6)
+        .role("option").cursor_pointer().text_size(12.5).text_color(t.foreground).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { view.defaults[key] = v; view.open = null; cx.notify(); })
+        .child(div().flex_1().min_w(0).truncate().child(text))
+        .when(options[i] === current, (el) => el.child(svg(I("check")).size(12).text_color(t.accent)))));
+    return Select.new(`${key}-select`).accessibility_label(name).open(open).track_focus(view.selectFocus[key])
+      .on_open_change((o, cx) => { view.open = o ? key : null; cx.notify(); })
+      .child(Popup.new(`${key}-popup`, trigger).anchor("bottom_left").when(open, (el) => el.content(list)));
+  };
+  const box = (on) => div().size(14).flex().flex_none().items_center().justify_center().rounded(4).border_1()
+    .border_color(on ? t.accent : t.input).when(on, (el) => el.bg(t.accent)
+      .child(svg(I("check")).size(11).text_color(t.accent_foreground)));
   const c = view.choices;
   const defaults = !edit ? [] : !c ? [label("Loading agent defaults…")] : [
     div().pt(18).text_size(13).font_semibold().child("New agents"),
-    label("Model"), choiceRow("model", c.models.map((m) => [{ provider: m.provider, id: m.id, name: m.name }, m.name]),
+    label("Model"), select("model", "Model", c.models.map((m) => [{ provider: m.provider, id: m.id, name: m.name }, m.name]),
       (a, b) => a.id === b.id && a.provider === b.provider),
-    label("Thinking"), choiceRow("thinking", c.thinking.map((l) => [l, l])),
-    label("Permission mode"), choiceRow("permissionMode", c.modes.map((m) => [m.id, m.label])),
-    label("Worktree"), choiceRow("worktree", [[true, "New worktree"], [false, "No worktree"]]),
+    label("Thinking"), select("thinking", "Thinking", c.thinking.map((l) => [l, l])),
+    label("Permission mode"), select("permissionMode", "Permission mode", c.modes.map((m) => [m.id, m.label])),
+    // Unticked is "no worktree" only once touched or saved that way; left alone it stays with what the space last used.
+    h_flex().id("worktree-box").mt(14).h(28).gap(10).items_center().cursor_pointer().text_size(12.5)
+      .on_click((_e, cx) => { view.defaults.worktree = !view.defaults.worktree; cx.notify(); })
+      .child(box(Boolean(view.defaults.worktree))).child("Start each new agent in a new worktree"),
   ];
   // The picker browses this computer only.
   const local = edit ? !w.machine : !view.machine;
