@@ -105,7 +105,7 @@ async function copyChanges(src, dst) {
 // level and mode, and list commands, before its host exists: {caps, models, defaults: {model, thinking,
 // permissionMode} (a new session's, as a new chat's host first reported them), last: {model, thinking, permissionMode,
 // worktree} (what the last launched chat started with, a fallback for a space with none of its own), spaces: {space id:
-// last} (the same, per space, which a new chat in that space starts on), commands: {folder: [...]}}.
+// last} (the same, per space, which a new chat in that space starts on, under the space's own "space.defaults"), commands: {folder: [...]}}.
 // A file, not localStorage: that's per chat (a mod's views share it only with the same props).
 const PREFILL_FOLDERS = 8;
 const PICK_OPS = ["set_model", "set_thinking", "set_permission_mode"];
@@ -340,7 +340,9 @@ export default class HerdrChat extends View {
       this.pre = (await loadPrefill())[this.provider ?? DEFAULT_PROVIDER] ?? {};
       if (!this.conn.hold) return;
       // The last launch's choices are shown and, as picks, applied by launch (the host starts on its own defaults).
-      const { worktree, ...last } = this.pre.spaces?.[this.spaceId()] ?? this.pre.last ?? {};
+      // The space's own defaults (Manage spaces' Edit form, shared "space.defaults") win over what it last used.
+      const own = Object.fromEntries(Object.entries(shared("space.defaults")?.[this.spaceId()] ?? {}).filter(([, x]) => x != null));
+      const { worktree, ...last } = { ...(this.pre.spaces?.[this.spaceId()] ?? this.pre.last), ...own };
       const seed = {};
       if (last.model?.id) seed.set_model = { provider: last.model.provider, modelId: last.model.id };
       if (last.thinking) seed.set_thinking = { level: last.thinking };

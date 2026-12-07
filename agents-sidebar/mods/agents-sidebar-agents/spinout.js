@@ -2,7 +2,7 @@
 // named after the agent. No command moves a tab between spaces, so the move is an edit of the core's layout document
 // (doc.get, edit, doc.set with the version read, as shepherdr-chat's hostpane.js hides a host), then the tab's
 // terminals are labeled for the new space. The new space gets the old one's settings: its folder ("space.dirs"), its
-// colour, the chat's model picks for it (prefill.json), and the project board's connection (spaces.json and a copy of
+// colour, its agent defaults ("space.defaults"), the chat's model picks for it (prefill.json), and the project board's connection (spaces.json and a copy of
 // its token), with the board filtered to the agent's task and its sub-tasks. Board layout (cards, notes, view) starts fresh.
 // This computer's spaces only: the document edited is this machine's.
 // The agent becomes the space's orchestrator: its terminal is labeled shepherdr.orchestrator (agents-base.js lists it
@@ -136,6 +136,7 @@ export async function spinOut(a, name) {
     const task = taskOf(a);
     copyKey("space.dirs", from.id, id);
     copyKey("space.colors", from.id, id);
+    copyKey("space.defaults", from.id, id);
     setShared("agents-sidebar.context-panel-last-agent", { ...shared("agents-sidebar.context-panel-last-agent"), [id]: a.address });
     await copyBoard(from.id, id, task);
     const terminals = await moveTab(a.tab, { id, name: name ?? "", folder });
