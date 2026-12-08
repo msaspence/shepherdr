@@ -639,7 +639,7 @@ function commentList(v, threads, scope, back = "Comments", pr = null) {
             .when(rest.length > 0, (el) => el.child("·").child(div().flex_none().child(replies(rest.length)))))));
     const row = v.inline ? expander(v, id, head, () => threadBody(t, th, id, pr && { store: (v.state.replies ??= {}), pr, agent: v.agent, reveal: v.reveal }, false))
       : head(entry(t, `c-${id}`, (_e, cx) => openPopup(v, { kind: "thread", items: threads, index: i, pr: pr && prRef(pr) }, back, threadLines(th), cx))).child(icon("chevron-right", t.dim, 12));
-    return [row];
+    return [v.inline ? measured(v.state, `t${id}`, row) : row];
   }));
 }
 
@@ -1030,16 +1030,19 @@ function tabView(t, prs, ctx, loading) {
   const groups = prs.map((pr) => ({ pr, list: items(t, pr, summarize(pr), ctx).map((it) => (it.key === "title"
     ? { ...it, body: null, click: null } : it)) }));
   const unlink = (pr) => h_flex().justify_end().child(removeButton(t, pr, ctx)); // 4px below the original snug spot under the last 30px row
-  return v_flex().gap(24).children(groups.map(({ pr, list }) => v_flex().gap(2).children(list.map((it) => {
+  if (state.scrollTo) state.rowKeys = Object.fromEntries(groups.map(({ pr, list }) => [pr.number, list.map((it) => key(pr, it))]));
+  const row = (pr, it) => {
     const k = key(pr, it), open = Boolean(state.exp?.[k]);
     if (!it.body) return rowHead(t, `tab-${k}`, it).when(Boolean(it.click), (el) => el.on_click(it.click));
     if (ctx.split) return detailRow(t, `tab-${k}`, pr, it, ctx, prs.length > 1);
     if (it.key === "status") return menuRow(t, `tab-${k}`, it, state, null, ctx.cx); // a dropdown, as in the Summary
     return v_flex()
-      .child(rowHead(t, `tab-${k}`, { ...it, chevron: true }, { open })
-        .on_click((_e, cx) => { (state.exp ??= {})[k] = !open; cx.notify(); }))
+      .child(measured(state, `h${k}`, rowHead(t, `tab-${k}`, { ...it, chevron: true }, { open })
+        .on_click((_e, cx) => { (state.exp ??= {})[k] = !open; cx.notify(); })))
       .when(open, (el) => el.child(div().pl(22).pr(4).pb(6).child(it.body(v))));
-  })).child(unlink(pr)))).children(loading);
+  };
+  return v_flex().gap(24).children(groups.map(({ pr, list }) => measured(state, `g${pr.number}`, v_flex().gap(2)
+    .children(list.map((it) => measured(state, `r${key(pr, it)}`, row(pr, it)))).child(unlink(pr))))).children(loading);
 }
 
 // Unlinks the PR from this agent (it stays unlinked, even if it's the agent's branch's).
@@ -1204,7 +1207,7 @@ function goTo(ctx, pr, go, cx) {
   const term = ctx.agent?.terminal;
   if (!term || !go) return;
   if (go.th) return globalThis.contextPanel?.["changes-shepherdr"]?.goto?.(term, pr.url, go.th.path, go.th.line, go.th.side);
-  pendingGo.set(term, { row: `pr${pr.number}-${go.row}`, exp: go.exp ?? [] });
+  pendingGo.set(term, { pr: pr.number, row: `pr${pr.number}-${go.row}`, exp: go.exp ?? [] });
   ctx.show(MOD);
   cx.notify();
 }
@@ -1212,7 +1215,7 @@ function goTo(ctx, pr, go, cx) {
 // comment in the Changes tab). False when no fetched PR of the agent's has it.
 function reveal(terminal, url) {
   const show = (pr, row, exp = []) => {
-    pendingGo.set(terminal, { row: `pr${pr.number}-${row}`, exp });
+    pendingGo.set(terminal, { pr: pr.number, row: `pr${pr.number}-${row}`, exp });
     setShared("agents-sidebar.changes-goto", { agent: terminal, tab: MOD, at: Date.now() });
     globalThis.contextPanelShow?.(panes().find((p) => p.terminal === terminal)?.tab);
     return true;
@@ -1236,7 +1239,51 @@ function takeGo(ctx) {
   const exp = (ctx.state.exp ??= {});
   if (ctx.split) ctx.select(g.row); else exp[g.row] = true;
   for (const k of g.exp) exp[k] = true;
+  // Scrolled to once its rows are measured (scrollJump): the item opened, else the row.
+  ctx.state.scrollTo = { pr: g.pr, row: g.row, inner: g.exp.at(-1) ?? null, at: Date.now() };
+  ctx.state.h = {};
 }
+
+// While a jump waits to scroll (state.scrollTo), `el` reports its height as state.h[key]; else it's left as is.
+const measured = (state, key, el) => !state?.scrollTo ? el
+  : v_flex().id(`m-${key}`).on_size_change((size, cx) => {
+    const h = (state.h ??= {}), px = size.height / (Number(settings().zoom) || 1); // window px, as the panel's own
+    if (h[key] !== px) { h[key] = px; cx.notify(); }
+  }).child(el);
+
+// A jump's scroll (takeGo): once the rows above its target are measured, the panel scrolls the target into view
+// (no layout API gives an element's position, so it's the sum of their heights and the gaps between them). The
+// target: the opened comment thread in the Comments row, else the row itself.
+function scrollJump(ctx, prs, limit) {
+  const s = ctx.state.scrollTo;
+  if (!s || !ctx.revealAt) return;
+  if (Date.now() - s.at > 4000) { ctx.state.scrollTo = null; return; } // never measured (a row gone): give up
+  const H = ctx.state.h ?? {}, sum = (keys, gap) => keys.reduce((n, k) => n + H[k] + gap, 0);
+  const known = (keys) => keys.every((k) => H[k] != null);
+  // The thread, when the target is one: the threads above it in the list, in order.
+  const pr = prs.find((p) => p.number === s.pr);
+  const scope = `pr${s.pr}-all`, ids = s.inner?.startsWith(`${scope}-`) && pr ? pr.threads.map((th) => `t${scope}-${th.id}`) : null;
+  const at = ids ? ids.indexOf(`t${s.inner}`) : -1;
+  const above = at >= 0 ? ids.slice(0, at) : [];
+  if (at >= 0 && !known([...above, ids[at]])) return;
+  let top, h;
+  if (ctx.split) {
+    if (at < 0) { ctx.state.scrollTo = null; return; } // the row's selected: its detail starts at the top
+    top = 10 + 30 + 4 + sum(above, 2); h = H[ids[at]]; // the column's padding, the detail's heading and gap
+  } else {
+    const groups = prs.map((p) => `g${p.number}`), gi = prs.indexOf(pr);
+    const rows = (ctx.state.rowKeys ?? {})[s.pr] ?? [], ri = rows.indexOf(s.row);
+    if (gi < 0 || ri < 0) { ctx.state.scrollTo = null; return; }
+    const need = [...groups.slice(0, gi), ...rows.slice(0, ri + 1).map((k) => `r${k}`), ...(at >= 0 ? [`h${s.row}`] : []), ...(limit ? ["limit"] : [])];
+    if (!known(need)) return;
+    top = 10 + (limit ? H.limit + 4 : 0) + sum(groups.slice(0, gi), 24) + sum(rows.slice(0, ri).map((k) => `r${k}`), 2);
+    if (at >= 0) { top += H[`h${s.row}`] + sum(above, 2); h = H[ids[at]]; } else h = H[`r${s.row}`];
+  }
+  ctx.state.scrollTo = null;
+  ctx.revealAt(top, Math.min(h, 240)); // its start, when it's taller than the panel
+  ctx.cx.notify();
+}
+
 const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
   .map((pr) => ({ pr, list: repairList(t, pr, summarize(pr), ctx.agent?.terminal ? sentOf(ctx.agent.terminal) : {}) })).filter((g) => g.list.length);
 
@@ -1509,7 +1556,8 @@ const register = {
       : !e.prs?.length && !loading.length ? none(t, ctx)
       : tabView(t, e.prs ?? [], ctx, loading);
     // flex_none: the panel's scroll body is a flex column, which would squeeze a tall tab to fit instead of scrolling it.
-    return v_flex().flex_none().gap(4).when(Boolean(limit && e.prs?.length), (el) => el.child(msg(limit, t.blocked))).child(body).when(Boolean(ctx.agent?.terminal), (el) => el.child(actions(t, ctx)));
+    scrollJump(ctx, e.prs ?? [], Boolean(limit && e.prs?.length));
+    return v_flex().flex_none().gap(4).when(Boolean(limit && e.prs?.length), (el) => el.child(measured(ctx.state, "limit", msg(limit, t.blocked)))).child(body).when(Boolean(ctx.agent?.terminal), (el) => el.child(actions(t, ctx)));
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;

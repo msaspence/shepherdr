@@ -369,6 +369,14 @@ export default class Panel extends View {
         this.mark = { scroll: p.scroll, top, h };
         p.scroll.scroll_to_item(2);
       },
+      // reveal's, with no click: h px from `top` in the tab's column content (the detail column's when split and one is
+      // shown), as a mod measured it. Call cx.notify after.
+      revealAt: (top, h) => {
+        const scroll = this.split && this.chosen ? this.detailScroll : this.scroll;
+        if (!scroll) return;
+        this.mark = { scroll, top, h };
+        scroll.scroll_to_item(2);
+      },
       line: (lid, icon, text, right) => this.line(t, lid, icon, text, right),
       split: this.width >= SPLIT,
       // The column a tab's list is drawn in: the left one when split (clamped as the drag is), else the pane.
