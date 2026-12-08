@@ -119,7 +119,10 @@ export function labelOf(chat, { since = 0, turn = null, working = false, given =
       cx.notify();
     });
   }
-  if (s?.label) return s.label;
+  // A task's agent (started from the project board as "OI-1068 Title") keeps its ID in front of Haiku's title: the
+  // board matches agents to cards by it, and the person scans for it.
+  const id = given?.match(/^[A-Z][A-Z0-9]*-\d+\b/)?.[0];
+  if (s?.label) return id && !s.label.includes(id) ? cut(`${id} ${s.label}`) : s.label;
   if (given) return cut(given);
   if (!f.first && !f.busy && f.firstTurn !== turn) {
     f.busy = true;
