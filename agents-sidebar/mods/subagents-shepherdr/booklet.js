@@ -50,7 +50,7 @@ async function start(main, cwd, reg) {
   const parentChat = live(main)?.labels?.["herdr-chat.chat"];
   const r = await hc(["run", "--bg", "--json", "--no-notify", "--parent", main, "--name", name, "--cwd", dir,
     "--label", `herdr-chat.chat=${chat}`, "--label", "herdr-chat.role=subagent", "--label", "herdr-chat.provider=claude",
-    "--label", "title=Build booklet", "--label", `${KIND}=${VERSION}`, "--label", `${SINCE}=${Date.now()}`,
+    "--label", "title=Booklet builder", "--label", `${KIND}=${VERSION}`, "--label", `${SINCE}=${Date.now()}`,
     "--", "/usr/bin/env", ...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), ...(cfg.hc ? [`HERDR_CHAT_HC=${cfg.hc}`] : []), "HERDR_CHAT_STANDALONE=1",
     cfg.host, "serve", "--chat", chat, "--cwd", dir, "--state-dir", chatsDir(), "--app-home", appHome(), "--provider", "claude",
     "--fork-from", reg.sessionFile, "--sub-parent", main, ...(parentChat ? ["--sub-parent-chat", parentChat] : []), "--sub-name", name,

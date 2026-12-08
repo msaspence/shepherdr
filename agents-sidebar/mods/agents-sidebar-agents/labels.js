@@ -79,7 +79,7 @@ async function generate(chat, since, prev) {
   const claude = (await exec("test", ["-x", `${home()}/.local/bin/claude`])).code === 0 ? `${home()}/.local/bin/claude` : "claude";
   // No settings (so no plugins or their hooks, which would talk to it as an agent), MCP servers or tools.
   const r = await exec(claude, ["-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
-    "--system-prompt", "You title conversations between a person and an AI coding agent: 2 to 6 words naming the conversation's main thread, the goal it was started for as it has evolved. Later messages that refine, fix, test or iterate on that same work don't change it; only a clear move to a different goal does. If the current title still fits, reply with it unchanged. Reply with the title only, no quotes or end punctuation.",
+    "--system-prompt", "You title conversations between a person and an AI coding agent: 2 to 6 words naming the conversation's main thread, the goal it was started for as it has evolved. Make it a noun phrase naming the agent or the work, not a command: 'Booklet builder' or 'Login bug fix', never 'Build booklet' or 'Fix login bug'. Later messages that refine, fix, test or iterate on that same work don't change it; only a clear move to a different goal does. If the current title still fits (and is a noun phrase), reply with it unchanged. Reply with the title only, no quotes or end punctuation.",
     "--tools", "", "--", prompt], { cwd: home(), timeout: 60000 });
   const title = r.code === 0 ? r.stdout.trim().split("\n")[0].replace(/^["'#*\s]+|["'*\s.]+$/g, "") : "";
   return title && title.split(/\s+/).length <= 8 ? cut(title) : null; // anything longer isn't a title
