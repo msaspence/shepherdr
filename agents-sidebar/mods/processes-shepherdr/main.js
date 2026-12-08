@@ -53,14 +53,21 @@ const SNAP = "ps -A -o pid=,ppid=,pgid=,etime=,command=; echo ---; lsof -nP -iTC
 // ps's elapsed time ([[dd-]hh:]mm:ss) in seconds.
 export const seconds = (e) => e.split(/[-:]/).map(Number).reverse().reduce((s, n, i) => s + n * [1, 60, 3600, 86400][i], 0);
 
+// A task runs in the copy that started it: a panel, the menu, the loader window. When that copy closes or reloads,
+// Herdr drops the task mid-await without running its finally, so a busy flag it set would stay set and stop that
+// work until this mod reloads (a frozen process table: processes started since never show). So a busy flag holds
+// when its task started (0: none), and one older than LOST counts as a lost task and lets the next one start.
+const LOST = 20_000;
+const busy = (since) => Date.now() - since < LOST;
+
 // One table for every panel: { at, busy, ps: pid -> { pid, ppid, pgid, age, cmd }, kids: pid -> [pid], ports }.
-let snap = { at: 0, busy: false, ps: new Map(), kids: new Map(), ports: new Map() };
+let snap = { at: 0, busy: 0, ps: new Map(), kids: new Map(), ports: new Map() };
 const roots = new Map(); // terminal (an agent, or one it started) -> its program's pid
 const argvs = new Map(); // terminal -> its argv
 const wanted = new Set(); // agent terminals any panel has asked about
 const outputs = new Map(); // wrapper pid -> its stdout file, or null when it isn't a file
 const cwds = new Map(); // pid (a wrapper or a process under one) -> its folder now (a command's `cd` moves it)
-const packages = new Map(); // folder -> { name, deps: Set } from its package.json, null for none, or "loading"
+const packages = new Map(); // folder -> { name, deps: Set } from its package.json, null for none, or when its read started
 const transcripts = new Map(); // transcript path -> { descs: command -> description, tried: command -> when, busy }
 const tails = new Map(); // output file -> { at, text, busy }
 
@@ -108,9 +115,9 @@ async function refresh(terms) {
 // seconds: a command can start before its call is written there).
 function describe(transcript, cmd, cx) {
   let e = transcripts.get(transcript);
-  if (!e) transcripts.set(transcript, (e = { descs: new Map(), tried: new Map(), busy: false }));
-  if (e.descs.has(cmd) || Date.now() - (e.tried.get(cmd) ?? 0) < POLL || e.busy || checking()) return e.descs.get(cmd) ?? null;
-  e.busy = true;
+  if (!e) transcripts.set(transcript, (e = { descs: new Map(), tried: new Map(), busy: 0 }));
+  if (e.descs.has(cmd) || Date.now() - (e.tried.get(cmd) ?? 0) < POLL || busy(e.busy) || checking()) return e.descs.get(cmd) ?? null;
+  e.busy = Date.now();
   e.tried.set(cmd, Date.now());
   cx.spawn(async (cx) => {
     const r = await exec("grep", ["-F", '"name":"Bash"', transcript]).catch(() => null);
@@ -121,7 +128,7 @@ function describe(transcript, cmd, cx) {
         }
       } catch {}
     }
-    e.busy = false;
+    e.busy = 0;
     cx.notify();
   });
   return null;
@@ -280,8 +287,9 @@ export function packageTitle(cmd, cmds, pkg) {
 // A folder's package.json, read once (null until read, or when it has none or it has no name).
 function packageIn(dir, cx) {
   if (!dir || checking()) return null;
-  if (!packages.has(dir)) {
-    packages.set(dir, "loading");
+  const was = packages.get(dir);
+  if (was === undefined || (typeof was === "number" && !busy(was))) {
+    packages.set(dir, Date.now());
     cx.spawn(async (cx) => {
       try {
         const j = JSON.parse(await readFile(`${dir}/package.json`, "utf8"));
@@ -291,7 +299,7 @@ function packageIn(dir, cx) {
     });
   }
   const pkg = packages.get(dir);
-  return pkg === "loading" ? null : pkg;
+  return typeof pkg === "number" ? null : pkg;
 }
 
 // A terminal that's an agent (a sub-agent, which the agents sidebar shows), not a process: an agent program, a
@@ -305,12 +313,12 @@ function load(ctx) {
   wanted.add(term);
   const started = terminals().filter((k) => k.parent === term && k.state === "live" && !isAgent(k));
   for (const k of started) wanted.add(k.address);
-  if (!snap.busy && !checking() && Date.now() - snap.at > POLL) {
-    snap.busy = true;
+  if (!busy(snap.busy) && !checking() && Date.now() - snap.at > POLL) {
+    snap.busy = Date.now();
     ctx.cx.spawn(async (cx) => {
       try { await refresh(wanted); } catch {}
       snap.at = Date.now();
-      snap.busy = false;
+      snap.busy = 0;
       cx.notify();
     });
   }
@@ -363,27 +371,28 @@ const SHOWN_MS = 10_000; // the long poll stops this long after the output was l
 const GROWS = 'n=$(stat -f%z "$1"); while [ "$(stat -f%z "$1")" = "$n" ]; do sleep 0.2; done';
 function tail(out, cx) {
   let e = tails.get(out);
-  if (!e) tails.set(out, (e = { at: 0, text: null, busy: false, seen: 0, watching: false }));
+  if (!e) tails.set(out, (e = { at: 0, text: null, busy: 0, seen: 0, watching: 0 }));
   e.seen = Date.now();
   if (checking()) return e.text;
   const read = async (cx) => {
-    if (e.busy) return;
-    e.busy = true;
+    if (busy(e.busy)) return;
+    e.busy = Date.now();
     const r = await exec("tail", ["-c", String(OUT_BYTES), out]).catch(() => null);
     e.text = (r?.stdout ?? "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").map((l) => l.split("\r").pop()).join("\n");
     e.at = Date.now();
-    e.busy = false;
+    e.busy = 0;
     cx.notify();
   };
   if (Date.now() - e.at > POLL) cx.spawn(read);
-  if (!e.watching) {
-    e.watching = true;
+  if (!busy(e.watching)) {
+    e.watching = Date.now();
     cx.spawn(async (cx) => {
       while (Date.now() - e.seen < SHOWN_MS && [...outputs.values()].includes(out)) {
+        e.watching = Date.now(); // each pass waits at most SHOWN_MS, under LOST
         const r = await exec("sh", ["-c", GROWS, "grows", out], { timeout: SHOWN_MS }).catch(() => null);
         if (r?.code === 0) await read(cx);
       }
-      e.watching = false;
+      e.watching = 0;
     });
   }
   return e.text;
@@ -393,14 +402,14 @@ function tail(out, cx) {
 function hcTail(addr, cx) {
   const key = `hc:${addr}`;
   let e = tails.get(key);
-  if (!e) tails.set(key, (e = { at: 0, text: null, busy: false }));
-  if (checking() || e.busy || Date.now() - e.at < POLL) return e.text;
-  e.busy = true;
+  if (!e) tails.set(key, (e = { at: 0, text: null, busy: 0 }));
+  if (checking() || busy(e.busy) || Date.now() - e.at < POLL) return e.text;
+  e.busy = Date.now();
   cx.spawn(async (cx) => {
     const r = await hc(["read", addr, "--lines", "400"]).catch(() => null);
     e.text = (r?.stdout ?? "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").slice(-OUT_BYTES);
     e.at = Date.now();
-    e.busy = false;
+    e.busy = 0;
     cx.notify();
   });
   return e.text;
@@ -435,14 +444,14 @@ function run() {
   return JSON.stringify({ def, list });
 }`;
 const browsers = () => shared(BROWSERS) ?? { def: null, list: [] };
-let probing = false;
+let probing = 0;
 // Refreshes the browser list (each copy that shows it does, once), saving it only when it changed.
 function probeBrowsers(cx) {
-  if (checking() || probing) return;
-  probing = true;
+  if (checking() || busy(probing)) return;
+  probing = Date.now();
   cx.spawn(async (cx) => {
     const r = await exec("osascript", ["-l", "JavaScript", "-e", PROBE]).catch(() => null);
-    probing = false;
+    probing = 0;
     if (r?.code !== 0) return;
     const next = JSON.parse(r.stdout);
     if (JSON.stringify(next) !== JSON.stringify(shared(BROWSERS))) setShared(BROWSERS, next);
@@ -655,6 +664,7 @@ export function check() {
   if (wrapped("/usr/bin/node server.js") !== null) throw new Error("wrapped should skip other processes");
   const ports = listening("p12\nf19\nn127.0.0.1:5173\nf20\nn[::1]:5173\np40\nf3\nn*:3000");
   if ([...ports.get(12)].join() !== "5173" || [...ports.get(40)].join() !== "3000") throw new Error("listening is wrong");
+  if (busy(0) || !busy(Date.now() - 1000) || busy(Date.now() - LOST - 1)) throw new Error("busy is wrong");
   if (seconds("05:03") !== 303 || seconds("1-02:00:01") !== 93601) throw new Error("seconds is wrong");
   if (plainTitle("cd /x/y && npm test") !== "npm test") throw new Error("plainTitle is wrong");
   if (isAgent({ program: { agent: false }, labels: {} }) || !isAgent({ template: "claude-chat" }) || !isAgent({ program: { agent: true } })) throw new Error("isAgent is wrong");
