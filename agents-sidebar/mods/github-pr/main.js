@@ -1232,10 +1232,22 @@ const leaves = (g) => g.children ?? [{ id: g.item.id, item: g.item }];
 // (a Claude Code TUI started with `hc run -- claude`, say), gets them typed in as one prompt instead (hc send to the
 // chat's host, as agent.mjs --report does; it waits out a person's draft); if that fails they're unmarked, so Auto
 // fix tries again.
-function sendRepairs(terminal, tab, items, pairs) {
+// Auto fix's are always typed in, as a message from "Auto fix" (hc's envelope, which the chat shows as a report card),
+// each item in an attachment tag (shepherdr-chat's util.js fixBlock, kept in step) so the card shows it as a chip and
+// keeps its instructions out of sight until it's opened.
+const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+const TAGGED = ["pr-comment", "instructions"];
+const fixBlock = (f) => TAGGED.includes(f.kind)
+  ? `<${f.kind} on="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</${f.kind}>`
+  : `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
+function autoText(items) {
+  const n = items.filter((x) => x.kind !== "instructions").length;
+  return `<hc from="Auto fix">[Message from Auto fix]\n\n${n === 1 ? "A new repair" : `${n} new repairs`} on your PR: each attachment below says what to do.\n\n${items.map(fixBlock).join("\n\n")}</hc>`;
+}
+function sendRepairs(terminal, tab, items, pairs, auto = false) {
   markSent(terminal, pairs);
-  if (!hasChat(terminal) || focused()?.tab !== tab) {
-    hc(["send", terminal, items.map((x) => x.prompt).join("\n\n")])
+  if (auto || !hasChat(terminal) || focused()?.tab !== tab) {
+    hc(["send", terminal, auto ? autoText(items) : items.map((x) => x.prompt).join("\n\n")])
       .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`); })
       .catch((e) => {
         unmarkSent(terminal, pairs.map(([k]) => k));
@@ -1273,13 +1285,13 @@ function unmarkSent(terminal, keys) {
 // pushed commit has reported, so a fix isn't pushed over a run still going (and later failures go in the same push).
 // Run for every agent, panel open or not, by agents-sidebar-agents (always shown) on a timer: cx is its, so fetches
 // run there (load fetches an agent's PRs again only when the PR poller sees them change).
-const holdItem = (pr) => ({ id: `hold:${pr.url}`, label: `Hold the push for #${pr.number}'s checks`, url: pr.url,
+const holdItem = (pr) => ({ id: `hold:${pr.url}`, kind: "instructions", label: `Hold the push for #${pr.number}'s checks`, url: pr.url,
   prompt: [`Don't push these fixes to PR #${pr.number} (${pr.url}) until every check on its currently pushed commit has reported: commit locally, then wait with \`gh pr checks ${pr.url} --watch --interval 60\` (it returns once none are pending).`,
     "If more checks fail meanwhile, fix those too, then push everything together once.",
     "If anything needs my decision before you can push (a force-push, which history to keep, a request from another session, a product call), don't end your turn with the question in your reply: ask me with the AskUserQuestion tool, then act on my answer."].join("\n") });
 // Sent by Auto fix alongside CodeRabbit's comments: the agent answers CodeRabbit on GitHub, fix or not, until it agrees
 // (its replies come back here as the thread listed afresh); what needs the person goes to them as a question.
-const rabbitItem = (pr) => ({ id: `rabbit:${pr.url}`, label: `Answer CodeRabbit on #${pr.number}`, url: pr.url,
+const rabbitItem = (pr) => ({ id: `rabbit:${pr.url}`, kind: "instructions", label: `Answer CodeRabbit on #${pr.number}`, url: pr.url,
   prompt: [`CodeRabbit's comments here are on PR #${pr.number} (${pr.url}). Reply to CodeRabbit in each comment's own thread on GitHub (gh api repos/{owner}/{repo}/pulls/${pr.number}/comments/<comment id>/replies -f body=...), every time:`,
     "- If you fixed it, say what you changed and in which commit.",
     "- If you chose not to fix it, you must still reply: say why, with the evidence, and ask CodeRabbit to confirm. Don't resolve the thread yourself until CodeRabbit agrees.",
@@ -1322,7 +1334,7 @@ function autoFixAll(cx) {
       keys.push(...fresh.map((x) => [sentKey(pr, x.id), pr.sha]));
     }
     if (!items.length) continue;
-    sendRepairs(p.terminal, p.tab, items, keys);
+    sendRepairs(p.terminal, p.tab, items, keys, true);
   }
 }
 

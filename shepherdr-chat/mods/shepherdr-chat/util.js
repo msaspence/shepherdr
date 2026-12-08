@@ -202,9 +202,10 @@ const unattr = (v) => v.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 // A PR comment (kind "pr-comment", github-pr's send-to-chat) goes in a <pr-comment> tag the same way: its prompt
 // points at the comment on GitHub, not its text, so the agent fetches the latest version. A local comment on a
 // task's line (kind "task-comment", project-board's Task page) goes in a <task-comment> tag, and one on a part of a
-// build booklet (kind "booklet-comment", build-booklet) in a <booklet-comment> tag.
-const LOCAL_KINDS = ["pr-comment", "task-comment", "booklet-comment"];
-const KIND_LABEL = { "pr-comment": "PR comment", "task-comment": "Task comment", "booklet-comment": "Booklet comment" };
+// build booklet (kind "booklet-comment", build-booklet) in a <booklet-comment> tag. Standing instructions sent with
+// repairs (kind "instructions", github-pr's Auto fix) go in an <instructions> tag.
+const LOCAL_KINDS = ["pr-comment", "task-comment", "booklet-comment", "instructions"];
+const KIND_LABEL = { "pr-comment": "PR comment", "task-comment": "Task comment", "booklet-comment": "Booklet comment", instructions: "Instructions" };
 export const fixBlock = (f) => LOCAL_KINDS.includes(f.kind)
   ? `<${f.kind} on="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</${f.kind}>`
   : `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
@@ -237,7 +238,7 @@ export function splitReplies(text = "") {
 // A sent message's own text, and the attachments withComments put after it.
 export function splitAttachments(text = "") {
   const fixes = [], comments = [];
-  let rest = text.replace(/\n*<(fix-request|pr-comment|task-comment|booklet-comment) (?:check|on)="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/\1>/g, (_m, tag, label, url, prompt) => {
+  let rest = text.replace(/\n*<(fix-request|pr-comment|task-comment|booklet-comment|instructions) (?:check|on)="([^"]*)"(?: url="([^"]*)")?>\n?([\s\S]*?)\n?<\/\1>/g, (_m, tag, label, url, prompt) => {
     fixes.push({ ...(tag !== "fix-request" && { kind: tag }), label: unattr(label), url: url ? unattr(url) : null, prompt });
     return "";
   });
@@ -278,7 +279,7 @@ export function attachmentChip(id, t, a, { onClick, onRemove, open } = {}) {
     .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
     .when(Boolean(onClick), (el) => el.cursor_pointer().map((h) => hov(h, id, (s) => s.border_color(t.accent))).on_click(onClick))
     // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
-    .child(icon(fix && !prc ? "wrench" : "message-square", 12))
+    .child(icon(a.kind === "instructions" ? "info" : fix && !prc ? "wrench" : "message-square", 12))
     .child(div().flex_none().text_color(t.accent).child(prc ? KIND_LABEL[a.kind] : fix ? "Fix" : `${a.reply || a.replyTo ? "Reply · " : ""}${commentWhere(a).split("/").pop()}`))
     .child(div().min_w(0).truncate().child(fix ? a.label : a.text.replace(/\s+/g, " ")))
     .when(open != null, (el) => el.child(icon(open ? "chevron-up" : "chevron-down", 10)))

@@ -179,7 +179,8 @@ function attachmentBody(it, a, i, c) {
   const t = c.t;
   const fix = Boolean(a.prompt);
   const gh = fix && a.url && /^https:\/\/github\.com\//.test(a.url);
-  const label = a.kind === "pr-comment" ? a.url && "View the comment on GitHub"
+  const label = a.kind === "instructions" ? null
+    : a.kind === "pr-comment" ? a.url && "View the comment on GitHub"
     : a.kind === "task-comment" ? a.url && "View the task in Notion"
     : fix ? (a.url && (gh ? "View the check on GitHub" : "View the check's details")) : "Show in Changes";
   const go = fix ? (a.url && ((_e, cx) => cx.open_url(a.url))) : c.revealComment && ((_e, cx) => c.revealComment(a, cx));
@@ -214,14 +215,20 @@ function skillPill(it, s, i, c) {
 // markdown, folded to its first lines when long (a click on the header or "Show all" opens it).
 const REPORT_LINES = 10;
 // Local edit: dir "to": a reply sent back the other way (rowBody), headed "to <terminal>".
-function report(it, from, text, c, dir = "from") {
+function report(it, from, raw, c, dir = "from") {
   const t = c.t;
+  // Attachments it carries (Auto fix's repairs): chips under the body, each opening in place, as in a bubble.
+  const att = splitAttachments(raw ?? ""), atts = [...att.fixes, ...att.comments], text = att.text;
+  const attKey = (i) => `att:${it.id}:${i}`;
+  const chips = atts.map((a, i) => attachmentChip(`att-${it.id}-${i}`, t, a, {
+    open: c.expanded.has(attKey(i)), onClick: (_e, cx) => c.toggle(attKey(i), cx) }));
+  const attBody = atts.flatMap((a, i) => (c.expanded.has(attKey(i)) ? [attachmentBody(it, a, i, c)] : []));
   const lines = (text ?? "").split("\n");
   const long = lines.length > REPORT_LINES + 2 || (text ?? "").length > 1200;
   const open = !long || c.expanded.has(`report:${it.id}`);
   const shown = open ? text : lines.slice(0, REPORT_LINES).join("\n").slice(0, 1000).trimEnd() + "\n\n…";
   // Its actions sit in the header (a click there doesn't fold the card): no row under it.
-  const acts = h_flex().id(`report-acts-${it.id}`).flex_none().on_click((_e, cx) => cx.stop_propagation()).child(actions(it, null, c, { text }));
+  const acts = h_flex().id(`report-acts-${it.id}`).flex_none().on_click((_e, cx) => cx.stop_propagation()).child(actions(it, null, c, { text: raw }));
   return hoverable(v_flex(), it, c)
     .child(v_flex().id(`report-${it.id}`).w_full().rounded(10).border_1().border_color(t.border).bg(t.surface).overflow_hidden()
       .child(h_flex().id(`report-head-${it.id}`).h(30).px(10).gap(7).items_center().text_size(12).text_color(t.muted)
@@ -237,7 +244,9 @@ function report(it, from, text, c, dir = "from") {
       .child(div().border_t_1().border_color(c.line).px(12).py(8).text_size(13.5).line_height("20px")
         .child(prose(`rp-${it.id}-${open ? 1 : 0}`, shown || " ")))
       .when(long && !open, (e) => e.child(div().id(`report-more-${it.id}`).px(12).pb(8).text_size(11.5).text_color(t.accent).cursor_pointer()
-        .on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)).child("Show all"))));
+        .on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)).child("Show all")))
+      .when(chips.length > 0, (e) => e.child(v_flex().px(12).pb(8).gap(6)
+        .child(h_flex().gap(6).flex_wrap().children(chips)).children(attBody))));
 }
 
 // `slot`: the actions and footer in a row under the answer (it ends its turn:
