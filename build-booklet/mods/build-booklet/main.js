@@ -701,6 +701,8 @@ const FORM_H = 190; // about a comment form's height, for scrolling it into view
 // props wait here and set_props carries only { pid, key }.
 const VIEW_PROPS = new Map(); // pid -> body's props
 let pids = 0;
+const VIEWS = new WeakMap(); // panel -> { of, view, key, making, pid }: the Booklet tab's child, per panel
+const logError = (m) => exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} ${m}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
 class BookletView extends View {
   init({ pid }, cx) { this.pid = pid; this.scroll = ScrollHandle.new(); this.mark = null; this.shield = cx.new(ScrollShield); }
   get p() { return VIEW_PROPS.get(this.pid); }
@@ -951,37 +953,38 @@ function statusRow(t, term, cx, prefs = null) {
       status && [status.status, status.icon, status.building, status.builder?.address ?? null, Boolean(ctx.prefs?.auto)], t.bg, t.text, t.accent,
       threadsAll(), Object.values(shared(CHAT_QUEUE) ?? {}).map((q) => q.length)]);
     if (checking()) return body(p, cx);
-    // A reload's old child is dropped, not released: release() is refused during a render, and right after one the
-    // panel's last frame still mounts it ("released and can no longer be mounted"). Only a reload leaves one behind.
-    if (st.viewOf !== BookletView) { st.view = null; st.making = false; st.viewOf = BookletView; }
-    VIEW_PROPS.set((st.pid ??= `booklet-${++pids}`), p);
-    // set_props can't run during a render: from a task right after it. The view reads the props from VIEW_PROPS, so
-    // it goes straight from the old booklet to the new one. A child the host released (the tab hidden) is made again,
-    // the old one drawn (if it still mounts) until then.
-    if (st.view && st.viewKey !== key) {
-      st.viewKey = key;
-      const view = st.view;
-      cx.spawn(async (cx) => {
-        await null;
-        try { view.set_props({ pid: st.pid, key }); } catch (err) {
-          if (!/released/.test(err?.message ?? "")) exec("/bin/sh", ["-c", 'echo "$1" >> "$2"', "_", `${new Date().toISOString()} set_props: ${err?.message} ${err?.stack ?? err}`, `${home()}/.config/herdr-app/data/build-booklet/errors.log`]).catch(() => {});
-          if (st.view === view) { st.stale = true; cx.notify(); }
+    // The child belongs to the panel that made it, but ctx.state is shared by the panel's instances, so keep one per
+    // panel (as subagents-shepherdr's chats): mounting another panel's child failed as released, over and over (blank).
+    // A reload of this mod makes a new one (BookletView's class differs).
+    let v = VIEWS.get(ctx.panel);
+    if (!v || v.of !== BookletView) VIEWS.set(ctx.panel, (v = { of: BookletView, view: null, key: null, making: false, pid: `booklet-${++pids}` }));
+    VIEW_PROPS.set(v.pid, p);
+    // set_props can't run during a render: from a timer right after it. The view reads its props from VIEW_PROPS, so
+    // it goes straight from the old booklet to the new one.
+    if (v.view && v.key !== key) {
+      v.key = key;
+      const view = v.view;
+      cx.timer.after(0, (cx) => {
+        try { view.set_props({ pid: v.pid, key }); } catch (err) {
+          logError(`set_props: ${err?.message}`);
+          if (v.view === view) { v.view = null; cx.notify(); }
         }
       });
     }
-    if ((!st.view || st.stale) && !st.making) {
-      st.making = true;
-      // A task's body runs at once, inside this render, until its first await; cx.new isn't allowed there.
-      cx.spawn(async (cx) => {
-        await null;
-        try { st.view = cx.new(BookletView, { pid: st.pid, key }); st.viewKey = key; st.stale = false; cx.notify(); } finally { st.making = false; }
+    if (!v.view && !v.making) {
+      v.making = true;
+      // Not during the render (cx.new throws there): a timer, as subagents-shepherdr makes its chats.
+      cx.timer.after(0, (cx) => {
+        try { v.view = cx.new(BookletView, { pid: v.pid, key }); v.key = key; cx.notify(); } finally { v.making = false; }
       });
     }
-    if (!st.view) return div();
-    try { return v_flex().size_full().min_h(0).child(st.view); } catch (err) {
+    if (!v.view) return div();
+    // The host can still release it (the tab hidden): make it again.
+    try { return v_flex().size_full().min_h(0).child(v.view); } catch (err) {
       if (!/released/.test(err?.message ?? "")) throw err;
-      st.view = null; st.viewKey = null;
-      cx.spawn(async (cx) => { await null; cx.notify(); });
+      logError(`mount: ${err?.message}`);
+      v.view = null;
+      cx.timer.after(0, (cx) => cx.notify());
       return div();
     }
   },
