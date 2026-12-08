@@ -211,7 +211,7 @@ function revealButton(id, a, c) {
   return h_flex().id(id).flex_none().h(26).px(7).items_center().rounded_r(6).border_1().border_color(t.border).bg(t.raised)
     .text_color(t.muted).cursor_pointer().tooltip("Show in the panel")
     .map((h) => hov(h, id, (s) => s.text_color(t.foreground).border_color(t.accent)))
-    .on_click((_e, cx) => c.revealAttachment(a, cx)).child(icon("panel", 12));
+    .on_click((_e, cx) => c.revealAttachment(a, cx)).child(icon("panel-right", 12));
 }
 
 // An opened attachment: the text the agent got for it, then a link to where it came from.
