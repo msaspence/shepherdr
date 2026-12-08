@@ -661,12 +661,22 @@ export default class HerdrChat extends View {
     return this.myPane()?.tab ?? (this.embedded ? `chat:${this.chat}` : null);
   }
 
+  // With the attachments it starts with (seedAttach) until they're queued, so they show from the first frame: the
+  // queue needs the chat's pane, which takes a moment to find (lookupPlace).
   comments() {
+    const queued = this.queuedComments();
+    if (this.seedAttached || !this.seedAttach.length || this.sentAny()) return queued;
+    return [...queued, ...this.seedAttach.filter((a) => !queued.some((q) => q.id === a.id))];
+  }
+
+  queuedComments() {
     const tab = this.queueKey();
     return (tab && shared(COMMENTS)?.[tab]) || [];
   }
 
+  // A write takes the starting attachments over (a ✕ on one drops it for good, and a send sends them).
   setComments(list) {
+    this.seedAttached = true;
     const tab = this.queueKey();
     if (tab) setShared(COMMENTS, { ...(shared(COMMENTS) ?? {}), [tab]: list });
   }
@@ -795,7 +805,7 @@ export default class HerdrChat extends View {
     if (this.task && !this.sentAny() && !this.composer.value.trim() && !this.composer.chips.length) {
       // Only with text to put back: this runs from render too, where setting the field throws (Herdr's error bar).
       if (this.seedText) this.composer.set(this.seedText);
-      if (!this.comments().length) this.seedAttached = false;
+      if (!this.queuedComments().length) this.seedAttached = false;
     }
     this.refocus(cx);
     return true;
@@ -816,8 +826,6 @@ export default class HerdrChat extends View {
         if (JSON.stringify(st) !== JSON.stringify(this.discoveryStage)) { this.discoveryStage = st; cx.notify(); }
       });
     }
-    // A task's ID and title, put in the composer by every open (the tab's props keep them): once the chat turns out
-    // to be sent (reopened, restarted, reloaded), gone for good unless it's been edited.
     // Its starting attachments, queued once it has a queue (its pane), and again as above, until it's sent.
     if (this.seedAttach.length && !this.seedAttached && this.queueKey()) {
       this.seedAttached = true;
@@ -827,6 +835,8 @@ export default class HerdrChat extends View {
         if (add.length) { this.setComments([...this.comments(), ...add]); cx.notify(); }
       }
     }
+    // A task's ID and title, put in the composer by every open (the tab's props keep them): once the chat turns out
+    // to be sent (reopened, restarted, reloaded), gone for good unless it's been edited.
     if (this.seedText && this.sentAny()) {
       if (this.composer.value === this.seedText) this.composer.clear();
       this.seedText = "";
