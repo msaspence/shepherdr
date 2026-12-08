@@ -1242,7 +1242,7 @@ const fixBlock = (f) => TAGGED.includes(f.kind)
   : `<fix-request check="${attr(f.label)}"${f.url ? ` url="${attr(f.url)}"` : ""}>\n${f.prompt}\n</fix-request>`;
 function autoText(items) {
   const n = items.filter((x) => x.kind !== "instructions").length;
-  return `<hc from="Auto fix">[Message from Auto fix]\n\n${n === 1 ? "A new repair" : `${n} new repairs`} on your PR: each attachment below says what to do.\n\n${items.map(fixBlock).join("\n\n")}</hc>`;
+  return `<hc from="Auto fix">${n === 1 ? "A new repair" : `${n} new repairs`} on your PR: each attachment below says what to do.\n\n${items.map(fixBlock).join("\n\n")}</hc>`;
 }
 function sendRepairs(terminal, tab, items, pairs, auto = false) {
   markSent(terminal, pairs);
