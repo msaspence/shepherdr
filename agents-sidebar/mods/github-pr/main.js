@@ -1221,7 +1221,8 @@ function reveal(terminal, url) {
     const i = sortedChecks(pr).findIndex((ch) => ch.url === url);
     if (i >= 0) return show(pr, "checks", [`pr${pr.number}-ck-${i}`]);
     const th = pr.threads.find((th) => th.comments.some((c) => c.url === url));
-    if (th?.path && globalThis.contextPanel?.["changes-shepherdr"]?.goto) { globalThis.contextPanel["changes-shepherdr"].goto(terminal, pr.url, th.path, th.line, th.side); return true; }
+    // In Changes only where its diff draws it (threadsOn's test; a resolved one only while shown): else the PR tab.
+    if (th?.path && th.line && !th.outdated && !th.resolved && globalThis.contextPanel?.["changes-shepherdr"]?.goto) { globalThis.contextPanel["changes-shepherdr"].goto(terminal, pr.url, th.path, th.line, th.side); return true; }
     if (th) return show(pr, "comments", [`pr${pr.number}-all-${th.id}`]);
     const r = pr.reviews.find((r) => r.url === url);
     if (r) return show(pr, "reviews", [`pr${pr.number}-rv-${r.login}`]);

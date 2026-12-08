@@ -620,11 +620,6 @@ export default class HerdrChat extends View {
       return globalThis.contextPanelShow?.(me.tab);
     }
     if (!tab && term && reg["github-pr"]?.reveal?.(term, a.url)) return;
-    // A line comment the PR tab hasn't loaded (resolved since, another PR): its file and line from the label
-    // ("coderabbitai on docs/testing.md:106"), in Changes' scope for the PR.
-    const line = a.kind === "pr-comment" && / on (.+):(\d+)(?:-(\d+))?$/.exec(a.label ?? "");
-    const pr = a.url?.replace(/#.*$/, "");
-    if (line && term && reg["changes-shepherdr"]?.goto) return reg["changes-shepherdr"].goto(term, pr, line[1], +(line[3] ?? line[2]));
     if (a.url) cx.open_url(a.url);
   }
 
