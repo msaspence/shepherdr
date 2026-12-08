@@ -14,7 +14,7 @@ import { randomBytes } from "crypto";
 import { SINCE } from "./side.js";
 
 const KIND = "shepherdr.booklet"; // its version: one started with older tools or brief isn't reused
-const VERSION = "4";
+const VERSION = "5";
 // Each agent's booklet: one file, named by its terminal (as the context panel keys its per-agent state).
 const BOOKLETS = () => `${appHome()}/data/build-booklet/booklets`;
 const bookletFile = (main) => `${BOOKLETS()}/${main}.json`;
@@ -26,7 +26,7 @@ const live = (addr) => terminals().find((t) => t.address === addr && t.state ===
 
 // Read anything, write only booklets; dontAsk denies the rest rather than asking.
 const tools = (main, transcriptDir) => [
-  "--permission-mode", "dontAsk", "--strict-mcp-config",
+  "--permission-mode", "dontAsk", "--strict-mcp-config", "--model", "sonnet", "--effort", "medium", // summarising, not reasoning: Opus is overkill
   // Outside the project: dontAsk would refuse even reading them. The transcript's, to catch up when briefed again.
   "--add-dir", BOOKLETS(), ...(transcriptDir ? ["--add-dir", transcriptDir] : []),
   "--allowedTools", "Read", "Grep", "Glob", "Skill", `Write(${rulePath(bookletFile(main))})`, `Edit(${rulePath(bookletFile(main))})`,
@@ -87,10 +87,10 @@ async function brief(main, cwd, ask, old) {
   if (!reuse) for (const t of builders(main)) if (t.address !== r.address) hc(["kill", t.address]); // their sessions stay on disk
   const file = (await exec("test", ["-f", bookletFile(main)])).code === 0 ? bookletFile(main) : null;
   const text = [
-    file ? `Update the build booklet at ${file} with the build-booklet skill (Skill tool), so it shows the session as it is now. Don't start over: read it, keep what's still right, and change only what the work since has changed (evolution included).`
+    file ? `Update the build booklet at ${file} with the build-booklet skill (Skill tool), so it shows the session as it is now. Don't start over: read it, keep what's still right, and change only what the work since has changed (evolution included), each with the Edit tool: don't Write the whole file again. If nothing since it was written changed the code, a decision or the design, reply \`No change\` and stop: don't read code or touch the file.`
       : [`Build the build booklet for this session with the build-booklet skill (Skill tool), at ${bookletFile(main)}, in two phases, so the person sees it start at once:`,
         `1. Header first, fast: from what you already know (this conversation and \`git diff --stat\`, nothing deeper), write the booklet with only "title", "meta", "lid" and "parts", plus "building": true. Do this within a minute or so, before reading any code.`,
-        "2. Then the content: read what you need and add the other sections (subs, gears, steps, bricks, evolution, quiz), rewriting the file as each is done. Fix the header too if the reading changes it. The last write leaves \"building\" out."].join("\n"),
+        "2. Then the content: read what you need and add the other sections (subs, gears, steps, bricks, evolution, quiz), adding each to the file with the Edit tool as it's done, not writing the whole file again. Fix the header too if the reading changes it. The last write leaves \"building\" out."].join("\n"),
     ask && `Cover: ${ask}`,
     reuse && `The session has moved on since you were started: read the end of its transcript, ${reg.sessionFile}, for what happened since.`,
   ].filter(Boolean).join("\n\n");
