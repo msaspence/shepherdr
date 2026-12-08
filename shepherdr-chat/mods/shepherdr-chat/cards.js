@@ -142,10 +142,7 @@ function user(it, c) {
   const text = att.text;
   // A click opens one in place: what the agent got, with a link to its source (the check, or the comment's line).
   const atts = [...att.fixes, ...att.comments];
-  const attKey = (i) => `att:${it.id}:${i}`;
-  const chips = atts.map((a, i) => attachmentChip(`att-${it.id}-${i}`, t, a, {
-    open: c.expanded.has(attKey(i)), onClick: (_e, cx) => c.toggle(attKey(i), cx) }));
-  const attBody = atts.flatMap((a, i) => (c.expanded.has(attKey(i)) ? [attachmentBody(it, a, i, c)] : []));
+  const chips = attachmentList(it, atts, c);
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
   else if (it.source === "extension") tags.push(div().child("from an extension"));
@@ -162,7 +159,7 @@ function user(it, c) {
   // else under them (as the bubble's own rows: a nested column sizes the text too narrow).
   const pills = () => h_flex().gap(6).flex_wrap().items_center().children(skills.map((s, i) => skillPill(it, s, i, c)));
   let content;
-  if (!skills.length) content = text || !chips.length ? [body("")] : [];
+  if (!skills.length) content = text || !atts.length ? [body("")] : [];
   else if (!text) content = [pills(), ...skillBody];
   // One pill sits beside a short line; several wrap as a row of their own (beside the text, it can't size itself).
   else if (skills.length === 1 && !text.includes("\n") && text.length <= 80) content = [h_flex().gap(8).items_center().child(skillPill(it, skills[0], 0, c)).child(body("-i").flex_1().min_w(0)), ...skillBody];
@@ -171,8 +168,7 @@ function user(it, c) {
     .child(v_flex().max_w("85%").gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.raised)
       .when(tags.length > 0, (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
       .children(content)
-      .when(chips.length > 0, (e) => e.child(h_flex().gap(6).flex_wrap().children(chips)))
-      .children(attBody)
+      .when(atts.length > 0, (e) => e.child(chips))
       .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)))
     .child(actions(it, null, c, { align: "end", text: typedText(it, raw) }));
 }
@@ -194,6 +190,16 @@ function prNote(it, p, c) {
       .child(div().flex_none().text_size(11.5).text_color(t.dim).child(p.repo.split("/")[1]))
       .child(div().flex_none().text_color(t.dim).child(icon("external-link", 11)))
       .child(h_flex().flex_none().on_click((_e, cx) => cx.stop_propagation()).child(actions(it, null, c, { text: it.text }))));
+}
+
+// A message's attachments stacked, each chip with its opened body right under it (a click toggles it).
+function attachmentList(it, atts, c) {
+  const key = (i) => `att:${it.id}:${i}`;
+  return v_flex().gap(6).children(atts.flatMap((a, i) => {
+    const open = c.expanded.has(key(i));
+    const chip = h_flex().child(attachmentChip(`att-${it.id}-${i}`, c.t, a, { open, onClick: (_e, cx) => c.toggle(key(i), cx) }));
+    return open ? [chip, attachmentBody(it, a, i, c)] : [chip];
+  }));
 }
 
 // An opened attachment: the text the agent got for it, then a link to where it came from.
@@ -241,10 +247,7 @@ function report(it, from, raw, c, dir = "from") {
   const t = c.t;
   // Attachments it carries (Auto fix's repairs): chips under the body, each opening in place, as in a bubble.
   const att = splitAttachments(raw ?? ""), atts = [...att.fixes, ...att.comments], text = att.text;
-  const attKey = (i) => `att:${it.id}:${i}`;
-  const chips = atts.map((a, i) => attachmentChip(`att-${it.id}-${i}`, t, a, {
-    open: c.expanded.has(attKey(i)), onClick: (_e, cx) => c.toggle(attKey(i), cx) }));
-  const attBody = atts.flatMap((a, i) => (c.expanded.has(attKey(i)) ? [attachmentBody(it, a, i, c)] : []));
+  const chips = attachmentList(it, atts, c);
   const lines = (text ?? "").split("\n");
   const long = lines.length > REPORT_LINES + 2 || (text ?? "").length > 1200;
   const open = !long || c.expanded.has(`report:${it.id}`);
@@ -267,8 +270,7 @@ function report(it, from, raw, c, dir = "from") {
         .child(prose(`rp-${it.id}-${open ? 1 : 0}`, shown || " ")))
       .when(long && !open, (e) => e.child(div().id(`report-more-${it.id}`).px(12).pb(8).text_size(11.5).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)).child("Show all")))
-      .when(chips.length > 0, (e) => e.child(v_flex().px(12).pb(8).gap(6)
-        .child(h_flex().gap(6).flex_wrap().children(chips)).children(attBody))));
+      .when(atts.length > 0, (e) => e.child(chips.px(12).pb(8))));
 }
 
 // `slot`: the actions and footer in a row under the answer (it ends its turn:
