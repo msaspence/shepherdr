@@ -110,7 +110,8 @@ function replied(id, text, c) {
 }
 
 // A reply to a code comment, as Changes draws the comment (changes-shepherdr's comments.js commentCard): its lines and
-// text, then the reply under it as its thread. A click on the head shows the comment in Changes.
+// text, then the reply under it as its thread. A click on the head shows the comment in Changes (a PR comment's, where
+// github-pr's reveal puts it).
 function replyCard(key, r, c) {
   const t = c.t, cm = c.commentOf?.(r.id);
   // Your replies on its thread that this answers: the ones just before it (all of yours at the end, while it streams).
@@ -128,6 +129,9 @@ function replyCard(key, r, c) {
     .text_size(12.5).line_height("20px")
     .child(h_flex().id(`${key}-head`).h(24).gap(8).items_center().text_size(11.5)
       .when(Boolean(cm && !cm.pr && c.revealComment), (e) => e.cursor_pointer().tooltip("Show in Changes").on_click(() => c.revealComment(cm)))
+      // A PR comment's local thread: the comment in Changes (a code comment) or the PR tab, as its attachment's button.
+      .when(Boolean(cm?.prComment && cm.url && c.revealAttachment), (e) => e.cursor_pointer().tooltip(cm.path === "PR conversation" ? "Show in the PR tab" : "Show in Changes")
+        .on_click((_e, cx) => c.revealAttachment({ kind: "pr-comment", prompt: true, url: cm.url }, cx)))
       .child(icon("message-square", 12).text_color(cm?.resolved ? t.dim : t.accent))
       .child(div().flex_none().text_color(t.muted).child(cm ? cm.path.split("/").pop() : "Comment"))
       .when(Boolean(lines), (e) => e.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(lines))))

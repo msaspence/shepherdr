@@ -186,7 +186,7 @@ function replyLocally(agent, pr, th, text) {
   const tab = chatTab(agent), c = threadRoot(th);
   if (!tab || !c) return false;
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, all = shared(PR_LOCAL) ?? {};
-  setShared(PR_LOCAL, { ...all, [th.id]: { path: th.path, start: th.start ?? th.line, end: th.line, text: c.snippet,
+  setShared(PR_LOCAL, { ...all, [th.id]: { url: c.url, path: th.path, start: th.start ?? th.line, end: th.line, text: c.snippet,
     replies: [...localReplies(th), { id, key: id, text, at: Date.now(), mine: true }] } });
   queue(tab, { id: `local:${id}`, kind: "pr-comment", label: `Reply · ${c.login}${th.path ? ` on ${where(th)}` : ""}`,
     url: c.url, prompt: localPrompt(pr, th, c, text) });

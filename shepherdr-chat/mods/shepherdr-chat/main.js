@@ -683,11 +683,11 @@ export default class HerdrChat extends View {
   }
 
   // A code comment by id, from its file (for a reply's card): its absolute path as `path`. A PR comment's local
-  // thread ("pr-<thread id>"): `pr` set, its path as GitHub has it.
+  // thread ("pr-<thread id>"): `pr` and `prComment` set, its path as GitHub has it (its `url`, the comment's).
   commentOf(id) {
     if (id.startsWith("pr-")) {
       const th = (shared(PR_LOCAL) ?? {})[id.slice(3)];
-      return th ? { ...th, pr: true, path: th.path ?? "PR conversation" } : null;
+      return th ? { ...th, pr: true, prComment: true, path: th.path ?? "PR conversation" } : null;
     }
     if (id.startsWith("task-")) {
       const th = (shared(TASK_LOCAL) ?? {})[id.slice(5)];
