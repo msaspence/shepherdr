@@ -77,7 +77,17 @@ const kidStatus = (k, listed) => {
   const s = listed.get(k.address) ?? k.status;
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
-const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
+// A space's state, most pressing first: an agent needing you, then finished ones (done before idle) whose PR
+// fails, finished without a PR, finished with a PR ready to merge, then working, then waiting on a PR's checks.
+const SPACE_STATUS_KEY = "agents-sidebar.space-status";
+const SPACE_PRECEDENCE = ["blocked", "done:failed", "idle:failed", "done", "idle", "done:passed", "idle:passed", "working", "checks"];
+// A merged PR counts as none: the agent is simply done or idle.
+const spaceStatus = (status, pr) => {
+  if (status !== "idle" && status !== "done") return status;
+  if (pr === "pending") return "checks";
+  return pr === "failed" || pr === "passed" ? `${status}:${pr}` : status;
+};
+const SECTION = { 4:"Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
 function duration(ms) {
@@ -253,6 +263,20 @@ export default class Agents extends View {
     if (key != null) return checks[key] ?? null;
     const m = [a.pane_name, a.tab_name, a.title, branch, a.space_name].map((s) => TASK_ID.exec(s ?? "")).find(Boolean);
     return m ? checks[m[1].toUpperCase()] ?? null : null;
+  }
+
+  // Each space's most pressing agent state, for the spaces list's rows (agents-sidebar-spaces draws it):
+  // shared SPACE_STATUS_KEY, space id -> a SPACE_PRECEDENCE word. Sub-agents without a pane aren't counted.
+  publishSpaceStatus(all, allSpaces, settled, paneOf) {
+    const branch = new Map(allSpaces.map((s) => [s.id, s.branch ?? ""]));
+    const out = {};
+    for (const a of all) {
+      if (!a.space || settled.has(a.tab)) continue;
+      const k = spaceStatus(a.status, this.prOf(a, branch.get(a.space), paneOf));
+      const rank = SPACE_PRECEDENCE.indexOf(k);
+      if (rank >= 0 && (out[a.space] == null || rank < SPACE_PRECEDENCE.indexOf(out[a.space]))) out[a.space] = k;
+    }
+    if (JSON.stringify(out) !== JSON.stringify(shared(SPACE_STATUS_KEY) ?? {})) setShared(SPACE_STATUS_KEY, out);
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -447,6 +471,7 @@ export default class Agents extends View {
     }
     const paneOf = new Map(allPanes.map((p) => [p.pane, p]));
     list = list.map((a) => ({ ...a, pr: this.prOf(a, activeSpaceInfo?.branch ?? "", paneOf) }));
+    if (!props()?.peek) this.publishSpaceStatus(allAgents, allSpaces, settled, paneOf);
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.agentsByAddr = new Map(list.map((a) => [a.address, a]));
     const all = terminals();

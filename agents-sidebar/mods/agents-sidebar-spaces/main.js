@@ -62,6 +62,27 @@ function avatar(w, t) {
     .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"));
 }
 
+// A space's most pressing agent state (shared "agents-sidebar.space-status", from agents-sidebar-agents), drawn
+// as the agents list draws it: ring idle, dot done, red a failing PR, green one ready to merge, spinners working
+// (blue: waiting on a PR's checks). Its 14px column lines up with the agents list's status column.
+const SPACE_TIP = {
+  blocked: "An agent needs you", "done:failed": "Done, PR failing", "idle:failed": "PR failing", done: "Done", idle: "Idle",
+  "done:passed": "Done, PR ready to merge", "idle:passed": "PR ready to merge", working: "Working", checks: "Waiting for PR checks",
+};
+function spaceStatus(w, t) {
+  const k = (shared("agents-sidebar.space-status") ?? {})[w.id];
+  if (!SPACE_TIP[k]) return null;
+  const [s, pr] = k.split(":");
+  const c = pr === "failed" ? t.ansi1 : pr === "passed" ? t.ansi2 : s === "done" ? t.done : t.idle ?? t.dim;
+  const dot = div().size(11).rounded_full();
+  const mark = k === "blocked"
+    ? div().size(14).rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!")
+    : k === "working" || k === "checks"
+      ? svg("mods/workspace-chrome/spinner.svg").size(12).text_color(k === "checks" ? t.ansi4 : t.working).spin(900).loop("opacity", { from: 0.97, to: 1, period: 1000 })
+      : s === "done" ? dot.bg(c) : dot.border(1.6).border_color(c);
+  return h_flex().id(`space-status-${w.id}`).w(14).flex_none().justify_center().tooltip(SPACE_TIP[k]).child(mark);
+}
+
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
@@ -495,19 +516,20 @@ export default class Spaces extends View {
           // The name and where the space is now (not its branch or changes), fading with the rail (drawer.js).
           .child(drawerFade(h_flex().flex_1().min_w(0).gap(9).items_center()
             .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(tildify(place(w, this.ps ?? panes())))), true)),
+            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(tildify(place(w, this.ps ?? panes()))))
+            .children([spaceStatus(w, t)].filter(Boolean)), true)),
       );
   }
 
   // The dropdown's popup: every space, the active one marked, then New orchestrated space (a new chat that becomes
   // its own space's orchestrator once sent: agents-sidebar-agents.orchestrated).
   picker(t) {
-    const pick = (id, icon, label, on, action) => h_flex().id(id).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
+    const pick = (id, icon, label, on, action, end = null) => h_flex().id(id).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
       .text_color(t.foreground).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => (sidebarIdle() ? s.bg(t.hover) : s)))
       .on_click(() => { closeOverlay(props().overlay); action(); })
-      .child(icon).child(div().flex_1().truncate().child(label));
+      .child(icon).child(div().flex_1().truncate().child(label)).children([end].filter(Boolean));
     return v_flex().w_full().p(5).gap(2).bg(t.popover).text_size(12.8).overflow_y_scrollbar()
-      .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }))))
+      .children(spaces().map((w) => pick(`pick-${w.id}`, avatar(w, t), w.name, w.active, () => run("space.select", { id: w.id }), spaceStatus(w, t))))
       .child(div().h(1).mx(4).my(3).flex_none().bg(t.border))
       .child(pick("pick-new", h_flex().size(18).flex_none().items_center().justify_center().text_color(t.muted).child(svg("mods/workspace-chrome/folder-plus.svg").size(14)),
         "New orchestrated space…", false, () => run("agents-sidebar-agents.orchestrated")))
