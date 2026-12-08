@@ -5,7 +5,7 @@ import { providers } from "./providers/index.js";
 import notion from "./providers/notion.js";
 import { CONFIG, REV_KEY, Setup, readConfig } from "./setup.js";
 import { branchFor, checkBranch } from "./branch.js";
-import { clear, route } from "./route.js";
+import { clear, joins, route, segments } from "./route.js";
 import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, crumbs, headerOpen, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
 import { DRAFTS, moveToImplementation, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
 import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
@@ -893,8 +893,11 @@ export default class ProjectBoard extends View {
       Math.max(pos[a].x, pos[b].x) + CARD_W * z, Math.max(pos[a].y + h(a), pos[b].y + h(b)));
 
     const layers = [];
-    for (const task of cards)
-      for (const b of task.blockedBy) if (byPage[b] && spanOn(byPage[b].key, task.key)) layers.push(this.arrow(this.arrowPath(world, byPage[b].key, task.key).map((p) => ({ x: p.x * z + ox, y: p.y * z + oy })), t.muted));
+    // Every arrow is routed (in a fixed order, each around the ones before it), only those on screen drawn.
+    const pairs = cards.flatMap((task) => task.blockedBy.filter((b) => byPage[b]).map((b) => [byPage[b].key, task.key]));
+    const scr = (p) => ({ ...p, x: p.x * z + ox, y: p.y * z + oy });
+    for (const { a, b, pts, heads } of this.arrowPaths(world, pairs))
+      if (spanOn(a, b)) layers.push(this.arrow(pts.map(scr), t.muted, heads.map(scr)));
     const now = Date.now();
     for (const { pair, at } of this.links) {
       const [a, b] = pair.split("|");
@@ -1768,7 +1771,27 @@ export default class ProjectBoard extends View {
 
   // The arrow from blocker a to blocked b, routed around other cards and notes, between whichever sides suit
   // where the cards are (route.js), so dragging a card reroutes it. Board units; remembered until anything moves.
-  arrowPath(world, a, b) {
+  // Each keeps to the earlier ones' lines only where it must, never runs back along one, and gets a head where
+  // it joins one. Every arrow is routed, not just those on screen, so panning doesn't change the routes.
+  arrowPaths(world, pairs) {
+    const lines = [];
+    return pairs.map(([a, b], id) => {
+      const pts = this.arrowPath(world, a, b, lines);
+      const near = this.near(lines, pts);
+      const heads = joins(pts, near);
+      lines.push(...segments(pts, id));
+      return { a, b, pts, heads };
+    });
+  }
+
+  // The segments in `lines` that come within a margin of the box around `pts`.
+  near(lines, pts, M = 400) {
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    const x0 = Math.min(...xs) - M, x1 = Math.max(...xs) + M, y0 = Math.min(...ys) - M, y1 = Math.max(...ys) + M;
+    return lines.filter((l) => l.d < 2 ? l.c > y0 && l.c < y1 && l.hi > x0 && l.lo < x1 : l.c > x0 && l.c < x1 && l.hi > y0 && l.lo < y1);
+  }
+
+  arrowPath(world, a, b, lines = []) {
     const rh = (k) => this.routeSizes[k]?.h ?? this.height(k), rw = (k) => this.routeSizes[k]?.w ?? this.width(k);
     const A = { ...world[a], w: CARD_W, h: rh(a) }, B = { ...world[b], w: CARD_W, h: rh(b) };
     // Only what's near enough to matter to the route.
@@ -1777,11 +1800,15 @@ export default class ProjectBoard extends View {
     const others = Object.entries(world).filter(([k]) => k !== a && k !== b)
       .map(([k, p]) => ({ x: p.x, y: p.y, w: isNote(k) ? rw(k) : CARD_W, h: rh(k) }))
       .filter((r) => r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0);
+    // Earlier arrows near enough to matter (with their ids out, so renumbering doesn't miss the memo).
+    const near = this.near(lines, [A, { x: B.x + B.w, y: B.y + B.h }, { x: A.x + A.w, y: A.y + A.h }, B])
+      .map(({ d, c, lo, hi }) => ({ d, c, lo, hi }));
     const memo = (this.routes ??= new Map());
-    const key = JSON.stringify([A, B, others]);
+    const key = JSON.stringify([A, B, others, near]);
     if (!memo.has(key)) {
       if (memo.size > 500) memo.clear();
-      memo.set(key, route(A, B, others) ?? this.elbow(A, B));
+      // Boxed in by other arrows: ignore them rather than fall back to the elbow.
+      memo.set(key, route(A, B, others, 16, 60, near) ?? route(A, B, others) ?? this.elbow(A, B));
     }
     return memo.get(key);
   }
@@ -1794,19 +1821,25 @@ export default class ProjectBoard extends View {
     return [s, { x: mx, y: s.y }, { x: mx, y: t.y }, t];
   }
 
-  // A polyline in screen points, with a head on its last segment.
-  arrow(pts, color) {
+  // A polyline in screen points, with a head on its last segment and one at each join ({ x, y, d }: where it
+  // comes onto another arrow, pointing the way they run on together).
+  arrow(pts, color, joins = []) {
     const z = this.view.z;
     const [p, q] = pts.slice(-2);
-    // The head's back corners, along the last segment.
-    const len = Math.hypot(q.x - p.x, q.y - p.y) || 1, ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
-    const bx = q.x - ux * 8 * z, by = q.y - uy * 8 * z;
+    const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+    const tips = [[q.x, q.y, (q.x - p.x) / len, (q.y - p.y) / len], ...joins.map((j) => {
+      const [ux, uy] = [[1, 0], [-1, 0], [0, 1], [0, -1]][j.d];
+      return [j.x + ux * 8 * z, j.y + uy * 8 * z, ux, uy]; // just past the join, so the head points into the shared run
+    })];
     let line = PathBuilder.stroke(Math.max(1, 1.5 * z)).move_to(pts[0].x, pts[0].y);
     for (const r of pts.slice(1)) line = line.line_to(r.x, r.y);
-    const head = PathBuilder.fill()
-      .add_polygon([[q.x, q.y], [bx - uy * 5 * z, by + ux * 5 * z], [bx + uy * 5 * z, by - ux * 5 * z]], true)
-      .build();
-    return div().absolute().inset_0().child(window.paint_path(line.build(), color)).child(window.paint_path(head, color));
+    let heads = PathBuilder.fill();
+    for (const [x, y, ux, uy] of tips) {
+      // The head's back corners, along the segment.
+      const bx = x - ux * 8 * z, by = y - uy * 8 * z;
+      heads = heads.add_polygon([[x, y], [bx - uy * 5 * z, by + ux * 5 * z], [bx + uy * 5 * z, by - ux * 5 * z]], true);
+    }
+    return div().absolute().inset_0().child(window.paint_path(line.build(), color)).child(window.paint_path(heads.build(), color));
   }
 
   // Bowed curve between card centres; fades as the message ages.

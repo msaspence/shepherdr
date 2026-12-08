@@ -14,6 +14,7 @@ export function clear(points, rects, pad = 4) {
 // It leaves A and enters B by whichever sides make that route, of those whose stubs are free. Null when boxed in.
 // Dijkstra over every grid crossing: fine for the few dozen cards near an arrow, a sparser visibility graph if boards get huge.
 const MOVES = [[1, 0], [-1, 0], [0, 1], [0, -1]]; // right, left, down, up
+const GAP = 8; // parallel arrows closer than this read as one on top of the other
 // Each side's midpoint and the way out of the card through it.
 const sides = (r) => [
   { x: r.x + r.w, y: r.y + r.h / 2, d: 0 }, { x: r.x, y: r.y + r.h / 2, d: 1 },
@@ -21,23 +22,90 @@ const sides = (r) => [
 ];
 // Routed around only the rects the path runs into, added as it hits them: every rect's edges are places to turn,
 // so a card nowhere near the arrow would otherwise sway it (dragging one past flipped arrows between two routes).
-export function route(A, B, rects, pad = 16, bend = 60) {
+// `lines` are earlier arrows' segments (segments()): running along one the same way costs `share` a unit (so
+// arrows keep apart unless that costs a lot of length or a turn), and running along one the other way is refused.
+export function route(A, B, rects, pad = 16, bend = 60, lines = [], share = 1) {
   const near = [];
   for (;;) {
-    const p = grid(A, B, near, pad, bend);
+    const p = grid(A, B, near, pad, bend, lines, share);
     const hit = p && rects.filter((r) => !near.includes(r) && !clear(p, [r], pad - 0.5));
     if (!hit?.length) return p;
     near.push(...hit);
   }
 }
 
-function grid(A, B, rects, pad, bend) {
+// An orthogonal polyline as segments: d is its way (MOVES), c the fixed coordinate, lo..hi the span along it.
+export function segments(pts, id) {
+  const out = [];
+  for (let k = 1; k < pts.length; k++) {
+    const [p, q] = [pts[k - 1], pts[k]];
+    if (p.y === q.y && p.x !== q.x) out.push({ id, d: q.x > p.x ? 0 : 1, c: p.y, lo: Math.min(p.x, q.x), hi: Math.max(p.x, q.x) });
+    else if (p.x === q.x && p.y !== q.y) out.push({ id, d: q.y > p.y ? 2 : 3, c: p.x, lo: Math.min(p.y, q.y), hi: Math.max(p.y, q.y) });
+  }
+  return out;
+}
+
+// Where a path joins an earlier one (`lines`) and runs on with it the same way: { x, y, d } for a head there.
+// Not where both leave the same side together, nor at a corner both turn together.
+export function joins(pts, lines) {
+  const out = [];
+  let prev = []; // ids still alongside at the end of the last segment
+  segments(pts).forEach((s, k) => {
+    const fwd = s.d === 0 || s.d === 2, start = fwd ? s.lo : s.hi, end = fwd ? s.hi : s.lo, now = [];
+    for (const l of lines) {
+      if (l.d !== s.d || l.c !== s.c) continue;
+      const lo = Math.max(s.lo, l.lo), hi = Math.min(s.hi, l.hi);
+      if (hi - lo <= 1e-6) continue;
+      const from = fwd ? lo : hi, to = fwd ? hi : lo;
+      if (to === end) now.push(l.id);
+      if (from === start && (k === 0 || prev.includes(l.id))) continue;
+      const p = s.d < 2 ? { x: from, y: s.c, d: s.d } : { x: s.c, y: from, d: s.d };
+      if (!out.some((o) => o.x === p.x && o.y === p.y)) out.push(p);
+    }
+    prev = now;
+  });
+  return out;
+}
+
+function grid(A, B, rects, pad, bend, lines, share) {
   const boxes = [A, B, ...rects].map((r) => ({ x0: r.x - pad, y0: r.y - pad, x1: r.x + r.w + pad, y1: r.y + r.h + pad }));
   const blocked = (x, y) => boxes.some((o) => x > o.x0 && x < o.x1 && y > o.y0 && y < o.y1);
-  const stub = (p) => ({ ...p, sx: p.x + MOVES[p.d][0] * pad, sy: p.y + MOVES[p.d][1] * pad });
-  const outs = sides(A).map(stub).filter((p) => !blocked(p.sx, p.sy));
+  // Earlier arrows by orientation and band of GAP, so a step looks up only those on or beside its own line.
+  const index = new Map(), band = (o, c) => `${o}:${Math.floor(c / GAP)}`;
+  for (const l of lines) index.set(band(l.d >> 1, l.c), [...(index.get(band(l.d >> 1, l.c)) ?? []), l]);
+  // How far a run from (x0, y0) to (x1, y1), heading d, goes along earlier arrows: `same` counts any within GAP
+  // (one a few px off reads as on top), `against` only one the other way on the very line.
+  const along = (x0, y0, x1, y1, d) => {
+    const c = d < 2 ? y0 : x0, a = d < 2 ? Math.min(x0, x1) : Math.min(y0, y1), b = d < 2 ? Math.max(x0, x1) : Math.max(y0, y1);
+    let same = 0, against = 0;
+    for (const k of [-1, 0, 1]) for (const l of index.get(band(d >> 1, c + k * GAP)) ?? []) {
+      const o = Math.min(b, l.hi) - Math.max(a, l.lo);
+      if (o <= 1e-6 || Math.abs(l.c - c) >= GAP) continue;
+      if (l.d === d || l.c !== c) same += o;
+      else against += o;
+    }
+    return { same, against };
+  };
+  // A stub runs twice the padding out from its side, so the first and last turns keep clear of the card and the
+  // head; only the padding where something is closer than that.
+  // A stub's end a few px off a card's centre line is moved onto it, as a turn there would be a tiny jog.
+  const cx = [A.x + A.w / 2, B.x + B.w / 2], cy = [A.y + A.h / 2, B.y + B.h / 2];
+  const stub = (p) => {
+    const at = (n) => {
+      let sx = p.x + MOVES[p.d][0] * n, sy = p.y + MOVES[p.d][1] * n;
+      if (p.d < 2) sx = cx.find((v) => Math.abs(v - sx) < pad && Math.sign(v - p.x) === MOVES[p.d][0] && Math.abs(v - p.x) >= pad) ?? sx;
+      else sy = cy.find((v) => Math.abs(v - sy) < pad && Math.sign(v - p.y) === MOVES[p.d][1] && Math.abs(v - p.y) >= pad) ?? sy;
+      return { ...p, sx, sy };
+    };
+    const far = at(2 * pad), mid = at(1.5 * pad);
+    return !blocked(far.sx, far.sy) && !blocked(mid.sx, mid.sy) ? far : at(pad);
+  };
+  // A side's stub is shut to a path that would run it against an earlier arrow (one arrow in, another out).
+  const outs = sides(A).map(stub).filter((p) => !blocked(p.sx, p.sy))
+    .map((p) => ({ ...p, ...along(p.x, p.y, p.sx, p.sy, p.d) })).filter((p) => !p.against);
   // Entering B through a side heads the other way to leaving it.
-  const ins = sides(B).map(stub).filter((p) => !blocked(p.sx, p.sy)).map((p) => ({ ...p, d: p.d ^ 1 }));
+  const ins = sides(B).map(stub).filter((p) => !blocked(p.sx, p.sy)).map((p) => ({ ...p, d: p.d ^ 1 }))
+    .map((p) => ({ ...p, ...along(p.sx, p.sy, p.x, p.y, p.d) })).filter((p) => !p.against);
   if (!outs.length || !ins.length) return null;
   const axis = (v) => [...new Set(v)].sort((p, q) => p - q);
   // Halfway between the cards (the middle of their gap, or of their overlap): where a turn looks best.
@@ -81,8 +149,9 @@ function grid(A, B, rects, pad, bend) {
     }
     return top;
   };
-  for (const p of outs) { const c = 1e-3 * p.d; dist[at(p)] = c; push(c, at(p)); }
+  for (const p of outs) { const c = 1e-3 * p.d + share * p.same; dist[at(p)] = c; push(c, at(p)); }
   const goal = new Map(ins.map((p) => [at(p), p]));
+  const last = (m) => (goal.has(m) ? share * goal.get(m).same : 0); // the final stub's own share
   const stubs = new Set(ins.map((p) => at(p) >> 2));
   let end = -1;
   while (heap.length) {
@@ -95,13 +164,15 @@ function grid(A, B, rects, pad, bend) {
       // Turning in place at one of B's stubs, to head into B.
       if (stubs.has(cell) && nd !== d) {
         const m = id(i, j, nd);
-        const cost = q(c + bend + 1e-4 * nd);
+        const cost = q(c + bend + 1e-4 * nd + last(m));
         if (goal.has(m) && cost < dist[m]) { dist[m] = cost; prev[m] = n; push(cost, m); }
       }
       const ni = i + MOVES[nd][0], nj = j + MOVES[nd][1];
       if (ni < 0 || nj < 0 || ni >= X || nj >= ys.length) continue;
       if (blocked((xs[i] + xs[ni]) / 2, (ys[j] + ys[nj]) / 2)) continue;
-      const m = id(ni, nj, nd), cost = q(c + Math.abs(xs[ni] - xs[i]) + Math.abs(ys[nj] - ys[j]) + (nd === d ? 0 : turn(i, j, nd)));
+      const { same, against } = along(xs[i], ys[j], xs[ni], ys[nj], nd);
+      if (against) continue;
+      const m = id(ni, nj, nd), cost = q(c + Math.abs(xs[ni] - xs[i]) + Math.abs(ys[nj] - ys[j]) + share * same + last(m) + (nd === d ? 0 : turn(i, j, nd)));
       if (cost < dist[m]) { dist[m] = cost; prev[m] = n; push(cost, m); }
     }
   }
@@ -151,5 +222,19 @@ if (typeof process !== "undefined" && import.meta.url === `file://${process.argv
     const A = h(0, 0, 60.37), B = h(bx, by, 83.13), w = [h(150, 120, 71.9)], base = JSON.stringify(route(A, B, w));
     for (let ux = -700; ux <= 700; ux += 111) if (JSON.stringify(route(A, B, [...w, h(ux, 900, 64.2)])) !== base) throw new Error(`a far card moves the route to ${bx},${by}`);
   }
+  // Stubs run 2 * pad out, so a turn keeps clear of the card: the Z's legs, and a jog into a side.
+  const j = route(card(0, 0), card(-300, 300), []);
+  if (Math.abs(j[1].y - j[0].y) < 32 && Math.abs(j[1].x - j[0].x) < 32) throw new Error(`turn hugs the card: ${JSON.stringify(j)}`);
+  // An arrow the other way along an earlier one's line is refused; the same way it's allowed but avoided.
+  const a1 = route(card(0, 0), card(400, 0), []), lines = segments(a1, 1);
+  const back = route(card(400, 200), card(0, 200), [], 16, 60, segments(route(card(0, 200), card(400, 200), []), 1));
+  for (const s of segments(back)) if (segments(route(card(0, 200), card(400, 200), [])).some((l) => l.c === s.c && l.d !== s.d && Math.min(l.hi, s.hi) > Math.max(l.lo, s.lo))) throw new Error("opposite arrows overlap");
+  // Two blockers of one card: the second keeps off the first's line where it can.
+  const b2 = route(card(0, 200), card(400, 0), [], 16, 60, lines);
+  if (segments(b2).some((s) => lines.some((l) => l.c === s.c && l.d === s.d && Math.min(l.hi, s.hi) > Math.max(l.lo, s.lo)))) throw new Error(`shares a line it could avoid: ${JSON.stringify(b2)}`);
+  // Joining: a head where a path comes onto an earlier one, none where both leave together.
+  const jn = joins([{ x: 100, y: -100 }, { x: 100, y: 0 }, { x: 300, y: 0 }], [{ id: 1, d: 0, c: 0, lo: 0, hi: 300 }]);
+  if (jn.length !== 1 || jn[0].x !== 100 || jn[0].d !== 0) throw new Error(`join is wrong: ${JSON.stringify(jn)}`);
+  if (joins([{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 50 }], [{ id: 1, d: 0, c: 0, lo: 0, hi: 300 }]).length) throw new Error("a fork gets a join head");
   console.log("ok", JSON.stringify(q));
 }
