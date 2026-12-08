@@ -210,17 +210,16 @@ export default class Search extends View {
     const icon = r.kind === "space" ? "layers" : r.kind === "task" ? "list-checks" : r.kind === "pr" ? (r.state === "merged" ? "git-merge" : r.state === "closed" ? "git-pull-request-closed" : "git-pull-request")
       : r.entry ? "archive" : "bot";
     const note = r.entry ? ago(r.at) : r.settled ? "archived" : r.kind === "pr" && r.archived ? r.state : r.kind === "task" && r.archived ? "done" : null;
-    const where = r.kind === "pr"
-      ? div().flex_none().max_w(160).truncate().text_size(11).text_color(t.dim).child(r.repo.split("/")[1])
-      : r.kind === "space" ? null
-      : h_flex().flex_none().max_w(160).gap(6).items_center()
-        .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, space)).items_center().justify_center().text_size(9.5).font_bold().text_color("#ffffff").child(space ? avatar(space.name) : "?"))
-        .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(space?.name ?? "(deleted space)"));
+    // The space's avatar at the row's left end (a PR's slot stays empty, so titles line up; its repo is on the right).
+    const badge = r.kind === "pr" ? div().size(16).flex_none()
+      : h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, space)).items_center().justify_center().text_size(9.5).font_bold().text_color("#ffffff").child(space ? avatar(space.name) : "?");
+    const where = r.kind === "pr" ? div().flex_none().max_w(160).truncate().text_size(11).text_color(t.dim).child(r.repo.split("/")[1]) : null;
     return h_flex().id(`s-${r.kind}-${r.tab ?? r.url ?? r.entry?.session ?? r.task?.key ?? ""}-${r.space ?? ""}`)
       .h(ROW_H).flex_none().px(10).gap(10).rounded(7).items_center().cursor_pointer()
       .when(on, (el) => el.bg(t.hover))
       .when(r.archived, (el) => el.opacity(0.55))
       .on_click(() => this.go(r))
+      .child(badge)
       .child(svg(`${ICONS}/${icon}.svg`).size(14).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
       .when(Boolean(note), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(note)))
