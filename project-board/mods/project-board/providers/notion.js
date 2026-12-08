@@ -182,7 +182,8 @@ export default {
       // A database without an ID property fails the filter; it has none of them.
       const json = await notion(token, `data_sources/${dataSource}/query`, { page_size: 100, filter: { or } }).catch(() => null);
       for (const p of (json?.results ?? []).filter((p) => extra.includes(keyOf(p)) && !have.has(keyOf(p)) && have.add(keyOf(p)))) {
-        p.matches = (rulesOf[dataSource] ?? []).every((r) => ruleMatches(p, r, assignee));
+        // A root board has no filter rules: what matches is its tree, which these aren't in (or they'd be in have).
+        p.matches = !config.root && (rulesOf[dataSource] ?? []).every((r) => ruleMatches(p, r, assignee));
         pages.push(p);
       }
     }
