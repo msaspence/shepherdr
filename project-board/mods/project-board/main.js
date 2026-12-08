@@ -37,6 +37,7 @@ const SPAWN_R = 16; // the spawn marker's radius, board units
 const MENU_START_KEY = "project-board.menu-start"; // { key, title, resume, orchestrated?, at }: the agents menu's New agent (or resume), for the board to run
 // agents-sidebar-agents' watch: the next new chat, once sent, is spun out into its own space as its orchestrator.
 const ORCHESTRATED_KEY = "agents-sidebar.orchestrated";
+const PR_CHECKS_KEY = "agents-sidebar.pr-checks"; // space id -> { tasks, cwds, prs }: agents-sidebar-agents' PR poller (pr-checks.js)
 const NEW_DRAFT_KEY = "project-board.new-draft"; // { at, space }: the sidebar's New discovery agent, for the board to add a draft card
 const OPEN_DRAFT_KEY = "project-board.open-draft"; // task key: a drafting agent picked in the agents menu, for the board to open
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
@@ -83,17 +84,6 @@ function removeFromBoard(space, keys) {
   if (Object.values(added).some((ks) => ks.some((k) => keys.includes(k))))
     setShared(ADDED_KEY, Object.fromEntries(Object.entries(added).map(([s, ks]) => [s, ks.filter((k) => !keys.includes(k))])));
   if (keys.length) setShared(`${REMOVED_KEY}.${space}`, { ...(shared(`${REMOVED_KEY}.${space}`) ?? {}), ...Object.fromEntries(keys.map((k) => [k, true])) });
-}
-
-// One PR's checks: "failed" if any failed, else "pending" if any are still running, else "passed"; null if it has none.
-function prChecks(rollup) {
-  const FAILED = ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"];
-  const states = rollup.map((c) =>
-    c.__typename === "StatusContext"
-      ? c.state === "PENDING" || c.state === "EXPECTED" ? "pending" : FAILED.includes(c.state) ? "failed" : "passed"
-      : c.status !== "COMPLETED" ? "pending" : FAILED.includes(c.conclusion) ? "failed" : "passed"
-  );
-  return states.includes("failed") ? "failed" : states.includes("pending") ? "pending" : states.length ? "passed" : null;
 }
 
 // `amount` of color `a` over color `b`, as one opaque #rrggbb. Theme colors are hex; anything else falls back to `b`.
@@ -219,8 +209,6 @@ export default class ProjectBoard extends View {
       checkDraft();
       checkBranch();
       this.provider = providers.notion;
-      const ok = (c) => ({ __typename: "CheckRun", status: "COMPLETED", conclusion: c });
-      if (prChecks([ok("SUCCESS"), ok("FAILURE")]) !== "failed" || prChecks([ok("SUCCESS"), { __typename: "CheckRun", status: "IN_PROGRESS" }]) !== "pending" || prChecks([ok("SUCCESS"), ok("SKIPPED")]) !== "passed" || prChecks([]) !== null) throw new Error("prChecks is wrong");
       const s1 = snap([{ x: 287, y: 5, w: 260, h: 100 }], [{ x: 0, y: 0, w: 260, h: 100 }], 8);
       const s2 = snap([{ x: 4, y: 500, w: 260, h: 100 }], [{ x: 0, y: 0, w: 260, h: 100 }], 8);
       if (s1.x !== -7 || s1.y !== -5 || s2.x !== -4 || s2.y !== 0) throw new Error("snap is wrong");
@@ -262,7 +250,7 @@ export default class ProjectBoard extends View {
     watchDrafts(cx, (draft, task, cx) => this.draftCreated(draft, task, cx), (task, cx) => this.startAgent(task, cx));
     cx.timer.every(10_000, (cx) => this.rememberSessions(cx));
     this.loadChecks(cx);
-    cx.timer.every(30_000, (cx) => this.loadChecks(cx));
+    cx.timer.every(2_000, (cx) => this.loadChecks(cx));
   }
 
   // The space's own view (pan, zoom).
@@ -404,52 +392,14 @@ export default class ProjectBoard extends View {
     });
   }
 
-  // Open PRs' checks (changes requested counting as failed, until checks run on a later commit), by the task ID in each PR's title or branch, worst first: failed, pending, passed; else merged (one of the last 50 merged PRs).
+  // Open PRs' checks by task ID (failed, pending, passed; else merged), as agents-sidebar-agents' PR poller (its
+  // pr-checks.js) publishes them for the shown space, which is this board's: one poller for both, so GitHub is
+  // asked once. Its rules (changes requested counting as failed until checks run on a later commit) live there.
   loadChecks(cx) {
-    cx.spawn(async (cx) => {
-      // The repo: where the task chats work, else any pane's folder, else the space's (often home, not a repo).
-      const dirs = [
-        ...Object.values(shared(SESSIONS_KEY) ?? {}).map((rec) => rec.cwd),
-        ...panes().map((p) => p.cwd),
-        spaces().find((s) => s.active)?.folder,
-      ];
-      let r = null;
-      let repo = null;
-      for (const cwd of new Set(dirs.filter(Boolean))) {
-        repo = cwd;
-        r = await exec("gh", ["pr", "list", "--state", "open", "--limit", "100", "--json", "title,headRefName,statusCheckRollup,reviewDecision,headRefOid,reviews,mergeable"], { cwd }).catch(() => null);
-        if (r?.code === 0) break;
-      }
-      if (r?.code !== 0) return; // no gh, no repo, offline: keep the last known checks
-      const rank = { failed: 3, pending: 2, passed: 1 };
-      const checks = {};
-      // Recently merged PRs, under any open one (a task can have both: an open PR beats a merged one).
-      const merged = await exec("gh", ["pr", "list", "--state", "merged", "--limit", "50", "--json", "title,headRefName"], { cwd: repo }).catch(() => null);
-      for (const pr of merged?.code === 0 ? JSON.parse(merged.stdout) : []) {
-        const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
-        if (m) checks[m[1].toUpperCase()] ??= "merged";
-      }
-      for (const pr of JSON.parse(r.stdout)) {
-        const m = TASK_ID.exec(pr.headRefName) ?? TASK_ID.exec(pr.title);
-        // Conflicts always need action; changes requested by anyone (reviewDecision leaves out reviewers who aren't
-        // required, like CodeRabbit, so each reviewer's latest verdict too) does unless checks are running on a commit
-        // pushed after the last changes-requested review (answered). By commit, not time: a bot can submit its review
-        // of the old commit after the new one is pushed. A copy of agents-sidebar-agents' pr-checks.js prState.
-        const ci = prChecks(pr.statusCheckRollup ?? []);
-        const last = {};
-        for (const v of pr.reviews ?? []) if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(v.state)) last[v.author?.login] = v.state;
-        const requested = pr.reviewDecision === "CHANGES_REQUESTED" || Object.values(last).includes("CHANGES_REQUESTED");
-        const answered = ci === "pending" && (pr.reviews ?? []).filter((v) => v.state === "CHANGES_REQUESTED")
-          .every((v) => v.commit?.oid && v.commit.oid !== pr.headRefOid);
-        const state = pr.mergeable === "CONFLICTING" || (requested && !answered) ? "failed" : ci;
-        if (!m || !state) continue;
-        const key = m[1].toUpperCase();
-        if ((rank[state] ?? 0) > (rank[checks[key]] ?? 0)) checks[key] = state; // merged ranks 0: any open state wins
-      }
-      if (JSON.stringify(checks) === JSON.stringify(this.checks)) return;
-      this.checks = globalThis.projectBoardKept.checks = checks;
-      cx.notify();
-    });
+    const checks = shared(PR_CHECKS_KEY)?.[spaces().find((s) => s.active)?.id]?.tasks;
+    if (!checks || JSON.stringify(checks) === JSON.stringify(this.checks)) return; // none yet: keep the last known
+    this.checks = globalThis.projectBoardKept.checks = checks;
+    cx.notify();
   }
 
   // A new chat tab on the task's last session, as Herdr's reopen-tab does.

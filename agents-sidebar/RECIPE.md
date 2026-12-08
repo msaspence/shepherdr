@@ -52,7 +52,7 @@ padding), so the rail is the same rows with the labels hidden.
   filled dot (`done`), idle an outlined dot. An idle or done agent with an open PR (on its folder's branch, else
   its task's by ID as the project board matches it) takes the board's PR colors instead, with a tooltip: has problems `ansi1`,
   checks running a spinner in `ansi4`, ready to merge `ansi2`, merged `ansi5` (one of the last 50
-  merged PRs, when the branch or task has no open one) (`pr-checks.js`, `gh pr list` every 30s). Sub-agents nest under their parent with tree lines; a
+  merged PRs, when the branch or task has no open one) (`pr-checks.js`: the one PR poller, for the shown space only, by REST with ETags so an unchanged PR is a free 304; every 30s while a check runs, else 120s, 300s after 10 minutes in the background; each call logged to `data/github-calls.log`, and a rate limit stops all calls until it resets). Sub-agents nest under their parent with tree lines; a
   parent's fold chevron shows how many and the most urgent state when folded.
 - **Agents:** click a row to show it in the work area. Double-click or right-click renames it in place
   (Enter or clicking away saves, Escape cancels, empty goes back to the automatic name). Archive settles
@@ -204,7 +204,7 @@ items (a dash when some are). An outline Fix button (wrench, no count) under the
 prompts) and marks the last `submit`, so the chat sends them at once.
 
 **github-pr** (`mods/github-pr`, tab "Pull Request", "Pull Requests" with none or more than one): the agent's branch's open pull request, from `gh pr list --head`
-and one GraphQL query per PR (`data.js`, cached per folder and branch, refetched every 30s while shown).
+and one GraphQL query per PR (`data.js`, cached per folder and branch; refetched only when `pr-checks.js`'s poller sees one of its PRs change (shared `agents-sidebar.pr-revs`), after a change made in the tab, and once a session; shows "GitHub rate limit reached, resumes at HH:MM" while limited).
 Summary lines under "Pull Request": `#n` (dim, in the icon's place) + title (click: the PR tab; GitHub icon: the
 browser), then indented 8px: the repo (`book-marked.svg`, owner/name; only when some PR shown isn't from the
 space's repo, and then on every PR), status (an

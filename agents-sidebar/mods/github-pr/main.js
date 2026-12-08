@@ -7,7 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
 import { agents, checking, closeOverlay, exec, focused, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, terminals, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
+import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, limitNote, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -1272,9 +1272,9 @@ function unmarkSent(terminal, keys) {
 // it shows (ticks are only for Fix), with a hold item asking the agent not to push until every check on the PR's
 // pushed commit has reported, so a fix isn't pushed over a run still going (and later failures go in the same push).
 // Run for every agent, panel open or not, by agents-sidebar-agents (always shown) on a timer: cx is its, so fetches
-// run there (load fetches each agent's PRs at most every POLL).
+// run there (load fetches an agent's PRs again only when the PR poller sees them change).
 const holdItem = (pr) => ({ id: `hold:${pr.url}`, label: `Hold the push for #${pr.number}'s checks`, url: pr.url,
-  prompt: [`Don't push these fixes to PR #${pr.number} (${pr.url}) until every check on its currently pushed commit has reported: commit locally, then wait with \`gh pr checks ${pr.url} --watch\` (it returns once none are pending).`,
+  prompt: [`Don't push these fixes to PR #${pr.number} (${pr.url}) until every check on its currently pushed commit has reported: commit locally, then wait with \`gh pr checks ${pr.url} --watch --interval 60\` (it returns once none are pending).`,
     "If more checks fail meanwhile, fix those too, then push everything together once.",
     "If anything needs my decision before you can push (a force-push, which history to keep, a request from another session, a product call), don't end your turn with the question in your reply: ask me with the AskUserQuestion tool, then act on my answer."].join("\n") });
 // Sent by Auto fix alongside CodeRabbit's comments: the agent answers CodeRabbit on GitHub, fix or not, until it agrees
@@ -1467,11 +1467,13 @@ const register = {
     if (!e) return loadingAll(t);
     const loading = loadingRows(t, ctx, e.prs);
     ctx.showRepo = showRepo(ctx, e.prs);
-    const body = e.error && !e.prs ? msg(e.error, t.blocked)
+    const limit = limitNote(); // the shown answer is stale until GitHub's rate limit resets: say so
+    const body = limit && !e.prs?.length ? msg(limit, t.blocked)
+      : e.error && !e.prs ? msg(e.error, t.blocked)
       : !e.prs?.length && !loading.length ? none(t, ctx)
       : tabView(t, e.prs ?? [], ctx, loading);
     // flex_none: the panel's scroll body is a flex column, which would squeeze a tall tab to fit instead of scrolling it.
-    return v_flex().flex_none().gap(4).child(body).when(Boolean(ctx.agent?.terminal), (el) => el.child(actions(t, ctx)));
+    return v_flex().flex_none().gap(4).when(Boolean(limit && e.prs?.length), (el) => el.child(msg(limit, t.blocked))).child(body).when(Boolean(ctx.agent?.terminal), (el) => el.child(actions(t, ctx)));
   },
 };
 (globalThis.contextPanel ??= {})[MOD] = register;

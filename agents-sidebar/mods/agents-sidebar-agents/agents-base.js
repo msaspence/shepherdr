@@ -6,8 +6,8 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { drawerFade, sidebarIdle } from "./drawer.js";
 import { openArchive } from "./archive.js";
 import { labelOf } from "./labels.js";
-import { PR_LOOK, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking } from "herdr";
+import { PR_KEY, PR_LOOK, REVS_KEY, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking, appHome, readTextFile } from "herdr";
 
 // A static status mark (idle ring, done dot) the size of the 12px spinner's ring: 11px across, 1.6px stroke.
 const mark11 = () => div().size(11).rounded_full();
@@ -67,7 +67,6 @@ export function focusAgent(a) {
 }
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-const PR_KEY = "agents-sidebar.pr-checks"; // space id -> its open PRs' states (pr-checks.js loadChecks)
 // A terminal that's an agent, not a process it started: an agent program, a template (claude-chat …), a herdr-chat
 // role or a status report. Same as processes-shepherdr's isAgent.
 const isAgent = (k) => Boolean(k.program?.agent || k.template || k.labels?.["herdr-chat.role"] || k.report);
@@ -112,24 +111,53 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
     if (checking()) checkPr();
-    // Open PRs' states, as the project board shows them, for every space (each its own repo) so switching spaces
-    // never shows another space's. One copy loads (the drawer's peek copies read it).
+    // Open PRs' states, as the project board shows them, for the shown space only (others keep their last known),
+    // so switching spaces never shows another space's. One copy loads (the drawer's peek copies read it).
+    // Every 30s while a check is running, else 120s, and 300s once the window's been in the background 10 minutes;
+    // at once on switching spaces.
     else if (!props()?.peek) {
+      let last = 0, busy = false, active = Date.now(), pending = false, polled = null;
       const load = () => cx.spawn(async () => {
-        const allPanes = panes();
-        const all = spaces();
-        const ids = new Set(all.map((s) => s.id)); // a closed space's go
-        const next = Object.fromEntries(Object.entries(shared(PR_KEY) ?? {}).filter(([id]) => ids.has(id)));
-        for (const space of all.filter((s) => !s.machine)) {
+        if (busy) return;
+        busy = true;
+        last = Date.now();
+        try {
+          const all = spaces();
+          const space = all.find((s) => s.active && !s.machine);
+          polled = space?.id;
+          if (!space) return;
           const tabs = new Set(space.tabs.map((tab) => tab.id));
-          const checks = await loadChecks([...allPanes.filter((p) => tabs.has(p.tab)).map((p) => p.cwd), space.folder]);
-          if (checks) next[space.id] = checks; // none: no repo, or offline; keep the last known
+          const mine = panes().filter((p) => tabs.has(p.tab));
+          // PRs attached to the space's agents in the PR tab, from any repo, so it knows when they change too.
+          let links = {};
+          try { links = JSON.parse((await readTextFile(`${appHome()}/mods/github-pr/.links.json`).catch(() => null)) ?? "{}") ?? {}; } catch {}
+          const extra = mine.flatMap((p) => links[p.terminal]?.add ?? []);
+          // The task IDs something here can show a PR for: as prOf matches agents, and the board's cards.
+          const names = agents().filter((a) => a.space === space.id).flatMap((a) => [a.pane_name, a.tab_name, a.title, a.space_name]);
+          const wanted = new Set([
+            ...names.map((s) => TASK_ID.exec(s ?? "")?.[1]?.toUpperCase()).filter(Boolean),
+            ...Object.values(shared("project-board.attached") ?? {}).map((k) => String(k).toUpperCase()),
+            ...(globalThis.projectBoardKept?.spaces?.[space.id]?.tasks ?? []).map((task) => String(task.key).toUpperCase()),
+          ]);
+          const checks = await loadChecks([...mine.map((p) => p.cwd), space.folder], extra, wanted);
+          if (!checks) return; // no repo, offline or rate-limited: keep the last known
+          const { revs, pending: running, ...states } = checks;
+          pending = running;
+          const ids = new Set(all.map((s) => s.id)); // a closed space's go
+          const next = { ...Object.fromEntries(Object.entries(shared(PR_KEY) ?? {}).filter(([id]) => ids.has(id))), [space.id]: states };
+          if (JSON.stringify(next) !== JSON.stringify(shared(PR_KEY) ?? {})) setShared(PR_KEY, next);
+          const old = shared(REVS_KEY) ?? {};
+          if (Object.entries(revs).some(([u, r]) => old[u] !== r)) setShared(REVS_KEY, { ...old, ...revs });
+        } finally {
+          busy = false;
         }
-        if (JSON.stringify(next) !== JSON.stringify(shared(PR_KEY) ?? {})) setShared(PR_KEY, next);
       });
       load();
-      cx.timer.every(30000, load);
-      this.loadPrs = load;
+      cx.timer.every(5000, () => {
+        if (window()?.active) active = Date.now();
+        const every = Date.now() - active > 600000 ? 300000 : pending ? 30000 : 120000;
+        if (Date.now() - last >= every || spaces().find((s) => s.active)?.id !== polled) load();
+      });
     }
   }
 
@@ -304,9 +332,6 @@ export default class Agents extends View {
 
   render(cx) {
     const t = theme();
-    // The PR tab fetched a changed answer: load the PR states now, so the two don't disagree until the next poll.
-    const fetched = shared("agents-sidebar.github-pr-fetched");
-    if (this.loadPrs && fetched && fetched !== this.prsFetched) { this.prsFetched = fetched; this.loadPrs(); }
     // The rail draws the full list under drawer.js's veil, so switching fades instead of swapping rows.
     const collapsed = false;
     // Only the active space's agents.

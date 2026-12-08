@@ -49,7 +49,7 @@ Everything else (layout, arrows, agents, PR checks) works from that shape. To ad
 - **Agents:** a card's dotted avatar starts a herdr-chat tab named after the task, in the space's folder,
   with the task ID typed into the composer.
   Agents are matched to tasks by the task ID in their pane, tab, title, branch or space name.
-- **PR checks:** `gh pr list` every 30s; the avatar ring shows failed / running / passed, or merged (`ansi5`, one of the last 50 merged PRs, when the task has no open one).
+- **PR checks:** from agents-sidebar-agents' PR poller (shared `agents-sidebar.pr-checks`, the active space's `tasks`), so GitHub is asked once; the avatar ring shows failed / running / passed, or merged (`ansi5`, one of the last 50 merged PRs, when the task has no open one).
 - **Message curves:** `log-link.sh` is a Claude Code PostToolUse hook (matcher `SendMessage`) that
   appends to `/tmp/herdr-agent-links.jsonl`; the board tails it every 5s.
 

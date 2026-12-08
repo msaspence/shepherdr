@@ -8,7 +8,6 @@
 // Module scope is shared by every copy of the mod (each panel, the merge dialog), so one cache serves them all.
 import { appHome, checking, exec, home, readTextFile, setShared, shared, writeTextFile } from "herdr";
 
-const POLL = 30000; // how often an agent's PRs are fetched again while a panel shows them
 const LINKS = () => `${appHome()}/mods/github-pr/.links.json`;
 const CACHE = "mods/github-pr/.cache"; // hidden, so downloads don't hot-reload the mod
 export const METHOD_KEY = "agents-sidebar.github-pr-method"; // the last merge method picked
@@ -53,11 +52,46 @@ let links = {}, linksText = null;
 let gen = 0; // bumped by invalidate, so a fetch already running when something changed doesn't count as fresh
 const attaching = new Map(); // terminal -> Set of PR URLs attached but not fetched yet
 const REV = "agents-sidebar.github-pr-rev";
-// The sidebar's PR states and this tab's answers poll gh separately, so each nudges the other to fetch when it
-// sees a change, rather than disagreeing for up to a poll (a check finished in one but still running in the other).
-const SIDEBAR = "agents-sidebar.pr-checks"; // agents-sidebar-agents' PR states (its pr-checks.js)
-export const FETCHED = "agents-sidebar.github-pr-fetched"; // bumped when a fetch brings a changed answer
-let sidebarSeen;
+// What this tab fetches again on, from agents-sidebar-agents' PR poller (its pr-checks.js), which watches PRs with
+// free REST conditional requests: its space states (prs: each folder's branch PRs) and each PR's revision.
+const SIDEBAR = "agents-sidebar.pr-checks";
+const REVS = "agents-sidebar.pr-revs";
+const LIMIT = "agents-sidebar.github-limit"; // ms when GitHub's rate limit resets, while it's hit
+
+// ---- GitHub calls: logged, rate-limit aware. A copy of agents-sidebar-agents' pr-checks.js (mods can't import
+// each other's files): keep them alike.
+const LOG = () => `${appHome()}/data/github-calls.log`;
+function logCall(what, status, resource, remaining) {
+  const line = `${new Date().toISOString()} ${what} ${status} ${resource ?? "-"} ${remaining ?? "-"}`;
+  exec("sh", ["-c", 'f="$2"; [ -f "$f" ] && [ "$(wc -c <"$f")" -gt 5000000 ] && mv "$f" "$f.1"; printf "%s\\n" "$1" >> "$f"', "_", line, LOG()]).catch(() => {});
+}
+const limitedUntil = () => (shared(LIMIT) > Date.now() ? shared(LIMIT) : 0);
+// "GitHub rate limit reached, resumes at HH:MM" while it's hit, else null.
+export function limitNote() {
+  const until = limitedUntil();
+  return until ? `GitHub rate limit reached, resumes at ${new Date(until).toTimeString().slice(0, 5)}` : null;
+}
+function noteLimit(status, h, text = "") {
+  const hit = ((status === 403 || status === 429) && (h["x-ratelimit-remaining"] === "0" || h["retry-after"])) || /RATE_LIMIT|rate limit exceeded/i.test(text);
+  if (!hit) return false;
+  const until = h["retry-after"] ? Date.now() + Number(h["retry-after"]) * 1000 : Number(h["x-ratelimit-reset"] || 0) * 1000 || Date.now() + 60000;
+  if (shared(LIMIT) !== until) setShared(LIMIT, until);
+  return true;
+}
+// `gh api -i …`: { status, headers, body }, logged; throws while rate-limited.
+async function ghApi(args, what) {
+  if (limitedUntil()) throw new Error(limitNote());
+  const r = await exec("gh", ["api", "-i", ...args], { cwd: home(), timeout: 30000 });
+  const out = r.stdout ?? "";
+  const cut = out.search(/\r?\n\r?\n/);
+  const [head, body] = cut < 0 ? [out, ""] : [out.slice(0, cut), out.slice(cut).replace(/^\r?\n\r?\n/, "")];
+  const status = Number(/^HTTP\/[\d.]+ (\d+)/.exec(head)?.[1] ?? 0);
+  const headers = {};
+  for (const l of head.split(/\r?\n/).slice(1)) { const i = l.indexOf(":"); if (i > 0) headers[l.slice(0, i).trim().toLowerCase()] = l.slice(i + 1).trim(); }
+  logCall(what, status || `exit ${r.code}`, headers["x-ratelimit-resource"], headers["x-ratelimit-remaining"]);
+  if (noteLimit(status, headers, body + r.stderr)) throw new Error(limitNote());
+  return { status, headers, body, stderr: r.stderr };
+}
 
 // Reads .links.json; true (and every answer stale) when it changed.
 async function readLinks() {
@@ -94,9 +128,15 @@ export async function setLink(terminal, url, on) {
 export const attachingFor = (terminal) => [...(attaching.get(terminal) ?? [])];
 
 
+// Other gh calls (lists, merges): logged by exit code, as gh doesn't print their headers.
 async function gh(args, cwd) {
+  if (limitedUntil()) throw new Error(limitNote());
   const r = await exec("gh", args, { cwd: cwd ?? home(), timeout: 30000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `gh exited with ${r.code}`);
+  logCall(`gh ${args.slice(0, 2).join(" ")}`, r.code === 0 ? "ok" : `exit ${r.code}`);
+  if (r.code !== 0) {
+    if (noteLimit(0, {}, r.stderr)) throw new Error(limitNote());
+    throw new Error(r.stderr.trim().split("\n").pop() || `gh exited with ${r.code}`);
+  }
   return r.stdout;
 }
 
@@ -134,9 +174,6 @@ export function load(ctx) {
   const terminal = ctx.agent?.terminal ?? null;
   if (!cwd) return null;
   prune();
-  const seen = JSON.stringify(shared(SIDEBAR) ?? null);
-  if (sidebarSeen !== undefined && seen !== sidebarSeen) invalidate();
-  sidebarSeen = seen;
   const key = `${terminal}\n${cwd}\n${branch}`;
   let e = entries.get(key);
   if (!e) {
@@ -151,10 +188,15 @@ export function load(ctx) {
       cx.notify();
     }).catch(() => {});
   }
-  // busy: when the fetch started. It runs on the panel's cx, so a panel closed or reloaded mid-fetch drops it
-  // and it never finishes: past STUCK it's taken for dead and fetched again.
-  if (!(e.busy && Date.now() - e.busy < STUCK) && !checking() && Date.now() - e.at > POLL) {
+  // Fetched (GraphQL) once a session, after a change made here (invalidate), and when the poller sees one of its PRs
+  // change (sig); never on a timer, but a failed one every 2 minutes. busy: when the fetch started. It runs on the
+  // panel's cx, so a panel closed or reloaded mid-fetch drops it and it never finishes: past STUCK it's taken for
+  // dead and fetched again.
+  const sig = signature(cwd, terminal);
+  if (e.sig === null && e.at > 1) e.sig = sig; // the poller's first answer since this was fetched: not a change
+  if (!(e.busy && Date.now() - e.busy < STUCK) && !checking() && !limitedUntil() && (e.at <= 1 || sig !== e.sig || (e.error && Date.now() - e.at > 120000))) {
     const mine = (e.busy = Date.now());
+    e.sig = sig;
     cx.spawn(async (cx) => {
       const started = gen;
       const waiting = attachingFor(terminal);
@@ -163,7 +205,6 @@ export function load(ctx) {
         // One that started before a change (a close or merge, say) is stale: keep what's shown, which already
         // has the change, until the refetch below lands. Only take it when there's nothing to show yet.
         if (started === gen || !e.prs) {
-          if (e.prs && JSON.stringify(prs) !== JSON.stringify(e.prs)) setShared(FETCHED, Date.now());
           e.prs = prs;
           e.error = null;
           saveToDisk(key, e.prs);
@@ -181,6 +222,22 @@ export function load(ctx) {
     });
   }
   return e.at ? e : null;
+}
+
+// The poller's branch PRs for a folder (open and recently merged urls), or undefined when it hasn't polled it
+// (another space, or not yet).
+function branchPrs(cwd) {
+  for (const sp of Object.values(shared(SIDEBAR) ?? {})) if (sp?.prs?.[cwd]) return sp.prs[cwd];
+  return undefined;
+}
+// What an entry's answer depends on, as the poller sees it: its folder's branch PRs and each of its PRs' revisions;
+// null while the poller knows none of them.
+function signature(cwd, terminal) {
+  const revs = shared(REVS) ?? {};
+  const l = linksFor(terminal), known = branchPrs(cwd);
+  const urls = [...new Set([...(known ?? []), ...l.seen, ...l.add])].sort();
+  if (!known && !urls.some((u) => u in revs)) return null;
+  return JSON.stringify([known ?? null, urls.map((u) => revs[u] ?? null)]);
 }
 
 // Each agent's last answer on disk, one JSON file per entry key in the (git-ignored) .cache folder, so no
@@ -227,7 +284,10 @@ async function fetchPrs(cwd, branch, terminal) {
   let mine = [];
   try {
     // Merged ones too (the work landed), but not closed ones (abandoned).
-    if (branch) mine = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url,state"], cwd))
+    // The poller's answer when it has one (no call), else gh's.
+    const known = branchPrs(cwd);
+    if (known) mine = known;
+    else if (branch) mine = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url,state"], cwd))
       .filter((p) => p.state !== "CLOSED").map((p) => p.url);
   } catch (e) {
     if (!l.add.length && !l.seen.length) throw e; // not a GitHub repo, say; attached PRs can still show
@@ -245,9 +305,9 @@ async function fetchPrs(cwd, branch, terminal) {
     const [, owner, repo, number] = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/) ?? [];
     if (!owner) continue;
     // A field this account can't read (branch protection, say) comes back null with an error beside the data.
-    const r = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `number=${number}`], { cwd: home(), timeout: 30000 });
+    const r = await ghApi(["graphql", "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `number=${number}`], "graphql PR detail");
     let data;
-    try { data = JSON.parse(r.stdout).data; } catch {}
+    try { data = JSON.parse(r.body).data; } catch {}
     if (!data?.repository?.pullRequest) throw new Error(r.stderr.trim().split("\n").pop() || `Couldn't load #${number}`);
     const pr = normalize(owner, repo, data.repository);
     pr.auto = mine.includes(url); // from the agent's branch, not attached
