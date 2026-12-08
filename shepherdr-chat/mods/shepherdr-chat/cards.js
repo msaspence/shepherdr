@@ -197,9 +197,21 @@ function attachmentList(it, atts, c) {
   const key = (i) => `att:${it.id}:${i}`;
   return v_flex().gap(6).children(atts.flatMap((a, i) => {
     const open = c.expanded.has(key(i));
-    const chip = h_flex().child(attachmentChip(`att-${it.id}-${i}`, c.t, a, { open, onClick: (_e, cx) => c.toggle(key(i), cx) }));
+    // Instructions came from nowhere to show; a fix with no URL has no check to find.
+    const go = Boolean(c.revealAttachment) && a.kind !== "instructions" && (!a.prompt || a.url || a.kind === "booklet-comment");
+    const chip = h_flex().child(attachmentChip(`att-${it.id}-${i}`, c.t, a, { open, onClick: (_e, cx) => c.toggle(key(i), cx), joined: go }))
+      .when(go, (e) => e.child(revealButton(`att-go-${it.id}-${i}`, a, c)));
     return open ? [chip, attachmentBody(it, a, i, c)] : [chip];
   }));
+}
+
+// Joined to a chip's right: opens the attachment where it came from in the context panel (main.js revealAttachment).
+function revealButton(id, a, c) {
+  const t = c.t;
+  return h_flex().id(id).flex_none().h(26).px(7).items_center().rounded_r(6).border_1().border_color(t.border).bg(t.raised)
+    .text_color(t.muted).cursor_pointer().tooltip("Show in the panel")
+    .map((h) => hov(h, id, (s) => s.text_color(t.foreground).border_color(t.accent)))
+    .on_click((_e, cx) => c.revealAttachment(a, cx)).child(icon("panel", 12));
 }
 
 // An opened attachment: the text the agent got for it, then a link to where it came from.

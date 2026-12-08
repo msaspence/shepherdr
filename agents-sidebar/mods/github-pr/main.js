@@ -7,7 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popover, Popup, Textarea, TextareaState, TextView } from "gpui-base";
 import { agents, checking, closeOverlay, exec, focused, hc, notify, openOverlay, panes, props, settings, setShared, shared, spaces, terminals, theme } from "herdr";
-import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, limitNote, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, threadsOn, viewer } from "./data.js";
+import { METHOD_KEY, agentPrs, attachingFor, cachedPrs, closePr, editBody, forgetAgent, avatarPath, jobLog, limitNote, listRepos, load, repoFor, merge, mergeMethod, openPrs, repoOf, reply, setAutoMerge, setResolved, setLink, snippet, summarize, terminalPrs, threadsOn, viewer } from "./data.js";
 
 const MOD = "github-pr";
 const REOPEN = "agents-sidebar.github-pr-reopen"; // { agent, open, at }: a dropdown for the Summary to reopen
@@ -1208,6 +1208,26 @@ function goTo(ctx, pr, go, cx) {
   ctx.show(MOD);
   cx.notify();
 }
+// A chat attachment's button (shepherdr-chat): the check, comment or review at `url` in this agent's PR tab (a code
+// comment in the Changes tab). False when no fetched PR of the agent's has it.
+function reveal(terminal, url) {
+  const show = (pr, row, exp = []) => {
+    pendingGo.set(terminal, { row: `pr${pr.number}-${row}`, exp });
+    setShared("agents-sidebar.changes-goto", { agent: terminal, tab: MOD, at: Date.now() });
+    globalThis.contextPanelShow?.(panes().find((p) => p.terminal === terminal)?.tab);
+    return true;
+  };
+  for (const pr of terminalPrs(terminal)) {
+    const i = sortedChecks(pr).findIndex((ch) => ch.url === url);
+    if (i >= 0) return show(pr, "checks", [`pr${pr.number}-ck-${i}`]);
+    const th = pr.threads.find((th) => th.comments.some((c) => c.url === url));
+    if (th?.path && globalThis.contextPanel?.["changes-shepherdr"]?.goto) { globalThis.contextPanel["changes-shepherdr"].goto(terminal, pr.url, th.path, th.line, th.side); return true; }
+    if (th) return show(pr, "comments", [`pr${pr.number}-all-${th.id}`]);
+    const r = pr.reviews.find((r) => r.url === url);
+    if (r) return show(pr, "reviews", [`pr${pr.number}-rv-${r.login}`]);
+  }
+  return false;
+}
 function takeGo(ctx) {
   const g = pendingGo.get(ctx.agent?.terminal);
   if (!g) return;
@@ -1452,6 +1472,7 @@ const register = {
   threadsOn, threadListItems, // inline comments in changes-shepherdr's diffs and the Files tab
   repairs, // github-pr-repairs' tab and Summary section
   autoFixAll, // agents-sidebar-agents runs it on a timer
+  reveal, // shepherdr-chat's attachment buttons
   title: (ctx) => prLabel(ctx),
   header: (ctx) => (prCount(ctx) || ctx.agent?.terminal || (ctx.cwd && !load(ctx)) ? prLabel(ctx) : null),
   summary: (ctx) => {

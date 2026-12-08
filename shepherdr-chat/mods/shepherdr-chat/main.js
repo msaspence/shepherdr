@@ -607,6 +607,20 @@ export default class HerdrChat extends View {
     return this.place ? panes().find((p) => p.pane === this.place.pane) ?? null : null;
   }
 
+  // A sent attachment's button: it where it came from in this agent's context panel. A code comment in Changes; a
+  // check or PR comment in the PR tab (github-pr's reveal); a task or booklet comment, their tab. Else its URL.
+  revealAttachment(a, cx) {
+    const me = this.myPane(), reg = globalThis.contextPanel ?? {};
+    if (!a.prompt) return reg["changes-shepherdr"]?.revealComment?.(me?.tab, a);
+    const tab = a.kind === "task-comment" ? "project-board" : a.kind === "booklet-comment" ? "build-booklet" : null;
+    if (tab && me?.terminal && reg[tab]) {
+      setShared("agents-sidebar.changes-goto", { agent: me.terminal, tab, at: Date.now() });
+      return globalThis.contextPanelShow?.(me.tab);
+    }
+    if (!tab && me?.terminal && reg["github-pr"]?.reveal?.(me.terminal, a.url)) return;
+    if (a.url) cx.open_url(a.url);
+  }
+
   // Code comments from the Changes and Files tabs for this chat's tab, sent with the next prompt. An embedded chat
   // has no pane: its queue is keyed "chat:<chat id>" (project-board's task comments queue a draft's chat so).
   queueKey() {
@@ -2938,6 +2952,7 @@ export default class HerdrChat extends View {
       openFile: (p, line, cx) => this.openFile(p, line, cx), editResend: (it, cx) => this.editResend(it, cx),
       rewindTo: this.sub ? null : (it, cx) => this.rewindTo(it, cx), rewindArmed: this.rewindArmed ?? null, // local edit
       revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
+      revealAttachment: (a, cx) => this.revealAttachment(a, cx),
       commentOf: (id) => this.commentOf(id),
       setHover: (id, on, cx) => this.setHover(id, on, cx), svgHover: this.svgHover ?? null,
       setSvgHover: (key, on, cx) => this.setSvgHover(key, on, cx), groupOpen: (id) => this.groups.get(id),

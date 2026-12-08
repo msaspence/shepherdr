@@ -505,6 +505,8 @@ export async function agentPrs(cwd, branch, terminal) {
 }
 // For the Changes tab's scope menu: an agent's PRs as already fetched, without fetching (this mod's tab title and
 // Summary lines keep that fresh while its panel is open).
+// Every PR already fetched for an agent, whatever its folder and branch (reveal's lookup).
+export const terminalPrs = (terminal) => [...entries].filter(([k]) => k.startsWith(`${terminal}\n`)).flatMap(([, e]) => e.prs ?? []);
 export const cachedPrs = (cwd, branch, terminal) => entries.get(`${terminal}\n${cwd}\n${branch}`)?.prs ?? [];
 // Replies to a thread: a review thread gets a reply in it; a conversation comment, a new conversation comment.
 // Resolves to the new comment, shaped as normalize's, and every panel fetches again.
