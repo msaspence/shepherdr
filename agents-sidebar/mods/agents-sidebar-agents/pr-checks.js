@@ -1,8 +1,9 @@
 // PRs' states by task ID, as the sidebar's and the project board's agent rings show them: "failed" (has problems: a
 // failed check, or changes requested not yet answered), "pending" (checks running), "passed" (ready to merge);
 // "merged" for a recently merged PR with no open one.
-// The one PR poller: agents-sidebar-agents runs it for the shown space and publishes its answers in shared state,
-// where the project board (PR_KEY) and the PR tab (REVS_KEY, to know when to fetch a PR's details again) read them.
+// The one PR poller: agents-sidebar-agents runs it for every local space (the shown one first) and publishes its
+// answers in shared state, where the project board (PR_KEY) and the PR tab (REVS_KEY, to know when to fetch a PR's
+// details again) read them.
 // Change detection is REST with ETags: a 304 Not Modified doesn't count against GitHub's rate limit, so an unchanged
 // PR costs nothing. GraphQL (5,000 points an hour, shared with every agent's `gh`) is left to the PR tab, which
 // fetches a PR's details only when its revision here changes.
@@ -108,10 +109,17 @@ async function saveDisk() {
   }).then(() => { diskText = text; }, () => {});
 }
 
+// Thrown by conditional when ctx.abort() says stop (the shown space is due): loadChecks gives null for it.
+const ABORTED = new Error("aborted");
 // A conditional GET: { data, next } (next: the next page's path, from Link), or null when it failed (keep the last
-// known).
-export async function conditional(path, pick) {
-  return settle(path, await ghApi(path, etags.get(path)?.etag), pick);
+// known). ctx (optional): memo, a Map of this poll cycle's answers by path, so spaces sharing a repo or a PR ask
+// once a cycle; abort, checked before each request.
+export async function conditional(path, pick, ctx) {
+  if (ctx?.memo?.has(path)) return ctx.memo.get(path);
+  if (ctx?.abort?.()) throw ABORTED;
+  const r = settle(path, await ghApi(path, etags.get(path)?.etag), pick);
+  ctx?.memo?.set(path, r);
+  return r;
 }
 // Takes a conditional GET's answer r: a 304 gives the stored answer back; a 200 is picked and stored with its ETag.
 export function settle(path, r, pick) {
@@ -126,10 +134,10 @@ export function settle(path, r, pick) {
   return { data, next };
 }
 // Every page of a list (100 a page), each ETag'd; null if any failed.
-async function pages(path, pick) {
+async function pages(path, pick, ctx) {
   const all = [];
   for (let p = path, n = 0; p && n < 10; n++) {
-    const r = await conditional(p, pick);
+    const r = await conditional(p, pick, ctx);
     if (!r) return null;
     all.push(...r.data);
     p = r.next;
@@ -152,17 +160,17 @@ async function repoOf(cwd) {
 
 // One open PR's REST answers (its detail, reviews, check runs and commit statuses, each ETag'd) in the GraphQL
 // shape prState reads, plus rev: a hash of them all. null if any failed.
-async function prDetail(repo, number, sha) {
+async function prDetail(repo, number, sha, ctx) {
   const pull = await conditional(`repos/${repo}/pulls/${number}`, (p) => ({ mergeable: p.mergeable, ms: p.mergeable_state, comments: p.comments,
-    review_comments: p.review_comments, updated: p.updated_at, sha: p.head?.sha, state: p.state, merged: Boolean(p.merged_at) }));
+    review_comments: p.review_comments, updated: p.updated_at, sha: p.head?.sha, state: p.state, merged: Boolean(p.merged_at) }), ctx);
   sha = pull?.data.sha ?? sha;
   // A new review updates the PR, so an unchanged PR (a 304) keeps its stored reviews without asking.
   const rpath = `repos/${repo}/pulls/${number}/reviews?per_page=100`;
   if (pull?.same && etags.has(rpath)) touched.set(rpath, Date.now());
   const reviews = pull?.same && etags.has(rpath) ? { data: etags.get(rpath).data }
-    : await conditional(rpath, (l) => l.map((v) => ({ id: v.id, state: v.state, login: v.user?.login, oid: v.commit_id })));
-  const runs = await conditional(`repos/${repo}/commits/${sha}/check-runs?per_page=100`, (r) => r.check_runs.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion })));
-  const status = await conditional(`repos/${repo}/commits/${sha}/status?per_page=100`, (r) => r.statuses.map((s) => ({ context: s.context, state: s.state })));
+    : await conditional(rpath, (l) => l.map((v) => ({ id: v.id, state: v.state, login: v.user?.login, oid: v.commit_id })), ctx);
+  const runs = await conditional(`repos/${repo}/commits/${sha}/check-runs?per_page=100`, (r) => r.check_runs.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion })), ctx);
+  const status = await conditional(`repos/${repo}/commits/${sha}/status?per_page=100`, (r) => r.statuses.map((s) => ({ context: s.context, state: s.state })), ctx);
   if (!pull || !reviews || !runs || !status) return null;
   return {
     rev: hash(JSON.stringify([pull.data, reviews.data, runs.data, status.data])),
@@ -184,17 +192,36 @@ async function prDetail(repo, number, sha) {
 // Only the open PRs something shows are watched (3-4 requests each): those on a dir's branch, or with a task ID in
 // `wanted` (the space's agents' and board's). A shared repo can have hundreds open, and watching them all made a
 // cycle take minutes; the rest go unwatched, as nothing shows them.
-export async function loadChecks(dirs, extra = [], wanted = new Set()) {
+// ctx: { memo, abort } (see conditional); null when aborted.
+export async function loadChecks(dirs, extra = [], wanted = new Set(), ctx) {
+  try { return await load(dirs, extra, wanted, ctx); } catch (e) { if (e === ABORTED) return null; throw e; }
+}
+
+// Recently closed PRs, under any open one (a task can have both: an open PR beats a merged one). A merged one
+// counts for its branch and task; one closed unmerged only gets its "closed" rev, so a watcher knows it's gone.
+export function addClosed(list, { byBranch, urls, revs, checks }) {
+  for (const pr of list) {
+    // merged is absent in answers cached before closed-unmerged PRs were kept, which held merged ones only
+    if (pr.merged === false) { revs[pr.url] = "closed"; continue; }
+    byBranch[pr.head] ??= "merged";
+    (urls[pr.head] ??= []).push(pr.url);
+    revs[pr.url] = "merged";
+    const m = TASK_ID.exec(pr.head) ?? TASK_ID.exec(pr.title);
+    if (m) checks[m[1].toUpperCase()] ??= "merged";
+  }
+}
+
+async function load(dirs, extra, wanted, ctx) {
   dirs = [...new Set(dirs.filter(Boolean))];
   if (limitedUntil()) return null;
   await loadDisk();
   let repo = null;
   for (const cwd of dirs) if ((repo = await repoOf(cwd))) break;
   if (!repo) return null;
-  const open = await pages(`repos/${repo}/pulls?state=open&per_page=100`, (l) => l.map((p) => ({ number: p.number, url: p.html_url, title: p.title, head: p.head?.ref, sha: p.head?.sha })));
+  const open = await pages(`repos/${repo}/pulls?state=open&per_page=100`, (l) => l.map((p) => ({ number: p.number, url: p.html_url, title: p.title, head: p.head?.ref, sha: p.head?.sha })), ctx);
   if (!open) return null;
   const closed = await conditional(`repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`,
-    (l) => l.filter((p) => p.merged_at).map((p) => ({ url: p.html_url, title: p.title, head: p.head?.ref })));
+    (l) => l.map((p) => ({ url: p.html_url, title: p.title, head: p.head?.ref, merged: Boolean(p.merged_at) })), ctx);
   // Each folder's branch (a worktree each, often), so a PR with no task ID still finds its agent.
   const branches = {};
   for (const cwd of dirs) {
@@ -205,19 +232,12 @@ export async function loadChecks(dirs, extra = [], wanted = new Set()) {
   const rank = { failed: 3, pending: 2, passed: 1 };
   const checks = {}, byBranch = {}, urls = {}, revs = {};
   let pending = false;
-  // Recently merged PRs, under any open one (a task can have both: an open PR beats a merged one).
-  for (const pr of closed?.data ?? []) {
-    byBranch[pr.head] ??= "merged";
-    (urls[pr.head] ??= []).push(pr.url);
-    revs[pr.url] = "merged";
-    const m = TASK_ID.exec(pr.head) ?? TASK_ID.exec(pr.title);
-    if (m) checks[m[1].toUpperCase()] ??= "merged";
-  }
+  addClosed(closed?.data ?? [], { byBranch, urls, revs, checks });
   for (const p of open) {
     (urls[p.head] ??= []).push(p.url);
     const m = TASK_ID.exec(p.head) ?? TASK_ID.exec(p.title);
     if (!shown.has(p.head) && !(m && wanted.has(m[1].toUpperCase()))) continue;
-    const d = await prDetail(repo, p.number, p.sha);
+    const d = await prDetail(repo, p.number, p.sha, ctx);
     if (!d) { if (limitedUntil()) return null; continue; } // rate-limited mid-cycle: keep the old answers
     revs[p.url] = d.rev;
     const state = prState(d);
@@ -234,7 +254,7 @@ export async function loadChecks(dirs, extra = [], wanted = new Set()) {
     if (url in revs) continue;
     const [, r, n] = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url) ?? [];
     if (!r) continue;
-    const d = await prDetail(r, n, null);
+    const d = await prDetail(r, n, null, ctx);
     if (d) revs[url] = d.open ? d.rev : d.merged ? "merged" : "closed";
     if (d?.open) pending ||= prChecks(d.statusCheckRollup) === "pending";
   }
@@ -264,4 +284,9 @@ export function check() {
   const sent = etags.get(path)?.etag;
   etags.delete(path); touched.delete(path);
   if (sent !== '"e1"' || JSON.stringify(r?.data) !== "[1]") throw new Error("the ETag cache doesn't reuse its answer on a 304");
+  // Closed PRs: an unmerged one gets only its "closed" rev; a merged one (or one cached without the flag) its branch and task.
+  const out = { byBranch: {}, urls: {}, revs: {}, checks: {} };
+  addClosed([{ url: "u1", head: "ab-1-x", title: "", merged: false }, { url: "u2", head: "ab-2-y", title: "" }], out);
+  if (out.revs.u1 !== "closed" || out.byBranch["ab-1-x"] || out.urls["ab-1-x"] || out.checks["AB-1"]
+    || out.revs.u2 !== "merged" || out.byBranch["ab-2-y"] !== "merged" || out.checks["AB-2"] !== "merged") throw new Error("addClosed is wrong");
 }

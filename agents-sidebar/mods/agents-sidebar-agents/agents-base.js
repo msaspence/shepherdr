@@ -111,53 +111,88 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
     if (checking()) checkPr();
-    // Open PRs' states, as the project board shows them, for the shown space only (others keep their last known),
-    // so switching spaces never shows another space's. One copy loads (the drawer's peek copies read it).
-    // Every 30s while a check is running, else 120s, and 300s once the window's been in the background 10 minutes;
-    // at once on switching spaces or a push, then every 15s for 5 minutes after the push.
+    // Open PRs' states, as the project board shows them, for every local space (remote machines' folders aren't
+    // here), so a background space's agents (Auto fix, the rings) see their PRs change too. One copy loads (the
+    // drawer's peek copies read it). Requests run one at a time, the shown space first.
+    // The shown space: every 30s while one of its checks is running, else 120s, and 300s once the window's been in
+    // the background 10 minutes; at once on switching to it or a push, then every 15s for 3 minutes after the push.
+    // Background spaces: every 300s, whatever their checks are doing.
     else if (!props()?.peek) {
-      let last = 0, busy = false, active = Date.now(), pending = false, polled = null;
+      // Per space id: when its last poll started (last) and finished (done), and whether its checks were running.
+      const last = {}, done = {}, pend = {};
+      let busy = false, active = Date.now(), polled = null, refs = null, pushed = 0;
+      const shownSpace = () => spaces().find((s) => s.active && !s.machine);
+      const shownDue = () => {
+        const s = shownSpace(), now = Date.now();
+        if (!s) return false;
+        if (s.id !== polled) {
+          if (now - (done[s.id] ?? 0) >= 5000) return true; // switched to: at once, unless a poll just finished
+          polled = s.id;
+        }
+        const every = now - pushed < 180000 ? 15000 : now - active > 600000 ? 300000 : pend[s.id] ? 30000 : 120000;
+        return now - (last[s.id] ?? 0) >= every || pushed > (last[s.id] ?? 0);
+      };
+      // The next space to poll: the shown one if due, else the background one longest unpolled, if 300s or more.
+      const next = () => {
+        if (shownDue()) return shownSpace();
+        const now = Date.now(), shown = shownSpace()?.id;
+        return spaces().filter((s) => !s.machine && s.id !== shown && now - (last[s.id] ?? 0) >= 300000)
+          .sort((x, y) => (last[x.id] ?? 0) - (last[y.id] ?? 0))[0];
+      };
+      const pollSpace = async (space, ctx) => {
+        const tabs = new Set(space.tabs.map((tab) => tab.id));
+        const mine = panes().filter((p) => tabs.has(p.tab));
+        // PRs attached to the space's agents in the PR tab, from any repo, so it knows when they change too.
+        let links = {};
+        try { links = JSON.parse((await readTextFile(`${appHome()}/mods/github-pr/.links.json`).catch(() => null)) ?? "{}") ?? {}; } catch {}
+        const extra = mine.flatMap((p) => links[p.terminal]?.add ?? []);
+        // The task IDs something here can show a PR for: as prOf matches agents, and the board's cards.
+        const names = agents().filter((a) => a.space === space.id).flatMap((a) => [a.pane_name, a.tab_name, a.title, a.space_name]);
+        const wanted = new Set([
+          ...names.map((s) => TASK_ID.exec(s ?? "")?.[1]?.toUpperCase()).filter(Boolean),
+          ...Object.values(shared("project-board.attached") ?? {}).map((k) => String(k).toUpperCase()),
+          ...(globalThis.projectBoardKept?.spaces?.[space.id]?.tasks ?? []).map((task) => String(task.key).toUpperCase()),
+        ]);
+        return loadChecks([...mine.map((p) => p.cwd), space.folder], extra, wanted, ctx);
+      };
       const load = () => cx.spawn(async () => {
         if (busy) return;
         busy = true;
-        last = Date.now();
         try {
-          const all = spaces();
-          const space = all.find((s) => s.active && !s.machine);
-          polled = space?.id;
-          if (!space) return;
-          const tabs = new Set(space.tabs.map((tab) => tab.id));
-          const mine = panes().filter((p) => tabs.has(p.tab));
-          // PRs attached to the space's agents in the PR tab, from any repo, so it knows when they change too.
-          let links = {};
-          try { links = JSON.parse((await readTextFile(`${appHome()}/mods/github-pr/.links.json`).catch(() => null)) ?? "{}") ?? {}; } catch {}
-          const extra = mine.flatMap((p) => links[p.terminal]?.add ?? []);
-          // The task IDs something here can show a PR for: as prOf matches agents, and the board's cards.
-          const names = agents().filter((a) => a.space === space.id).flatMap((a) => [a.pane_name, a.tab_name, a.title, a.space_name]);
-          const wanted = new Set([
-            ...names.map((s) => TASK_ID.exec(s ?? "")?.[1]?.toUpperCase()).filter(Boolean),
-            ...Object.values(shared("project-board.attached") ?? {}).map((k) => String(k).toUpperCase()),
-            ...(globalThis.projectBoardKept?.spaces?.[space.id]?.tasks ?? []).map((task) => String(task.key).toUpperCase()),
-          ]);
-          const checks = await loadChecks([...mine.map((p) => p.cwd), space.folder], extra, wanted);
-          if (!checks) return; // no repo, offline or rate-limited: keep the last known
-          const { revs, pending: running, ...states } = checks;
-          pending = running;
-          const ids = new Set(all.map((s) => s.id)); // a closed space's go
-          const next = { ...Object.fromEntries(Object.entries(shared(PR_KEY) ?? {}).filter(([id]) => ids.has(id))), [space.id]: states };
-          if (JSON.stringify(next) !== JSON.stringify(shared(PR_KEY) ?? {})) setShared(PR_KEY, next);
-          const old = shared(REVS_KEY) ?? {};
-          if (Object.entries(revs).some(([u, r]) => old[u] !== r)) setShared(REVS_KEY, { ...old, ...revs });
+          // A cycle's memo: spaces sharing a repo or a PR ask GitHub once. The shown space starts a fresh one, so
+          // it never reads a background space's older answers.
+          let memo = new Map();
+          for (let space; (space = next()); ) {
+            const shown = space.id === shownSpace()?.id;
+            if (shown) { memo = new Map(); polled = space.id; }
+            const before = last[space.id];
+            last[space.id] = Date.now();
+            // A background poll stops before its next request once the shown space is due, which goes next.
+            let aborted = false;
+            const abort = () => (aborted = !shown && space.id !== shownSpace()?.id && shownDue());
+            const checks = await pollSpace(space, { memo, abort });
+            done[space.id] = Date.now();
+            if (aborted) { last[space.id] = before; delete done[space.id]; continue; } // retried after the shown one
+            if (!checks) continue; // no repo, offline or rate-limited: keep the last known
+            const { revs, pending: running, ...states } = checks;
+            pend[space.id] = running;
+            const ids = new Set(spaces().map((s) => s.id)); // a closed space's go, and one closed mid-poll isn't written
+            if (!ids.has(space.id)) continue;
+            const old = shared(PR_KEY) ?? {};
+            const fresh = { ...Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id))), [space.id]: states };
+            if (JSON.stringify(fresh) !== JSON.stringify(old)) setShared(PR_KEY, fresh);
+            const oldRevs = shared(REVS_KEY) ?? {};
+            if (Object.entries(revs).some(([u, r]) => oldRevs[u] !== r)) setShared(REVS_KEY, { ...oldRevs, ...revs });
+          }
         } finally {
           busy = false;
         }
       });
       load();
       // A push from the shown space (a folder's upstream ref moved, read with git, so free): look at once, then every
-      // 15s for 5 minutes, as GitHub takes a while to start the new commit's checks (till then it looks unchanged).
-      let refs = null, pushed = 0;
+      // 15s for 3 minutes, as GitHub takes a while to start the new commit's checks (till then it looks unchanged).
       const upstreams = async () => {
-        const space = spaces().find((s) => s.active && !s.machine);
+        const space = shownSpace();
         if (!space) return null;
         const tabs = new Set(space.tabs.map((tab) => tab.id));
         const dirs = [...new Set([...panes().filter((p) => tabs.has(p.tab)).map((p) => p.cwd), space.folder].filter(Boolean))];
@@ -167,10 +202,12 @@ export default class Agents extends View {
       cx.timer.every(5000, () => cx.spawn(async () => {
         if (window()?.active) active = Date.now();
         const now = await upstreams();
-        if (refs !== null && now !== null && now !== refs && now.split(" ")[0] === refs.split(" ")[0]) pushed = Date.now();
+        if (refs !== null && now !== null && now !== refs) {
+          // Another space's push burst doesn't carry over to the one switched to.
+          if (now.split(" ")[0] === refs.split(" ")[0]) pushed = Date.now(); else pushed = 0;
+        }
         if (now !== null) refs = now;
-        const every = Date.now() - pushed < 300000 ? 15000 : Date.now() - active > 600000 ? 300000 : pending ? 30000 : 120000;
-        if (Date.now() - last >= every || pushed > last || spaces().find((s) => s.active)?.id !== polled) load();
+        load();
       }));
     }
   }
