@@ -612,12 +612,14 @@ export default class HerdrChat extends View {
   revealAttachment(a, cx) {
     const me = this.myPane(), reg = globalThis.contextPanel ?? {};
     if (!a.prompt) return reg["changes-shepherdr"]?.revealComment?.(me?.tab, a);
+    // The panel's agent: the tab's terminal pane (the chat's own pane has none).
+    const term = me && panes().find((p) => p.tab === me.tab && p.terminal)?.terminal;
     const tab = a.kind === "task-comment" ? "project-board" : a.kind === "booklet-comment" ? "build-booklet" : null;
-    if (tab && me?.terminal && reg[tab]) {
-      setShared("agents-sidebar.changes-goto", { agent: me.terminal, tab, at: Date.now() });
+    if (tab && term && reg[tab]) {
+      setShared("agents-sidebar.changes-goto", { agent: term, tab, at: Date.now() });
       return globalThis.contextPanelShow?.(me.tab);
     }
-    if (!tab && me?.terminal && reg["github-pr"]?.reveal?.(me.terminal, a.url)) return;
+    if (!tab && term && reg["github-pr"]?.reveal?.(term, a.url)) return;
     if (a.url) cx.open_url(a.url);
   }
 
