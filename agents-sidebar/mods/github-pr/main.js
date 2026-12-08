@@ -1280,8 +1280,8 @@ function scrollJump(ctx, prs, limit) {
     if (at >= 0) { top += H[`h${s.row}`] + sum(above, 2); h = H[ids[at]]; } else h = H[`r${s.row}`];
   }
   ctx.state.scrollTo = null;
+  // Called from render: the panel lays out its column after this content, so the mark lands this frame (no notify).
   ctx.revealAt(top, Math.min(h, 240)); // its start, when it's taller than the panel
-  ctx.cx.notify();
 }
 
 const repairGroups = (t, ctx) => (load(ctx)?.prs ?? []).filter((pr) => pr.state === "OPEN")
