@@ -2,7 +2,10 @@
 // A sub-agent's or side chat's label for the list, following the conversation: after each turn it finishes, Haiku
 // (claude -p) titles the conversation so far, and that title is kept (data/subagents-shepherdr/labels.json) so an
 // ended one keeps its last. A label the agent gave it when starting it (hc run --label title="…") is fixed: it
-// stays and no Haiku title replaces it. Until the first is made otherwise: the first line of its first prompt. Chat sessions run with -p get no Claude
+// stays and no Haiku title replaces it. One started as a .claude/agents type (--label agent=style-reviewer) is named
+// by that type ("Style reviewer"), over either: a noun for its role, which a title or the brief may not be. One with
+// no title yet, ended or idle (a revived sub-agent has no title label), gets a Haiku title once. Until the first is
+// made otherwise: the first line of its first prompt. Chat sessions run with -p get no Claude
 // Code ai-title, which is how the agents sidebar's own rows follow along. A template's own paragraph ("You are a
 // sub-agent: …") in front of the task is dropped, and so are tags (<hc from=…>, system reminders). A side chat's
 // transcript starts with the agent's conversation it forked: only messages from `since` on count.
@@ -54,7 +57,7 @@ async function load(fresh = false) {
 
 async function save(chat, entry, force = false) {
   for (let i = 0; i < 3; i++) {
-    if (!force && ((saved?.[chat]?.turn ?? 0) >= entry.turn && saved[chat].label || saved?.[chat]?.fixed)) return; // another panel titled this turn: keep its
+    if (!force && ((saved?.[chat]?.turn ?? 0) >= entry.turn && saved?.[chat]?.label || saved?.[chat]?.fixed)) return; // another panel titled this turn: keep its
     const next = JSON.stringify({ ...saved, [chat]: entry }, null, 1);
     try {
       if (savedText == null) await exec("mkdir", ["-p", STORE().replace(/\/[^/]+$/, "")]);
@@ -85,12 +88,21 @@ async function generate(chat, since, prev) {
   return title && title.split(/\s+/).length <= 8 ? cut(title) : null; // anything longer isn't a title
 }
 
+// A .claude/agents type as a label: "style-reviewer" (or a plugin's "coderabbit:code-reviewer") → "Style reviewer".
+// Not the catch-all types, which say nothing of the role.
+function typeLabel(agent) {
+  const n = agent?.replace(/^[\w-]+:/, "");
+  return n && !/^(general-purpose|claude)$/i.test(n) ? cut(n[0].toUpperCase() + n.slice(1).replace(/[-_]+/g, " ")) : null;
+}
+
 // The label, or null while there's none (yet): `cx` redraws once one is read or made. `turn` is the live one's turn
 // count (null once it ended), `working` whether that turn is still running, `given` the label it was started with.
 // `fixed`: `given` is a title the agent set (hc run --label title=…): it stays, no Haiku title, and is saved so the
-// ended row keeps it too.
-export function labelOf(chat, { since = 0, turn = null, working = false, given = null, fixed = false } = {}, cx) {
+// ended row keeps it too. `agent`: its .claude/agents type (hc run --label agent=…), which names it.
+export function labelOf(chat, { since = 0, turn = null, working = false, given = null, fixed = false, agent = null } = {}, cx) {
   if (!chat) return null;
+  const typed = typeLabel(agent);
+  if (typed) return typed;
   const f = found.get(chat) ?? found.set(chat, { first: null, firstTurn: undefined, busy: false, genBusy: false }).get(chat);
   if (!saved && !f.busy) {
     f.busy = true;
@@ -105,16 +117,19 @@ export function labelOf(chat, { since = 0, turn = null, working = false, given =
     }
     return cut(given);
   }
-  // A new title once a turn it hasn't titled is over (not while `herdr-app check` renders this).
-  if (saved && turn && !working && !s?.fixed && (s?.turn ?? 0) < turn && !f.genBusy && !checking()) {
+  // A new title once a turn it hasn't titled is over; one with none yet, ended or idle, once (not while `herdr-app
+  // check` renders this).
+  const due = turn ? (s?.turn ?? 0) < turn : !s && !f.tried; // `tried`: once, even if it couldn't be saved
+  if (saved && due && !working && !s?.fixed && !f.genBusy && !checking()) {
     f.genBusy = true;
+    f.tried = true;
     cx.spawn(async (cx) => {
       // The other panel's copy (agents list / sub-agents list) may have titled this turn already: use its.
       await load(true).catch(() => {});
-      if ((saved?.[chat]?.turn ?? 0) >= turn) { f.genBusy = false; cx.notify(); return; }
+      if (turn ? (saved?.[chat]?.turn ?? 0) >= turn : saved?.[chat]) { f.genBusy = false; cx.notify(); return; }
       let label = null;
       try { label = await generate(chat, since, s?.label); } catch {}
-      await save(chat, { label: label ?? s?.label ?? null, turn }).catch(() => {});
+      await save(chat, { label: label ?? s?.label ?? null, turn: turn ?? 0 }).catch(() => {});
       f.genBusy = false;
       cx.notify();
     });

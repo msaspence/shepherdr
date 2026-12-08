@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc, isBubble } from "./util.js";
+import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc, isBubble, senderOf } from "./util.js";
 import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
@@ -122,11 +122,20 @@ function hoverable(el, it, c) {
 function user(it, c) {
   const t = c.t;
   const env = unwrapHc(it.text);
-  const from = it.from ?? env.from;
+  const from = senderOf(it);
   const raw = env.from ? env.text : it.text;
   // An `hc send` report (external, or queued first). Local edit: without the host's "[Report from …]" or
-  // "[Message from …]" line, which is for the agent: the card's head says who it's from.
-  if (from) return report(it, from, raw.replace(/^\[(Report|Message) from [^\n]*\]\n+/, ""), c);
+  // "[Message from …]" line, which is for the agent: the card's head says who it's from (a bare terminal by its
+  // name). A sub-agent's brief from its parent also drops the claude-chat template's paragraph ("You are a
+  // sub-agent: …"), which goes in the agent card over it with the rest of what it was told.
+  if (from) {
+    const who = /^t\w+$/.test(from) ? c.termName?.(from) ?? from : from;
+    const body = raw.replace(/^\[(Report|Message) from [^\n]*\]\n+/, "");
+    if (!/^\[Message from the agent that started you /.test(raw)) return report(it, who, body, c);
+    const rules = /^You are a sub-agent:[^\n]*/.exec(body)?.[0] ?? null;
+    const card = report(it, who, rules ? body.slice(rules.length).trimStart() : body, c, "brief from");
+    return c.agentDef || rules ? v_flex().gap(8).child(agentDefCard(it, c.agentDef, rules, c)).child(card) : card;
+  }
   // Local edit: hc's note that a terminal this agent started has exited ("t17 name exited (exit 0). Read: hc read t17",
   // a failure with its last lines too): a notice line, not a message bubble. Its "Read:" hint is for the agent.
   const exit = it.source === "external" && /^(t\w+(?: \S+)?) exited \(exit (-?\d+|signal \w+)\)/.exec(raw ?? "");
@@ -306,6 +315,28 @@ function report(it, from, raw, c, dir = "from") {
       .when(long && !open, (e) => e.child(div().id(`report-more-${it.id}`).px(12).pb(8).text_size(11.5).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)).child("Show all")))
       .when(atts.length > 0, (e) => e.child(chips.px(12).pb(8))));
+}
+
+// Local edit: what a sub-agent was told beyond its brief, which went in as its system prompt and so isn't in the
+// thread: its .claude/agents type (main.js agentDef: { title, description, model, tools, body }), and the
+// claude-chat template's rules (`rules`). Folded: the type's name, model and tools, and its description; a click
+// on the head opens the definition's instructions and the rules.
+function agentDefCard(it, d, rules, c) {
+  const t = c.t, key = `agentdef:${it.id}`, open = c.expanded.has(key);
+  const meta = d ? [d.model, d.tools ?? "all tools"].filter(Boolean).join(" · ") : "";
+  const text = open
+    ? [d?.description, d?.body, rules && `**As a sub-agent:** ${rules.replace(/^You are a sub-agent:\s*/, "")}`].filter(Boolean).join("\n\n---\n\n")
+    : d ? d.description : "Started with hc run as a sub-agent, with no .claude/agents type.";
+  return v_flex().w_full().rounded(10).border_1().border_color(t.border).bg(t.surface).overflow_hidden()
+    .child(h_flex().id(`agentdef-head-${it.id}`).h(30).px(10).gap(7).items_center().text_size(12).cursor_pointer()
+      .map((h) => hov(h, `agentdef-head-${it.id}`, (s) => s.bg(t.hover))).on_click((_e, cx) => c.toggle(key, cx))
+      .child(icon("bot", 12).text_color(t.dim))
+      .child(div().flex_none().font_medium().text_color(t.foreground).child(d?.title ?? "Sub-agent"))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(meta))
+      .child(h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)
+        .child(open ? "Fold" : "Instructions").child(icon(open ? "chevron-up" : "chevron-down", 11))))
+    .when(Boolean(text), (e) => e.child(div().border_t_1().border_color(c.line).px(12).py(8).text_size(12.5).line_height("19px").text_color(t.muted)
+      .child(open ? prose(`agentdef-${it.id}`, text) : text)));
 }
 
 // `slot`: the actions and footer in a row under the answer (it ends its turn:

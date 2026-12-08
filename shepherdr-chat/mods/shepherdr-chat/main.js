@@ -28,7 +28,7 @@
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup, TextareaState } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, hc, home, keys, nextCommand, notify, openOverlay, props, settings, setShared, shared, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, closeOverlay, exec, hc, home, keys, nextCommand, notify, openOverlay, props, readTextFile, settings, setShared, shared, theme, updates, window as appWindow } from "herdr";
 import { focused, panes, run, spaces, terminals, withHeld, withTickHeld } from "./reads.js";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
@@ -56,7 +56,7 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
-import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, shortPath, spansText, skillsOf, uiScale, spinner, splitAttachments, splitReplies, taskAttachment, tildePath, typedText, unwrapHc } from "./util.js";
+import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, shortPath, spansText, skillsOf, uiScale, spinner, splitAttachments, splitReplies, taskAttachment, tildePath, typedText, unwrapHc, senderOf } from "./util.js";
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -907,6 +907,7 @@ export default class HerdrChat extends View {
       if (this.redirectFocus(cx)) changed = true;
     }
     if (this.sub && this.subKey() !== this.lastSubKey) { this.lastSubKey = this.subKey(); changed = true; } // the header bar
+    this.loadAgentDef(cx);
     // The hand-off's terminal (in its dialog): finished, back to the chat (the
     // host resumes the agent by itself).
     if (this.handoff?.terminal) {
@@ -2822,6 +2823,24 @@ export default class HerdrChat extends View {
     return agents().find((a) => a.address === this.sub)?.status ?? this.subTerm()?.status ?? null;
   }
 
+  // Local edit: the .claude/agents type it runs as (its terminal's `agent` label, hc run --label agent=<name>), read
+  // once, for the agent card over its brief (cards.js agentDefCard).
+  loadAgentDef(cx) {
+    const name = (this.subTerm() ?? this.conn?.hostTerminal())?.labels?.agent;
+    if (!name || this.agentDefOf === name) return;
+    this.agentDefOf = name;
+    cx.spawn(async (cx) => {
+      this.agentDef = await readAgentDef(name, this.cwd).catch(() => null);
+      cx.notify();
+    });
+  }
+
+  // A terminal's name for a card's head ("from t1nx"): its title or name, else its tab (the last part of `where`).
+  termName(addr) {
+    const k = terminals().find((x) => x.address === addr);
+    return k?.labels?.title || k?.name || k?.labels?.where?.split(" / ").pop() || null;
+  }
+
   subKey() {
     const k = this.subTerm();
     return `${k?.state}:${this.subStatus()}:${k?.name}:${k?.parent}`;
@@ -3074,6 +3093,7 @@ export default class HerdrChat extends View {
       rewindTo: this.sub ? null : (it, cx) => this.rewindTo(it, cx), rewindArmed: this.rewindArmed ?? null, // local edit
       revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
       revealAttachment: (a, cx) => this.revealAttachment(a, cx),
+      agentDef: this.agentDef ?? null, termName: (addr) => this.termName(addr), // local edit: a sub-agent's brief (cards.js user)
       commentOf: (id) => this.commentOf(id),
       // A file comment's Reply and Resolve on its reply cards (rich.js replyCard).
       replyForm: this.replyForm ?? null, openReply: (key, id, cx) => this.openReply(key, id, cx),
@@ -3423,7 +3443,8 @@ export default class HerdrChat extends View {
     const m = this.store.state.model;
     return JSON.stringify([t, monoFont(), this.colW(), this.cwd, this.caps()?.cost !== false, Math.floor(Date.now() / 30000),
       Boolean(this.hoverOff), this.frozenHover ?? null, this.rewindArmed ?? null, [...this.expanded], [...this.full], [...this.copiedAt.keys()], [...this.groups], this.svgHover ?? null,
-      [...this.svgSizes.values()].filter(Boolean).length, this.codeViews.size, m?.id ?? null, m?.name ?? null, this.modelNames?.size ?? 0]);
+      [...this.svgSizes.values()].filter(Boolean).length, this.codeViews.size, m?.id ?? null, m?.name ?? null, this.modelNames?.size ?? 0,
+      this.agentDef?.title ?? null]);
   }
 
   rowEl(r, c) {
@@ -3531,10 +3552,25 @@ function oneLine(text) {
   return t.length > 140 ? t.slice(0, 139).trimEnd() + "…" : t;
 }
 
+// Local edit: a .claude/agents definition (the project's, else the user's): { title, description, model, tools,
+// body }. One a plugin gave ("plugin:name"), or a file named otherwise than its `name:`, isn't read: only its title.
+async function readAgentDef(name, cwd) {
+  const bare = name.replace(/^[\w-]+:/, "");
+  const title = bare[0].toUpperCase() + bare.slice(1).replace(/[-_]+/g, " ");
+  for (const dir of name.includes(":") ? [] : [`${cwd}/.claude/agents`, `${home()}/.claude/agents`]) {
+    const text = await readTextFile(`${dir}/${name}.md`).catch(() => null);
+    if (!text) continue;
+    const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+    const field = (k) => m?.[1].match(new RegExp(`^${k}:[ \\t]*(.+)$`, "m"))?.[1].trim().replace(/^["']|["']$/g, "") || null;
+    return { title, description: field("description"), model: field("model"), tools: field("tools"), body: (m?.[2] ?? text).trim() || null };
+  }
+  return { title, description: null, model: null, tools: null, body: null };
+}
+
 // A message another agent sent (cards.js draws it as a report card): an
 // `hc send` report (source external, or queued as a steer first) with its sender.
 function isReport(it) {
-  return Boolean(it.from ?? unwrapHc(it.text).from);
+  return Boolean(senderOf(it));
 }
 
 // An argv with its program replaced (settings `<agent>.tui`), keeping an

@@ -9,6 +9,8 @@
 // - an extension's notify repeated word for word (after a resume) shows once.
 // Pure: the view calls it on every render (O(items)).
 
+import { senderOf } from "./util.js";
+
 export function visible(it) {
   if (it.kind === "assistant") {
     if (it.text?.trim() || it.error) return true; // streaming with no text yet: the activity row says so
@@ -106,7 +108,7 @@ export function buildRows(items, state, reportsTo = null) {
     if (it.kind === "user") {
       flush();
       endRun(true);
-      run = { assistants: [], from: it.from ?? /^\s*<hc from="([^"]*)"/.exec(it.text ?? "")?.[1] ?? null, reply: null };
+      run = { assistants: [], from: senderOf(it), reply: null };
     }
     if (it.parent) continue; // nested under its agent card
     // An extension's notify that repeats an earlier one word for word (a startup

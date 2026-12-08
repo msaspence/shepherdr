@@ -70,7 +70,7 @@ function load(ctx) {
     .map(({ t, a, chat }) => {
       const rec = chat && st.recs.find((r) => r.chat === chat);
       const status = kidStatus(a?.status ?? t.status);
-      const title = labelOf(chat, { turn: t.turn, working: status === "working", given: t.labels?.title, fixed: Boolean(t.labels?.title) }, ctx.cx);
+      const title = labelOf(chat, { turn: t.turn, working: status === "working", given: t.labels?.title, fixed: Boolean(t.labels?.title), agent: t.labels?.agent ?? rec?.agent }, ctx.cx);
       return { key: chat ?? t.address, title: title ?? named(t.name ?? rec?.name), agent: t.labels?.agent ?? rec?.agent ?? null,
         status, addr: t.address, chat, provider: t.labels?.["herdr-chat.provider"] ?? rec?.provider ?? null,
         cwd: t.cwd ?? rec?.cwd ?? null, rec, since: rec?.startedAt ?? 0 };
@@ -78,7 +78,7 @@ function load(ctx) {
     .sort((a, b) => b.since - a.since);
   const ended = st.recs.filter((r) => !live.some((l) => l.chat === r.chat))
     .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-    .map((r) => ({ key: r.chat, title: labelOf(r.chat, {}, ctx.cx) ?? named(r.name), agent: r.agent ?? null, status: "ended", addr: null, chat: r.chat,
+    .map((r) => ({ key: r.chat, title: labelOf(r.chat, { agent: r.agent }, ctx.cx) ?? named(r.name), agent: r.agent ?? null, status: "ended", addr: null, chat: r.chat,
       provider: r.provider, cwd: r.cwd, rec: r, since: r.startedAt ?? 0, archived: true }));
   const list = [...sideEntries(term, ctx.cx, kidStatus), ...live, ...ended];
   // Archive entries: mark theirs archived, follow a restarted host's turn, and unarchive one that took a new message.
@@ -86,7 +86,7 @@ function load(ctx) {
   for (const e of kept) {
     const s = list.find((x) => x.chat === e.chat);
     if (!s) {
-      list.push({ key: e.chat, side: e.side, title: labelOf(e.chat, { since: e.side ? e.since ?? 0 : 0 }, ctx.cx) ?? (e.side ? "Side chat" : named(e.name)),
+      list.push({ key: e.chat, side: e.side, title: labelOf(e.chat, { since: e.side ? e.since ?? 0 : 0, agent: e.side ? null : e.agent }, ctx.cx) ?? (e.side ? "Side chat" : named(e.name)),
         agent: e.agent ?? null, status: "ended", addr: null, chat: e.chat, provider: e.provider ?? "claude", cwd: e.cwd, since: e.since ?? 0, archived: true });
       continue;
     }
