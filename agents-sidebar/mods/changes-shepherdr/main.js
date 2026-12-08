@@ -697,6 +697,7 @@ class Changes {
   }
 
   render(cx, width) {
+    this.renderCx = cx; // for a jump's next pass (diff), during this render only
     this.dropReleased();
     // A jump from the PR tab (goto, below): its scope and file, then its line once the diff is drawn.
     // A comment's jump (revealComment) has an absolute path: it waits for the repo's root, and keeps the scope unless
@@ -1193,19 +1194,35 @@ class Changes {
       this.scroll.scroll_to_item(Math.max(0, at));
     }
     this.layout = { items, sizes, rows, path: file.path, gutter, cw, threads: found.length > 0, view, mode: this.mode, lineKey, font: settings().ui_font ?? "Geist" };
-    // A jump: its line a quarter of the way down, so the comment under it shows. The handle only scrolls to an item,
-    // so the item a quarter of the view above the line goes to the top.
+    // A jump: what's under its line (the comment) a third of the way down. The handle only scrolls to an item, so the
+    // item a third of the view above that goes to the top.
     if (this.scroll && this.gotoLine != null && rows.length && this.diffKey?.endsWith(` ${this.sel}`)) {
       let at = items.findIndex((it) => it.i != null && lineOf(rows[it.i], this.gotoSide ?? "new", this.mode) === this.gotoLine);
-      const lineAt = at;
-      for (let above = (this.scroll.viewport_size().height || (this.h ?? 0) - 40) / 4; at > 0 && above >= sizes[at - 1]; ) above -= sizes[--at];
-      if (at >= 0) this.scroll.scroll_to_item(at);
+      const lineAt = at, H = this.scroll.viewport_size().height || (this.h ?? 0) - 40;
+      if (at >= 0) at = Math.min(at + 1, items.length - 1);
+      for (let above = H / 3; at > 0 && above >= sizes[at - 1]; ) above -= sizes[--at];
+      // "top" brings an item to the near edge only: one below the view lands at its bottom, the line out of sight.
+      // So a jump down first centers an item a little past where the view should end up (it overshoots), and the
+      // next render brings `at`, now above the view's top, to the top. At the list's end it goes no further.
+      let aligned = true;
+      if (at >= 0) {
+        const top = sizes.slice(0, at).reduce((a, b) => a + b, 0), y = this.scroll.offset().y;
+        const atEnd = y >= this.scroll.content_size().height - H - 1;
+        aligned = Math.abs(y - top) < 1 || (atEnd && y < top);
+        if (y < top - 1 && !atEnd) {
+          let k = at, pos = top;
+          while (k < items.length - 1 && pos + sizes[k] / 2 < top + H / 2) pos += sizes[k++];
+          this.scroll.scroll_to_item(k, "center");
+        } else this.scroll.scroll_to_item(at);
+      }
       // Cards and threads not yet measured (a new file's) stand at a row's height; measured a frame later they grow and
       // push the line down out of view. So the jump is made again each render until every height above it is known
       // (a few renders at most: one that never settles gives up rather than holding the list).
       const guessed = lineAt >= 0 && items.slice(0, lineAt + 1).some((it) => it.i == null && it.h == null && (it.mk ? measured[it.mk] : measured[it.key]) == null);
       this.gotoTries = (this.gotoTries ?? 0) + 1;
-      if (!guessed || this.gotoTries > 8) { this.gotoLine = null; this.gotoTries = 0; }
+      if ((!guessed && aligned) || this.gotoTries > 8) { this.gotoLine = null; this.gotoTries = 0; }
+      // The next pass, after this frame: a scroll alone doesn't render again (and a render can't notify itself).
+      else this.renderCx?.timer.after(0, (cx) => cx.notify());
     }
     const byKey = new Map(items.map((it) => [it.key, it]));
     const listEl = v_virtual_list(id, items.length, sizes, (i) => items[i].key, (range) => items.slice(range.start, range.end)
