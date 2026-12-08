@@ -37,6 +37,7 @@ const SPAWN_R = 16; // the spawn marker's radius, board units
 const MENU_START_KEY = "project-board.menu-start"; // { key, title, resume, orchestrated?, at }: the agents menu's New agent (or resume), for the board to run
 // agents-sidebar-agents' watch: the next new chat, once sent, is spun out into its own space as its orchestrator.
 const ORCHESTRATED_KEY = "agents-sidebar.orchestrated";
+const NEW_DRAFT_KEY = "project-board.new-draft"; // { at, space }: the sidebar's New discovery agent, for the board to add a draft card
 const OPEN_DRAFT_KEY = "project-board.open-draft"; // task key: a drafting agent picked in the agents menu, for the board to open
 const VIEW_KEY = "project-board.view"; // { x, y, z }: pan offset in screen px, zoom
 const MIN_ZOOM = 0.3;
@@ -862,6 +863,14 @@ export default class ProjectBoard extends View {
       if (Date.now() - start.at > 10_000) return; // a click from before a reload, or while no board was showing
       if (start.orchestrated) setShared(ORCHESTRATED_KEY, { at: Date.now() });
       start.resume ? this.resumeSession(start, cx) : this.startAgent(start);
+    });
+    const newDraft = shared(NEW_DRAFT_KEY);
+    if (newDraft && !props()?.peek && !props()?.variant && newDraft.space === this.space) cx.timer.after(0, (cx) => {
+      if (shared(NEW_DRAFT_KEY)?.at !== newDraft.at) return;
+      setShared(NEW_DRAFT_KEY, null);
+      if (Date.now() - newDraft.at > 10_000) return;
+      const spot = this.freeSpot(this.rectsOf(this.space), this.spawnPoint(), CARD_W, NEW_CARD_H);
+      this.addDraft(spot.x, spot.y, cx);
     });
     const openDraft = shared(OPEN_DRAFT_KEY);
     if (openDraft && !props()?.peek) cx.timer.after(0, () => { if (shared(OPEN_DRAFT_KEY) !== openDraft) return; setShared(OPEN_DRAFT_KEY, null); openDraftAgent(openDraft, cx); });

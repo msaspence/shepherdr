@@ -110,14 +110,14 @@ function openItem(it) {
 const NEW = "new-agent";
 function reuseChat(provider, space) {
   const unsent = shared("chat.unsent") ?? {};
-  const chat = panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane]?.provider === provider && !unsent[p.pane].task
+  const chat = panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane]?.provider === provider && !unsent[p.pane].task && !unsent[p.pane].discovery
     && space?.tabs.some((t) => t.id === p.tab));
   if (chat) { run("pane.focus", { pane: chat.pane }); run("shepherdr-chat.focus"); }
   return Boolean(chat);
 }
 function unsentChat() {
   const space = spaces().find((s) => s.active), unsent = shared("chat.unsent") ?? {};
-  return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && space?.tabs.some((t) => t.id === p.tab));
+  return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && !unsent[p.pane].discovery && space?.tabs.some((t) => t.id === p.tab));
 }
 // Whether a tab holds an unsent chat: New agent's selected state, however it was opened (a space can have several).
 const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "shepherdr-chat"
@@ -127,6 +127,30 @@ const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && 
 function toNewAgent() {
   const chat = unsentChat();
   return chat ? (run("pane.focus", { pane: chat.pane }), run("shepherdr-chat.focus")) : newAgent();
+}
+// New discovery agent. With a project board: its draft card (open in its side panel to write in), whose Create in
+// Notion starts the task's drafting (Discovery Mode) agent; shared { at, space }, for the board to run once it renders.
+// Without one: a read-only shepherdr-chat with discovery.md's brief, writing its spec to a local Markdown file.
+const BOARD_MOD = "project-board";
+const boardItem = () => shownItems().find((it) => it.mod === BOARD_MOD && it.tab);
+function newDiscovery() {
+  const it = boardItem();
+  const space = spaces().find((s) => s.active);
+  if (it) {
+    setShared("project-board.new-draft", { at: Date.now(), space: space?.id });
+    return openItem(it);
+  }
+  const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
+  const dir = `${appHome()}/mods/shepherdr-chat`, sh = `${dir}/discovery.sh`;
+  const cwd = (space && (shared("space.dirs")?.[space.id] || space.folder)) || undefined;
+  const vars = { file: `${appHome()}/data/discovery/${chat}.md`, sh, cwd: cwd ?? "the space's folder", today: new Date().toISOString().slice(0, 10) };
+  readTextFile(`${dir}/discovery.md`).then((brief) => {
+    if (!brief) throw new Error("mods/shepherdr-chat/discovery.md is missing");
+    run("tab.new", { name: "Discovery", space: space?.id, mod: "shepherdr-chat",
+      props: { chat, provider: "claude", cwd, readOnly: true, discovery: vars.file,
+        agentArgs: ["--settings", JSON.stringify({ sandbox: { excludedCommands: [`${sh}:*`] } }),
+          "--append-system-prompt", brief.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m)] } });
+  }).catch((e) => notify({ title: "Couldn't start the discovery agent", body: String(e?.message ?? e), level: "error" }));
 }
 function newAgent() {
   const list = installed();
@@ -242,7 +266,7 @@ function rowMenu(t) {
   const a = agents().find((x) => x.address === m.address);
   const act = (action) => { closeMoveSub(); closeOverlay(props().overlay); run(`agents-sidebar-agents.row:${JSON.stringify({ ...m, action })}`); };
   return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
-    .children(ROW_ITEMS(a).map(([action, label, icon]) => menuRow(t, `row-${action}`, label, svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted),
+    .children(ROW_ITEMS(a).map(([action, label, icon]) => menuRow(t, `row-${action}`, label, svg(icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted),
       () => action !== "move" && act(action))
       .when(action === "spin", (el) => el.tooltip("Move it into a new space of its own, with this space's settings and its task's board"))
       .when(action === "move", (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.muted)))
@@ -536,9 +560,11 @@ export default class SideAgents extends Agents {
     return shownItems().length > 0;
   }
 
-  // After the agent rows (agents-base.js): New agent, selected while the shown tab is an unsent chat.
+  // After the agent rows (agents-base.js): New agent, selected while the shown tab is an unsent chat, then New discovery
+  // agent (with shepherdr-chat installed: a board-free one is its chat).
   extraRows(t, collapsed) {
-    return [this.navRow(t, collapsed, "new-agent", "plus", "New agent", unsentTab(focused()?.tab), () => newAgent()).mt(4)];
+    return [this.navRow(t, collapsed, "new-agent", "plus", "New agent", unsentTab(focused()?.tab), () => newAgent()).mt(4),
+      ...(boardItem() || hasMod("shepherdr-chat") ? [this.navRow(t, collapsed, "new-discovery", "mods/agents-sidebar-agents/compass.svg", "New discovery agent", false, newDiscovery)] : [])];
   }
 
   // Archived agents (its tab: archived.js), held at the bottom of the list's box whatever its scroll.
@@ -555,7 +581,7 @@ export default class SideAgents extends Agents {
       .when(on, (el) => el.bg(t.selected).text_color(t.foreground))
       .when(!on, (el) => el.text_color(t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s)))
       .when(collapsed, (el) => el.tooltip(label))
-      .on_click(click).child(h_flex().w(14).flex_none().justify_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none()))
+      .on_click(click).child(h_flex().w(14).flex_none().justify_center().child(svg(icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`).size(14).flex_none()))
       .overflow_hidden()
       .child(drawerFade(div().child(label)));
   }
@@ -566,7 +592,7 @@ export default class SideAgents extends Agents {
       .relative()
       .when(collapsed, (el) => el.tooltip(label))
       .text_color(dim ? t.dim : t.muted).hover((s) => (sidebarIdle() ? s.bg(t.hover).text_color(t.foreground) : s)).cursor_pointer()
-      .on_click(action).child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none())
+      .on_click(action).child(svg(icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`).size(14).flex_none())
       .overflow_hidden()
       .child(drawerFade(div().child(label)));
     const ready = div().size(6).rounded_full().bg(t.accent);

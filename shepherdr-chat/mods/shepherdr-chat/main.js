@@ -299,6 +299,9 @@ export default class HerdrChat extends View {
     // Typed in but not sent (project-board's startAgent). Its draft is the task's (draftKey), not the folder's.
     this.seeded = Boolean(p.text);
     this.task = p.task ?? null;
+    // Local edit: a board-free discovery agent (agents-sidebar-agents' New discovery agent): its spec file. Its stage,
+    // from discovery.sh status (<spec>.status), drives the Discovery Mode box, as a task's draft-status does.
+    this.discovery = p.discovery ?? null;
     this.branch = p.branch ?? null; // the task's worktree branch, if the Worktree box is on
     this.seedText = p.text ?? "";
     if (p.text) this.composer.set(p.text);
@@ -564,7 +567,7 @@ export default class HerdrChat extends View {
     // with one as having no agent, though a request launch can't answer offline may have started its host already.
     // Each entry is { provider, task }: New agent reuses the space's plain (task-less) one for the same provider.
     const unsent = this.unsent(), was = shared("chat.unsent") ?? {};
-    const entry = unsent ? { provider, task: this.task } : undefined;
+    const entry = unsent ? { provider, task: this.task, ...(this.discovery ? { discovery: true } : {}) } : undefined;
     if (JSON.stringify(entry) !== JSON.stringify(was[me.pane])) setShared("chat.unsent", { ...keep(was), ...(entry ? { [me.pane]: entry } : {}) });
     // Shared "chat.launching": chats whose first message hasn't reached the agent yet (its worktree and host starting).
     // The project board shows their agent as starting meanwhile, though its host may already report idle.
@@ -751,6 +754,15 @@ export default class HerdrChat extends View {
 
   tickHeld(cx) {
     if (this.checkFront(cx)) cx.notify();
+    if (this.discovery && !this.readingStage) {
+      this.readingStage = true;
+      fs.readFile(`${this.discovery}.status`, "utf8").catch(() => "").then((text) => {
+        this.readingStage = false;
+        const [stage, n] = text.trim().split(" ");
+        const st = { stage: stage || null, n: Number(n) || 0 };
+        if (JSON.stringify(st) !== JSON.stringify(this.discoveryStage)) { this.discoveryStage = st; cx.notify(); }
+      });
+    }
     // A task's ID and title, put in the composer by every open (the tab's props keep them): once the chat turns out
     // to be sent (reopened, restarted, reloaded), gone for good unless it's been edited.
     if (this.seedText && this.sentAny()) {
@@ -2993,7 +3005,7 @@ export default class HerdrChat extends View {
   // its `task.sh status` (the board's shared "project-board.draft-status"), and Make It So, which has project-board
   // (globalThis.projectBoard.implement) archive this agent and open an implementation agent's chat.
   discoveryBox(t) {
-    const st = this.readOnly && this.task && shared("project-board.draft-status")?.[this.task];
+    const st = this.readOnly && (this.task ? shared("project-board.draft-status")?.[this.task] : this.discovery && (this.discoveryStage ?? {}));
     if (!st) return null;
     const ready = st.stage === "ready";
     // [icon, badge colour, text]
@@ -3020,11 +3032,29 @@ export default class HerdrChat extends View {
         .map((e) => (ready ? e.bg(t.accent).text_color(t.background).font_semibold().hover((s) => s.opacity(0.9))
           : e.border_1().border_color(t.input).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))))
         .on_click((_e, cx) => {
+          if (!this.task) return this.implementSpec(cx);
           const implement = globalThis.projectBoard?.implement;
           if (implement) implement(this.task, this.myPane()?.tab);
           else this.flash("The project board isn't loaded", cx);
         })
         .child("Make It So"));
+  }
+
+  // Local edit: a board-free discovery agent's Make It So: an implementation agent's chat on its spec, typed in but
+  // not sent (as project-board's startAgent leaves one), then this agent archived (its host stopped, its tab closed).
+  implementSpec(cx) {
+    const me = this.myPane();
+    cx.spawn(async () => {
+      const spec = await fs.readFile(this.discovery, "utf8").catch(() => "");
+      const title = spec.match(/^#\s+(.+)/m)?.[1].trim() || "Implement spec";
+      const space = spaces().find((s) => s.tabs.some((t) => t.id === me?.tab)) ?? spaces().find((s) => s.active);
+      run("tab.new", { name: title.length > 32 ? title.slice(0, 31) + "…" : title, space: space?.id, mod: MOD,
+        props: { chat: `c-${randomBytes(4).toString("hex")}`, provider: "claude", cwd: this.cwd,
+          text: `Implement the spec in ${this.discovery}. Read it first; it's the source of truth for what to build and how to check it's done.` } });
+      const host = terminals().find((t) => t.state === "live" && t.labels?.["herdr-chat.chat"] === this.chat);
+      if (host) await hc(["kill", host.address]);
+      if (me) run("tab.close", { id: me.tab, confirmed: true });
+    });
   }
 
   renderChat(cx) {
