@@ -121,6 +121,8 @@ export default class Agents extends View {
       // Per space id: when its last poll started (last) and finished (done), and whether its checks were running.
       const last = {}, done = {}, pend = {};
       let busy = false, active = Date.now(), polled = null, refs = null, pushed = 0;
+      // A space one of whose agents just ended a turn (it may have opened a PR): polled at once, shown or not.
+      const kicked = {}, working = new Set();
       const shownSpace = () => spaces().find((s) => s.active && !s.machine);
       const shownDue = () => {
         const s = shownSpace(), now = Date.now();
@@ -130,13 +132,13 @@ export default class Agents extends View {
           polled = s.id;
         }
         const every = now - pushed < 180000 ? 15000 : now - active > 600000 ? 300000 : pend[s.id] ? 30000 : 120000;
-        return now - (last[s.id] ?? 0) >= every || pushed > (last[s.id] ?? 0);
+        return now - (last[s.id] ?? 0) >= every || pushed > (last[s.id] ?? 0) || kicked[s.id] > (last[s.id] ?? 0);
       };
       // The next space to poll: the shown one if due, else the background one longest unpolled, if 300s or more.
       const next = () => {
         if (shownDue()) return shownSpace();
         const now = Date.now(), shown = shownSpace()?.id;
-        return spaces().filter((s) => !s.machine && s.id !== shown && now - (last[s.id] ?? 0) >= 300000)
+        return spaces().filter((s) => !s.machine && s.id !== shown && (now - (last[s.id] ?? 0) >= 300000 || kicked[s.id] > (last[s.id] ?? 0)))
           .sort((x, y) => (last[x.id] ?? 0) - (last[y.id] ?? 0))[0];
       };
       // What each orchestrator (a terminal labeled shepherdr.orchestrator) last knew of its space's agents' PRs, by
@@ -230,6 +232,10 @@ export default class Agents extends View {
           if (now.split(" ")[0] === refs.split(" ")[0]) pushed = Date.now(); else pushed = 0;
         }
         if (now !== null) refs = now;
+        for (const a of agents()) {
+          if (a.status === "working") working.add(a.address);
+          else if (working.delete(a.address) && a.space) kicked[a.space] = Date.now();
+        }
         load();
       }));
     }
