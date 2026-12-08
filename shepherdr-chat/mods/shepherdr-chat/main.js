@@ -793,7 +793,8 @@ export default class HerdrChat extends View {
     // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
     // Nothing sent yet, held or not: a host can start before the first message (a request launch can't answer offline).
     if (this.task && !this.sentAny() && !this.composer.value.trim() && !this.composer.chips.length) {
-      this.composer.set(this.seedText);
+      // Only with text to put back: this runs from render too, where setting the field throws (Herdr's error bar).
+      if (this.seedText) this.composer.set(this.seedText);
       if (!this.comments().length) this.seedAttached = false;
     }
     this.refocus(cx);
