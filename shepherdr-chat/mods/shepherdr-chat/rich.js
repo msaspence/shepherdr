@@ -6,7 +6,7 @@
 
 import { div, image } from "gpui-kit";
 import { appHome, openOverlay } from "herdr";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, Textarea, TextView } from "gpui-base";
 import { MOD, alpha, codeLine, homeRel, icon, plural, hov, spinner, splitReplies } from "./util.js";
 import { SPACE } from "./space.js";
 
@@ -109,9 +109,15 @@ function replied(id, text, c) {
     p.reply ? replyCard(`${id}-r${j}`, p.reply, c) : markdown(`${id}-${j}`, p.text.trim())));
 }
 
+// A reply card's button, as Changes' card has them (Reply, Resolve; `primary`: the reply field's send).
+const cardButton = (id, label, onClick, t, primary = false) => div().id(id).flex_none().h(24).px(9).flex().items_center().rounded(6)
+  .cursor_pointer().text_size(12).bg(primary ? t.foreground : t.raised).text_color(primary ? t.background : t.foreground)
+  .map((h) => hov(h, id, (s) => s.bg(primary ? alpha(t.foreground, 0.85) : t.hover))).on_click(onClick).child(label);
+
 // A reply to a code comment, as Changes draws the comment (changes-shepherdr's comments.js commentCard): its lines and
 // text, then the reply under it as its thread. A click on the head shows the comment in Changes (a PR comment's, where
-// github-pr's reveal puts it).
+// github-pr's reveal puts it). A file comment's card also has Reply (while unresolved) and Resolve / Unresolve, as in
+// Changes; Reply opens a field at the card's bottom (c.replyForm).
 function replyCard(key, r, c) {
   const t = c.t, cm = c.commentOf?.(r.id);
   // Your replies on its thread that this answers: the ones just before it (all of yours at the end, while it streams).
@@ -123,6 +129,7 @@ function replyCard(key, r, c) {
   const entry = (who, text, body) => v_flex().mt(4).pt(8).gap(2).border_t_1().border_color(t.border)
     .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).child(icon("corner-down-right", 11)).child(who))
     .child(div().text_color(t.foreground).child(body ?? text));
+  const local = Boolean(cm && !cm.pr && c.toggleResolved), form = local && c.replyForm?.key === key ? c.replyForm : null;
   const lines = cm && (cm.start == null ? (cm.pr ? null : "Whole file")
     : `${cm.end !== cm.start ? "Lines" : "Line"} ${cm.start === cm.end ? cm.start : `${cm.start}-${cm.end}`}${cm.old ? " (before the change)" : ""}`);
   return v_flex().min_w(0).px(12).pt(8).pb(12).gap(4).rounded(8).border_1().border_color(t.border).bg(t.chrome ?? t.surface)
@@ -134,10 +141,20 @@ function replyCard(key, r, c) {
         .on_click((_e, cx) => c.revealAttachment({ kind: "pr-comment", prompt: true, url: cm.url }, cx)))
       .child(icon("message-square", 12).text_color(cm?.resolved ? t.dim : t.accent))
       .child(div().flex_none().text_color(t.muted).child(cm ? cm.path.split("/").pop() : "Comment"))
-      .when(Boolean(lines), (e) => e.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(lines))))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(lines ?? ""))
+      .when(Boolean(cm?.resolved), (e) => e.child(h_flex().flex_none().gap(4).items_center().text_color(t.dim)
+        .child(icon("circle-check", 12)).child("Resolved"))))
     .when(Boolean(cm), (e) => e.child(div().text_color(cm.resolved ? t.dim : t.foreground).child(cm.text)))
     .children(asked.map((x) => entry("You", x.text, null)))
-    .child(entry("Reply", r.text, prose(key, r.text || " ")));
+    .child(entry("Reply", r.text, prose(key, r.text || " ")))
+    .when(Boolean(form), (e) => e.child(v_flex().mt(4).pt(8).gap(8).border_t_1().border_color(t.border)
+      .child(Textarea.new(form.ta).w_full().px(8).py(7).rounded(6).border_1().border_color(t.input).bg(t.background))
+      .child(h_flex().gap(4).justify_end()
+        .child(cardButton(`${key}-cancel`, "Cancel", (_e, cx) => c.closeReply(cx), t))
+        .child(cardButton(`${key}-send`, "Reply", (_e, cx) => c.sendReply(cx), t, true)))))
+    .when(local && !form, (e) => e.child(h_flex().mt(4).gap(4).justify_end()
+      .when(!cm.resolved, (e) => e.child(cardButton(`${key}-reply`, "Reply", (_e, cx) => c.openReply(key, cm.id, cx), t)))
+      .child(cardButton(`${key}-resolve`, cm.resolved ? "Unresolve" : "Resolve", (_e, cx) => c.toggleResolved(cm.id, cx), t))));
 }
 
 function plainLines(code) {

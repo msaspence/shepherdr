@@ -27,7 +27,7 @@
 
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
-import { v_flex, h_flex, Popup } from "gpui-base";
+import { v_flex, h_flex, Popup, TextareaState } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, hc, home, keys, nextCommand, notify, openOverlay, props, settings, setShared, shared, theme, updates, window as appWindow } from "herdr";
 import { focused, panes, run, spaces, terminals, withHeld, withTickHeld } from "./reads.js";
 import { randomBytes } from "crypto";
@@ -56,7 +56,7 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
-import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, splitAttachments, splitReplies, taskAttachment, tildePath, typedText, unwrapHc } from "./util.js";
+import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, shortPath, spansText, skillsOf, uiScale, spinner, splitAttachments, splitReplies, taskAttachment, tildePath, typedText, unwrapHc } from "./util.js";
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -744,6 +744,50 @@ export default class HerdrChat extends View {
       if (c) return { ...c, path: abs };
     }
     return null;
+  }
+
+  // A code comment changed on its file (FILE_COMMENTS), from its reply card in the feed.
+  editFileComment(id, change) {
+    const all = shared(FILE_COMMENTS) ?? {};
+    setShared(FILE_COMMENTS, Object.fromEntries(Object.entries(all).map(([abs, list]) => [abs, list.map((c) => (c.id === id ? change(c, abs) : c))])));
+  }
+
+  // Resolve / Unresolve from a reply card, as Changes' card does (changes-shepherdr's toggleResolved).
+  toggleResolved(id, cx) {
+    this.editFileComment(id, (c) => ({ ...c, resolved: !c.resolved }));
+    if (this.replyForm?.id === id) this.replyForm = null;
+    cx.notify();
+  }
+
+  // A reply card's Reply: a field under its card (`key`, rich.js replyCard), one open at a time.
+  openReply(key, id, cx) {
+    const ta = TextareaState.new({ placeholder: "Reply…", rows: 1 });
+    ta.set_auto_grow(1, 8);
+    ta.on("submit", (e, cx) => { if (!e.shift) this.sendReply(cx); });
+    this.replyForm = { key, id, ta };
+    cx.timer.after(50, () => ta.focus()); // once it's drawn
+    cx.notify();
+  }
+
+  closeReply(cx) {
+    this.replyForm = null;
+    this.focusInput();
+    cx.notify();
+  }
+
+  // As Changes' Reply (changes-shepherdr's replyComment): on the comment's thread (`mine`, `sent` once a prompt
+  // takes it) and queued as a chip with the comment's id, so the next prompt sends it and the agent answers there.
+  sendReply(cx) {
+    const f = this.replyForm, text = f?.ta.value().trim();
+    if (!text) return;
+    const rid = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let at = null;
+    this.editFileComment(f.id, (c, abs) => {
+      at = { abs, c };
+      return { ...c, replies: [...(c.replies ?? []), { id: rid, key: rid, text, at: Date.now(), mine: true }] };
+    });
+    if (at) this.setComments([...this.comments(), { id: rid, replyTo: f.id, path: shortPath(at.abs, this.cwd), start: at.c.start, end: at.c.end, old: at.c.old, text }]);
+    this.closeReply(cx);
   }
 
   hostPane() {
@@ -3031,6 +3075,9 @@ export default class HerdrChat extends View {
       revealComment: (cm) => globalThis.contextPanel?.["changes-shepherdr"]?.revealComment?.(this.myPane()?.tab, cm),
       revealAttachment: (a, cx) => this.revealAttachment(a, cx),
       commentOf: (id) => this.commentOf(id),
+      // A file comment's Reply and Resolve on its reply cards (rich.js replyCard).
+      replyForm: this.replyForm ?? null, openReply: (key, id, cx) => this.openReply(key, id, cx),
+      sendReply: (cx) => this.sendReply(cx), closeReply: (cx) => this.closeReply(cx), toggleResolved: (id, cx) => this.toggleResolved(id, cx),
       setHover: (id, on, cx) => this.setHover(id, on, cx), svgHover: this.svgHover ?? null,
       setSvgHover: (key, on, cx) => this.setSvgHover(key, on, cx), groupOpen: (id) => this.groups.get(id),
       groupAnim: (id) => this.groupAnims.get(id) ?? null, groupMeasured: (id, h, cx) => this.groupMeasured(id, h, cx),
@@ -3353,8 +3400,16 @@ export default class HerdrChat extends View {
     if (r.kind === "group" && this.groupAnims.has(r.id)) return null;
     const items = r.kind === "group" ? r.items : r.kind === "item" ? [r.item] : [];
     if (items.some((it) => this.busy(it, kids))) return null;
+    // Its comment replies' cards (rich.js replyCard) read their comments live: a reply field open in one is built
+    // every render, and their resolved state and threads are in the key.
+    const replied = items.filter((it) => it.text?.includes("<comment-reply"));
+    if (this.replyForm && replied.some((it) => this.replyForm.key.startsWith(`md-${it.id}-`))) return null;
     const ids = [r.id];
     let k = `${this.rowGenKey}|${r.gap}|${r.slot}|${r.footer ? JSON.stringify(r.footer) : ""}|${r.reportTo ?? ""}`;
+    for (const it of replied) for (const p of splitReplies(it.text)) {
+      const cm = p.reply && this.commentOf(p.reply.id);
+      if (cm) k += `|${cm.resolved ? "r" : ""}${cm.replies?.length ?? 0}`;
+    }
     for (const it of items) {
       k += `|${this.serial(it)}`;
       ids.push(it.id);
