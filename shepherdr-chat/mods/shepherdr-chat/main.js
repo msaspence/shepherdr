@@ -460,9 +460,12 @@ export default class HerdrChat extends View {
       this.placeFrom = null;
       return null;
     }
-    if (p.tab !== this.place.tab) { // the pane moved to another tab: it keeps its id
+    // The pane moved to another tab, or its tab to another space (spinout.js): each keeps its id. Local edit: the space
+    // too, or the host is labeled for the space it left (keepHostHidden) and agent.mjs starts agents there.
+    const space = spaces().find((sp) => sp.tabs.some((x) => x.id === p.tab))?.id ?? this.place.space;
+    if (p.tab !== this.place.tab || space !== this.place.space) {
       this.place.tab = p.tab;
-      this.place.space = spaces().find((sp) => sp.tabs.some((x) => x.id === p.tab))?.id ?? this.place.space;
+      this.place.space = space;
     }
     return this.place;
   }
@@ -1131,10 +1134,11 @@ export default class HerdrChat extends View {
         }
         h.errors = 0;
         // In the document, hidden: now its labels, so `hc ls` and every client agree where it is.
-        // (A host labeled for another tab is healHost's.)
-        if (!term.labels?.["herdr.tab"] && !h.labeling) {
+        // (A host labeled for another tab is healHost's.) Local edit: labeled again when its tab moved to another space.
+        const { space, tab } = this.place;
+        const labels = term.labels ?? {};
+        if ((!labels["herdr.tab"] || (labels["herdr.tab"] === tab && labels["herdr.space"] !== space)) && !h.labeling) {
           h.labeling = true;
-          const { space, tab } = this.place;
           const r = await hc(["label", term.address, `herdr.space=${space}`, `herdr.tab=${tab}`]);
           h.labeling = false;
           if (r.code !== 0) this.log(`hc label ${term.address}: ${(r.stderr || r.stdout).trim()}`);

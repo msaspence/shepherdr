@@ -70,10 +70,11 @@
          }
        });
      }).catch(() => {
-@@ -161280,6 +161291,25 @@
+@@ -161279,6 +161290,25 @@
+   }
    get busy() {
      return this.runActive || this.state.phase === "working" || this.state.phase === "compacting";
-   }
++  }
 +  /**
 +   * Local edit: a run a plan limit stopped carries on a minute after the limit resets (`at`, ms), with a message
 +   * "from plan limit"; null (a request went through) calls it off. A 30 s poll of the wall clock, not one long
@@ -92,10 +93,9 @@
 +      this.send({ text: "The usage limit has reset. Carry on where you left off.", from: "plan limit" }).catch((e) => this.opts.log(`limit resume: ${errText(e)}`));
 +    }, 3e4);
 +    this.limitPoll.unref();
-+  }
+   }
    /** `onRejected`: the agent refused the message after it was sent (the timeline item is gone again). */
    async send(args2, opts = {}) {
-     const text = String(args2.text ?? "");
 @@ -161582,14 +161612,19 @@
      return typedText(s.text, s.skills);
    }
@@ -212,7 +212,7 @@
 +   * Local edit: start as a fork of another chat's session (serve --fork-from, a fork into its own worktree):
 +   * `at` the answer to keep up to, else all of it. claude --resume finds a session only in its own folder's
 +   * project dir, so the source is copied there first. The fork's own transcript, for start().
-    */
++   */
 +  forkFrom(fromFile, at) {
 +    const fs = process.getBuiltinModule("node:fs");
 +    const from = sessionIdOf(fromFile);
@@ -233,7 +233,7 @@
 +  /**
 +   * Local edit: put the files back as they were when that message (a fork_points id) was sent: a dry run
 +   * first, so nothing changes when it can't (a message from before checkpoints were on). The files changed.
-+   */
+    */
 +  async rewindFiles(point) {
 +    const p = this.require();
 +    const ask = async (dry) => {
@@ -281,6 +281,15 @@
  var settingsPath = (appHome) => join17(appHome, "data", "herdr-chat", "settings.json");
  var list = (v) => Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : null;
  var strings = (v) => v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)])) : {};
+@@ -168220,7 +168315,7 @@
+   (after Continue as chat stopped a TUI its terminal's command ran: what that command still runs, as JSON {running: <program> | null};
+    --group: tui-session's group; waits up to --within ms, default 3000, for it to be idle)
+ herdr-chat-host inspect --chat <id> --state-dir <dir> [--wait 'phase=idle,items>=3'] [--timeout <s>]
+-  (inspect/send/op wait up to --timeout seconds, default 10 s for connecting and 30 s for --wait, for a starting host)
++  (inspect/send/op wait up to --timeout seconds, default 10 s for connecting and 30 s for --wait or send's answer, for a starting host)
+ herdr-chat-host send    --chat <id> --state-dir <dir> [--mode auto|steer|followUp] [--image <path>]... <text>
+ herdr-chat-host op      --chat <id> --state-dir <dir> <op> ['<json args>']
+ herdr-chat-host build
 @@ -168240,7 +168335,9 @@
    const cwd = resolve5(a.flags.get("cwd")?.[0] ?? process.cwd());
    const stateDir = resolve5(a.flags.get("state-dir")?.[0] ?? defaultStateDir());
@@ -368,6 +377,26 @@
        return serve(plan.serve, { hint: plan.hint, warning });
      }
      case "tui-session": {
+@@ -168498,12 +168641,17 @@
+         process.stdout.write(JSON.stringify({ state: c.state, items: c.items, hasOlder: c.hasOlder }, null, 2) + "\n");
+       });
+     }
+-    case "send":
++    case "send": {
++      const startedAt = Date.now();
+       return withClient(a, async (c) => {
+         const text = a.rest.join(" ");
+-        const data = await c.req("send", { text, mode: a.flags.get("mode")?.[0] ?? "auto", images: a.flags.get("image") ?? [] });
++        // Local edit: --timeout covers the answer too (what's left of it, at least the old 30 s): a host still starting
++        // its agent (a slow SessionStart hook) answers only once the agent's up.
++        const timeout = Math.max(3e4, Number(a.flags.get("timeout")?.[0] ?? "10") * 1e3 - (Date.now() - startedAt));
++        const data = await c.req("send", { text, mode: a.flags.get("mode")?.[0] ?? "auto", images: a.flags.get("image") ?? [] }, timeout);
+         process.stdout.write(JSON.stringify(data) + "\n");
+       });
++    }
+     case "op":
+       return withClient(a, async (c) => {
+         const [op, json] = a.rest;
 --- a/bin/herdr-chat-subagent
 +++ b/bin/herdr-chat-subagent
 @@ -12,7 +12,8 @@

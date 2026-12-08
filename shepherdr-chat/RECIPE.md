@@ -38,7 +38,7 @@ Marked `Local edit:` in the code.
 - **Menu:** a space's Folder….
 - **New chat:** agents start in the space's folder; no upstream release check (its Update
   installs herdr-chat, not the fork).
-- **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
+- **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts (`send --timeout` covers the host's answer too), plan
   limits passed to the footer, no cost estimate; a run a plan limit stopped carries on by itself a minute after the
   limit resets (Claude Code's rejected `rate_limit_event` gives the time; a "from plan limit" message, sent once,
   called off if a request goes through first or the chat is busy); `serve --fork-from <session> [--fork-at <message>]` (Claude
@@ -55,8 +55,12 @@ Marked `Local edit:` in the code.
   [--session <id|file>] [--focus] "<brief>"` starts an agent of its own: a chat tab in the space (in the background
   unless `--focus`), no parent, nothing reported back, for a sub-task with its own ticket and PR or separate work
   handed off whole. It opens the tab (`tab.new`, mod `shepherdr-chat`), starts the chat's host as the chat would
-  (`connection.js` ensureHost), and sends the brief with `herdr-chat-host send`, so the agent works before anyone
-  shows its tab. `agent.mjs --watch <chat|terminal>` subscribes the caller to another agent: a watcher terminal
+  (`connection.js` ensureHost), gives the host its hidden pane in the tab and its `herdr.space`/`herdr.tab` labels (as
+  the chat's view would, but that view starts only once its tab shows), and sends the brief with `herdr-chat-host send`,
+  so the agent works, and is listed in its space, before anyone shows its tab. The default space is where the caller's
+  tab is in the layout document, not its `herdr.space` label. Launches take turns (a lock in `data/herdr-chat`): one
+  writing the layout document while another's tab is new would drop that tab. A send that times out once the host has
+  the message isn't a failure (`"sent": "pending"`); the watcher and the JSON line follow either way. `agent.mjs --watch <chat|terminal>` subscribes the caller to another agent: a watcher terminal
   (`watch-<its chat>-<yours>`, the caller's child) follows `hc events` on its `herdr-chat.chat` label, so it outlives a
   restarted host, and each time its turn ends (working to done, idle, blocked or error) `hc send`s the caller a note
   with its transcript to read and how to ask it; `hc kill` it to stop. `--report-to <terminal>` (an orchestrator

@@ -5,8 +5,10 @@
 //   agent.mjs --watch <chat|terminal> [--title <its name>]
 // Not a sub-agent: no parent, no report back. The tab opens in the background (--focus shows it), the host starts at
 // once (as connection.js's ensureHost starts it, so the tab's chat finds it running), and the message goes in with
-// `herdr-chat-host send`. --space: default the caller's (its terminal's, or a parent's, herdr.space label). --cwd:
-// default here. --session: resume that session (the message is then sent as is, without the brief's preamble).
+// `herdr-chat-host send`. The host gets its hidden pane in the tab and its labels here, as the chat's view would once it
+// runs, so the agent is listed in its space at once, its tab shown or not. --space: default the caller's (where its tab
+// is in the layout document; a sub-agent's, its parent's). --cwd: default here. --session: resume that session (the
+// message is then sent as is, without the brief's preamble).
 // --watch: the caller subscribes to another agent: each time that agent's turn ends (done, blocked, error) the caller
 // is sent a note with its transcript, to read for what it's waiting on, and how to ask it if that isn't clear. A
 // watcher terminal (watch-<its chat>) follows `hc events` on the chat's host label, so it outlives a restarted host;
@@ -16,7 +18,7 @@
 // Talks to hc and the app's socket: from Claude Code, run it with the sandbox off.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -42,6 +44,7 @@ const mine = json(`${appHome}/data/herdr-chat/settings.json`); // the person's s
 const hcBin = cfg.hc || "hc";
 const run = (cmd, args, input) => execFileSync(cmd, args, { encoding: "utf8", input, stdio: [input == null ? "ignore" : "pipe", "pipe", "pipe"] });
 const hc = (...args) => run(hcBin, args);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --report: the chat's live host (else the terminal as given), sent the report.
 if (flags.report) {
@@ -103,23 +106,52 @@ if (flags.loop) {
 // --report-to: that agent watches the new one (below, once it's started).
 const reportTo = flags["report-to"] ?? null;
 
-// The layout document's spaces, over `hc connect`.
-function spaces() {
-  const req = (id, method, params) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
-  const out = run(hcBin, ["connect"], `${req(1, "hello", { generation: 1 })}\n${req(2, "doc.get", { name: "herdr-app" })}\n`);
-  const doc = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.id === 2);
-  return doc?.result?.value?.spaces ?? die("couldn't read the layout document");
+// The layout document ("herdr-app") over `hc connect`, as hostpane.js reads and writes it: doc.set takes the version
+// read, and throws (kind "conflict") when someone wrote since.
+function rpc(method, params) {
+  const req = (id, m, p) => JSON.stringify({ jsonrpc: "2.0", id, method: m, params: p });
+  const out = run(hcBin, ["connect"], `${req(1, "hello", { generation: 1 })}\n${req(2, method, params)}\n`);
+  const res = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.id === 2);
+  if (!res || res.error) throw Object.assign(new Error(res?.error?.message ?? `${method}: no answer`), { kind: res?.error?.data?.kind });
+  return res.result;
 }
-function callerSpace() {
+const getDoc = () => { const r = rpc("doc.get", { name: "herdr-app" }); return { doc: r?.value?.spaces ? r.value : die("couldn't read the layout document"), version: r.version }; };
+const walk = (n, f) => { if (!n) return; f(n); for (const c of n.children ?? []) walk(c, f); };
+// The space and tab holding a pane `hit` matches, or the tab with id `tabId`.
+function findTab(doc, hit, tabId = null) {
+  for (const space of doc.spaces) for (const tab of space.tabs ?? []) {
+    let found = tab.id === tabId;
+    walk(tab.root, (n) => { found ||= hit(n); });
+    if (found) return { space, tab };
+  }
+  return null;
+}
+// The caller's space: where its tab is now, by its pane, its chat's pane (a chat's host) or its herdr.tab label; a
+// sub-agent's, its parent's. Not its herdr.space label: a tab moved to another space keeps its id, so the tab label
+// stays right while the space label can be stale.
+function callerSpace(doc) {
   for (let t = process.env.HC_TERMINAL_ID, i = 0; t && i < 20; i++) {
-    const info = JSON.parse(hc("get", t, "--json"));
-    if (info.labels?.["herdr.space"]) return info.labels["herdr.space"];
+    const info = JSON.parse(hc("get", t, "--json")), chat = info.labels?.["herdr-chat.chat"];
+    const at = findTab(doc, (n) => n.content?.terminal === t || (chat && n.content?.props?.chat === chat), info.labels?.["herdr.tab"]);
+    if (at) return at.space.id;
     t = info.parent;
   }
   return null;
 }
-const all = spaces();
-const want = flags.space ?? callerSpace() ?? die("not in a space: pass --space <id|name>");
+// Whether the document holds every tab and terminal pane the app shows (`herdr-app ls`): a write before the app has
+// written its own latest change makes it drop that change (hostpane.js inStep).
+function inStep(doc) {
+  const local = (id) => !String(id).includes("/");
+  const tabs = JSON.parse(run("herdr-app", ["ls"])).spaces.flatMap((s) => s.tabs).filter((t) => local(t.id));
+  const docTabs = new Set(), docPanes = new Set();
+  for (const s of doc.spaces) for (const t of s.tabs ?? []) { docTabs.add(t.id); walk(t.root, (n) => { if (!n.children?.length) docPanes.add(n.id); }); }
+  return tabs.length === docTabs.size && tabs.every((t) => docTabs.has(t.id) && t.terminals.every((x) => !local(x.pane) || docPanes.has(x.pane)));
+}
+const appTabOf = (terminal) => JSON.parse(run("herdr-app", ["ls"])).spaces.flatMap((s) => s.tabs).find((t) => t.terminals.some((x) => x.terminal === terminal)) ?? null;
+
+const { doc: startDoc } = getDoc();
+const all = startDoc.spaces;
+const want = flags.space ?? callerSpace(startDoc) ?? die("not in a space: pass --space <id|name>");
 const space = all.find((s) => s.id === want) ?? all.find((s) => s.name === want)
   ?? (() => { const m = all.filter((s) => s.name?.toLowerCase().includes(want.toLowerCase())); return m.length === 1 ? m[0] : die(`no single space matches ${JSON.stringify(want)} (${all.map((s) => s.name).join(", ")})`); })();
 
@@ -133,18 +165,75 @@ const command = agentCfg.command || cfg[provider] || null;
 const agentArgs = Array.isArray(agentCfg.args) ? agentCfg.args.map(String) : typeof agentCfg.args === "string" ? [agentCfg.args] : [];
 const name = flags.title ?? provider;
 
-// 1. The tab first: the chat's pane in the layout keeps the host from being swept as an orphan.
-run("herdr-app", ["do", "tab.new", JSON.stringify({ name: name.length > 32 ? name.slice(0, 31) + "…" : name, space: space.id,
-  mod: "shepherdr-chat", focus: Boolean(flags.focus), props: { chat, provider, cwd, ...(flags.session ? { session: flags.session } : {}) } })]);
-// 2. Its host, as the chat would start it on its first message.
-const started = JSON.parse(hc("run", "--bg", "--json", "--keep", "--no-parent", "--cwd", cwd,
-  "--label", `herdr-chat.chat=${chat}`, "--label", "herdr-chat.role=host",
-  "--", "/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`),
-  cfg.host, "serve", "--chat", chat, "--cwd", cwd, "--state-dir", stateDir, "--app-home", appHome, "--provider", provider,
-  ...(flags.session ? ["--session", flags.session] : []), ...(command ? [`--${provider}`, command] : []),
-  ...(agentArgs.length ? ["--", ...agentArgs] : [])));
-// 3. Its first message (send waits for the starting host).
-run("/usr/bin/env", [...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), cfg.host, "send", "--chat", chat, "--state-dir", stateDir,
-  "--timeout", "90", flags.session ? message : `${PREAMBLE(reportTo)}\n\n${message}`]);
-const watcher = reportTo ? watch(chat, name, reportTo) : null;
-process.stdout.write(JSON.stringify({ chat, space: space.id, spaceName: space.name, cwd, host: started.address, watcher }) + "\n");
+// One launch at a time opens its tab and places its host: another's tab.new while this one writes the document would
+// be dropped (inStep). A lock left by a launch that died goes after a minute.
+async function locked(fn) {
+  const lock = `${stateDir}/agent-launch.lock`;
+  for (let i = 0; ; i++) {
+    try { mkdirSync(lock); break; } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      let age = 0; try { age = Date.now() - statSync(lock).mtimeMs; } catch {}
+      if (age > 60000 || i > 900) rmSync(lock, { recursive: true, force: true });
+      else await sleep(100);
+    }
+  }
+  try { return await fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
+}
+
+// 3. The host's pane, hidden, in the chat's tab, then its labels, as the chat's view does once it runs (main.js
+// keepHostHidden): Herdr lists the agent in its space from then on. A view starts only once its tab shows, so a tab
+// opened in the background left its agent unlisted. Labels first would have Herdr adopt it as a visible pane.
+async function placeHost(host) {
+  for (let i = 0; i < 80; i++, await sleep(250)) {
+    const { doc, version } = getDoc();
+    const at = findTab(doc, (n) => n.content?.props?.chat === chat);
+    if (!at || !inStep(doc)) continue; // the app hasn't written the new tab (or another change) yet
+    let mine = null;
+    walk(at.tab.root, (n) => { if (n.content?.terminal === host) mine = n; });
+    if (mine) mine.hidden = true;
+    else {
+      if (!at.tab.root.children) at.tab.root = { id: `s${randomBytes(16).toString("hex")}`, type: "row", children: [at.tab.root] };
+      at.tab.root.children.push({ id: `p${randomBytes(16).toString("hex")}`, type: "block", hidden: true, content: { terminal: host } });
+    }
+    try { rpc("doc.set", { name: "herdr-app", value: doc, version }); } catch (e) { if (e.kind === "conflict") continue; throw e; }
+    for (let j = 0; j < 40 && !appTabOf(host); j++) await sleep(250); // the app takes the document in
+    if (!appTabOf(host)) return null;
+    hc("label", host, `herdr.space=${at.space.id}`, `herdr.tab=${at.tab.id}`);
+    return at;
+  }
+  return null;
+}
+
+const { started, placed } = await locked(async () => {
+  // 1. The tab first: the chat's pane in the layout keeps the host from being swept as an orphan.
+  run("herdr-app", ["do", "tab.new", JSON.stringify({ name: name.length > 32 ? name.slice(0, 31) + "…" : name, space: space.id,
+    mod: "shepherdr-chat", focus: Boolean(flags.focus), props: { chat, provider, cwd, ...(flags.session ? { session: flags.session } : {}) } })]);
+  // 2. Its host, as the chat would start it on its first message.
+  const started = JSON.parse(hc("run", "--bg", "--json", "--keep", "--no-parent", "--cwd", cwd,
+    "--label", `herdr-chat.chat=${chat}`, "--label", "herdr-chat.role=host",
+    "--", "/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`),
+    cfg.host, "serve", "--chat", chat, "--cwd", cwd, "--state-dir", stateDir, "--app-home", appHome, "--provider", provider,
+    ...(flags.session ? ["--session", flags.session] : []), ...(command ? [`--${provider}`, command] : []),
+    ...(agentArgs.length ? ["--", ...agentArgs] : [])));
+  let placed = null;
+  try { placed = await placeHost(started.address); } catch (e) { process.stderr.write(`agent.mjs: placing the host: ${e.message}\n`); }
+  if (!placed) process.stderr.write("agent.mjs: the host isn't placed in its tab yet: the agent is listed once its tab is shown\n");
+  return { started, placed };
+});
+// 4. Its first message. send waits for the host to start its agent, which a fresh worktree's SessionStart hook can
+// hold up past send's wait. By then the host has the message and it lands once the agent's up: not a failure.
+let sent = true, error;
+try {
+  run("/usr/bin/env", [...(cfg.node ? [`HERDR_CHAT_NODE=${cfg.node}`] : []), cfg.host, "send", "--chat", chat, "--state-dir", stateDir,
+    "--timeout", "90", flags.session ? message : `${PREAMBLE(reportTo)}\n\n${message}`]);
+} catch (e) {
+  const why = String(e.stderr || e.message).trim();
+  if (/no answer within/.test(why)) sent = "pending";
+  else [sent, error, process.exitCode] = [false, why, 1];
+  process.stderr.write(`agent.mjs: send: ${why}${sent ? " (the host has the message: it lands once the agent's up)" : ""}\n`);
+}
+let watcher = null;
+try { if (reportTo) watcher = watch(chat, name, reportTo); } catch (e) { process.stderr.write(`agent.mjs: --report-to: ${String(e.stderr || e.message).trim()}\n`); process.exitCode = 1; }
+const where = placed ?? { space, tab: null };
+process.stdout.write(JSON.stringify({ chat, space: where.space.id, spaceName: where.space.name, tab: where.tab?.id ?? null, cwd,
+  host: started.address, sent, ...(error ? { error } : {}), watcher }) + "\n");
