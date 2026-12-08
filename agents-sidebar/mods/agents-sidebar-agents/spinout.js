@@ -86,11 +86,22 @@ function taskOf(a) {
 const ORCHESTRATE = (task) => `You're now the orchestrator of this space${task ? `, for ${task} and its sub-tasks` : ""}. \
 Don't do the sub-tasks yourself: \
 ${task ? `read ${task} with the Notion MCP tools, with its sub-tasks and their Blocked by relations` : "split the work into sub-tasks, noting which depend on which"}, \
-then start a first-class agent per sub-task whose blockers are all done, all of those at once, each in its own worktree, with \
+then start a first-class agent per sub-task whose blockers are all cleared, all of those at once, each in its own worktree, with \
 \`${appHome()}/mods/shepherdr-chat/agent.mjs --title "<ID title>" --cwd <its worktree> --report-to $HC_TERMINAL_ID "<brief>"\` \
 (outside the sandbox; each gets its own chat tab in this space and its own PR; not claude-chat sub-agents). \
-Brief each as a peer: its task ID, what to build, what it must not touch, what its PR stacks on. \
-You're told each time one's turn ends: read the end of its transcript to see whether its PR is up and green or it's stuck (ask it with agent.mjs --report if that's unclear), then start the sub-tasks it unblocked. \
+The target branch is the integration branch the person names to you (say "use int-x"), else the default branch of the repo at this space's folder (origin/HEAD). \
+A branch they name partway through applies to every sub-task started from then on; agents already running keep theirs. \
+If a named branch isn't on origin, create it from origin/<default branch>, push it and tell the person you did, before starting any agent against it. \
+A blocker is cleared once it has a PR merged into the target and no open PR (a blocker outside this task tree: once its Notion status is Done). \
+An open PR, green or not, doesn't clear it, and nor does one merged into any other branch. \
+Brief each agent as a peer: its task ID, what to build, what it must not touch, and the target branch: \
+\`git fetch\` just before, branch from the latest origin/<target> and open its PR against <target>, never stacked on another sub-task's PR. \
+You're told each time one's turn ends: read the end of its transcript to see whether its PR is up or it's stuck (ask it with agent.mjs --report if that's unclear). \
+You're also told when an agent's PR is merged or closed: "[PR <url> merged into <base>]" or "[PR <url> closed without merging]". \
+Check it with \`gh pr view <url> --json state,baseRefName,mergedAt\`, then start every sub-task whose blockers are now all cleared, all at once. \
+A merge into a base other than the target clears nothing: ask that agent to retarget its PR. \
+A PR closed without merging clears nothing: tell the person which sub-tasks are stuck behind it. \
+You never merge PRs; the person does. While PRs are up but unmerged and nothing else is running, tell the person which PRs are waiting on a merge. \
 Keep going until every sub-task is done, then do the integration and tell the person what shipped and what's left.`;
 
 const copyKey = (key, from, to) => shared(key)?.[from] != null && setShared(key, { ...shared(key), [to]: shared(key)[from] });

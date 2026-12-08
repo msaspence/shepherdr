@@ -162,7 +162,7 @@ async function repoOf(cwd) {
 // shape prState reads, plus rev: a hash of them all. null if any failed.
 async function prDetail(repo, number, sha, ctx) {
   const pull = await conditional(`repos/${repo}/pulls/${number}`, (p) => ({ mergeable: p.mergeable, ms: p.mergeable_state, comments: p.comments,
-    review_comments: p.review_comments, updated: p.updated_at, sha: p.head?.sha, state: p.state, merged: Boolean(p.merged_at) }), ctx);
+    review_comments: p.review_comments, updated: p.updated_at, sha: p.head?.sha, state: p.state, merged: Boolean(p.merged_at), base: p.base?.ref }), ctx);
   sha = pull?.data.sha ?? sha;
   // A new review updates the PR, so an unchanged PR (a 304) keeps its stored reviews without asking.
   const rpath = `repos/${repo}/pulls/${number}/reviews?per_page=100`;
@@ -174,7 +174,7 @@ async function prDetail(repo, number, sha, ctx) {
   if (!pull || !reviews || !runs || !status) return null;
   return {
     rev: hash(JSON.stringify([pull.data, reviews.data, runs.data, status.data])),
-    open: pull.data.state === "open", merged: pull.data.merged,
+    open: pull.data.state === "open", merged: pull.data.merged, base: pull.data.base,
     mergeable: pull.data.mergeable === false ? "CONFLICTING" : pull.data.mergeable ? "MERGEABLE" : "UNKNOWN",
     headRefOid: sha,
     reviews: reviews.data.map((v) => ({ state: v.state, author: { login: v.login }, commit: { oid: v.oid } })),
@@ -218,10 +218,10 @@ async function load(dirs, extra, wanted, ctx) {
   let repo = null;
   for (const cwd of dirs) if ((repo = await repoOf(cwd))) break;
   if (!repo) return null;
-  const open = await pages(`repos/${repo}/pulls?state=open&per_page=100`, (l) => l.map((p) => ({ number: p.number, url: p.html_url, title: p.title, head: p.head?.ref, sha: p.head?.sha })), ctx);
+  const open = await pages(`repos/${repo}/pulls?state=open&per_page=100`, (l) => l.map((p) => ({ number: p.number, url: p.html_url, title: p.title, head: p.head?.ref, sha: p.head?.sha, base: p.base?.ref })), ctx);
   if (!open) return null;
   const closed = await conditional(`repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`,
-    (l) => l.map((p) => ({ url: p.html_url, title: p.title, head: p.head?.ref, merged: Boolean(p.merged_at) })), ctx);
+    (l) => l.map((p) => ({ url: p.html_url, title: p.title, head: p.head?.ref, merged: Boolean(p.merged_at), base: p.base?.ref })), ctx);
   // Each folder's branch (a worktree each, often), so a PR with no task ID still finds its agent.
   const branches = {};
   for (const cwd of dirs) {
@@ -230,9 +230,10 @@ async function load(dirs, extra, wanted, ctx) {
   }
   const shown = new Set(Object.values(branches));
   const rank = { failed: 3, pending: 2, passed: 1 };
-  const checks = {}, byBranch = {}, urls = {}, revs = {};
+  const checks = {}, byBranch = {}, urls = {}, revs = {}, bases = {};
   let pending = false;
   addClosed(closed?.data ?? [], { byBranch, urls, revs, checks });
+  for (const p of [...(closed?.data ?? []), ...open]) if (p.base) bases[p.url] = p.base;
   for (const p of open) {
     (urls[p.head] ??= []).push(p.url);
     const m = TASK_ID.exec(p.head) ?? TASK_ID.exec(p.title);
@@ -256,6 +257,7 @@ async function load(dirs, extra, wanted, ctx) {
     if (!r) continue;
     const d = await prDetail(r, n, null, ctx);
     if (d) revs[url] = d.open ? d.rev : d.merged ? "merged" : "closed";
+    if (d?.base) bases[url] = d.base;
     if (d?.open) pending ||= prChecks(d.statusCheckRollup) === "pending";
   }
   const cwds = {}, prs = {};
@@ -264,7 +266,23 @@ async function load(dirs, extra, wanted, ctx) {
     prs[cwd] = urls[b] ?? [];
   }
   saveDisk();
-  return { tasks: checks, cwds, prs, pending, revs };
+  return { tasks: checks, cwds, prs, pending, revs, bases };
+}
+
+// An orchestrator's merge and close notes. seen: url -> "open", "merged" or "closed", as it last knew each of its
+// space's agents' PRs (kept across restarts); urls: those agents' PRs now; revs, bases: this poll's (url -> base
+// branch). A PR seen open that's now merged or closed gets one note; one first seen merged or closed gets none.
+// Every seen PR is looked at, not just urls: a PR closed unmerged drops off its branch's list. { seen, notes }.
+export function prNotes(seen, urls, revs, bases = {}) {
+  const next = { ...seen }, notes = [];
+  for (const url of new Set([...urls, ...Object.keys(seen)])) {
+    if (revs[url] === undefined) continue; // not in this poll: keep what it knew
+    const now = revs[url] === "merged" || revs[url] === "closed" ? revs[url] : "open";
+    if (seen[url] === "open" && now === "merged") notes.push(`[PR ${url} merged into ${bases[url] ?? "an unknown base: check it with gh pr view"}]`);
+    if (seen[url] === "open" && now === "closed") notes.push(`[PR ${url} closed without merging]`);
+    next[url] = now;
+  }
+  return { seen: next, notes };
 }
 
 export function check() {
@@ -289,4 +307,11 @@ export function check() {
   addClosed([{ url: "u1", head: "ab-1-x", title: "", merged: false }, { url: "u2", head: "ab-2-y", title: "" }], out);
   if (out.revs.u1 !== "closed" || out.byBranch["ab-1-x"] || out.urls["ab-1-x"] || out.checks["AB-1"]
     || out.revs.u2 !== "merged" || out.byBranch["ab-2-y"] !== "merged" || out.checks["AB-2"] !== "merged") throw new Error("addClosed is wrong");
+  // Orchestrator notes: open -> merged (with its base) and open -> closed note once; first seen merged, none.
+  let n = prNotes({}, ["a", "b", "c"], { a: "r1", b: "r2", c: "merged" });
+  if (n.notes.length || n.seen.a !== "open" || n.seen.c !== "merged") throw new Error("prNotes notes a baseline");
+  n = prNotes(n.seen, ["a"], { a: "merged", b: "closed", c: "merged" }, { a: "main" }); // b closed: off its branch's list
+  if (n.notes.join("|") !== "[PR a merged into main]|[PR b closed without merging]") throw new Error(`prNotes is wrong: ${n.notes}`);
+  if (prNotes(n.seen, ["a"], { a: "merged", b: "closed" }).notes.length) throw new Error("prNotes notes twice");
+  if (prNotes({ a: "open" }, [], {}).seen.a !== "open") throw new Error("prNotes forgets a PR missing from a poll");
 }

@@ -6,8 +6,8 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { drawerFade, sidebarIdle } from "./drawer.js";
 import { openArchive } from "./archive.js";
 import { labelOf } from "./labels.js";
-import { PR_KEY, PR_LOOK, REVS_KEY, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking, appHome, readTextFile, exec } from "herdr";
+import { PR_KEY, PR_LOOK, REVS_KEY, TASK_ID, check as checkPr, loadChecks, prNotes } from "./pr-checks.js";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking, appHome, readTextFile, exec, hc } from "herdr";
 
 // A static status mark (idle ring, done dot) the size of the 12px spinner's ring: 11px across, 1.6px stroke.
 const mark11 = () => div().size(11).rounded_full();
@@ -139,6 +139,27 @@ export default class Agents extends View {
         return spaces().filter((s) => !s.machine && s.id !== shown && now - (last[s.id] ?? 0) >= 300000)
           .sort((x, y) => (last[x.id] ?? 0) - (last[y.id] ?? 0))[0];
       };
+      // What each orchestrator (a terminal labeled shepherdr.orchestrator) last knew of its space's agents' PRs, by
+      // its terminal (prNotes), kept across restarts so a merge is noted once. Never pruned: a few urls an orchestrator.
+      let seenPrs = {};
+      try { seenPrs = JSON.parse(localStorage.getItem("orchestrator-prs") ?? "{}") ?? {}; } catch {}
+      // Tells the space's orchestrators when one of its agents' PRs (on their folders' branches, or attached) is
+      // merged or closed, as nothing else wakes them for it. Not their own PRs.
+      const noteOrchestrators = (mine, links, checks) => {
+        const orch = new Set(terminals().filter((t) => t.labels?.["shepherdr.orchestrator"]).map((t) => t.address));
+        const leads = mine.filter((p) => orch.has(p.terminal));
+        if (!leads.length) return;
+        const prsOf = (ps) => ps.flatMap((p) => [...(checks.prs?.[p.cwd] ?? []), ...(links[p.terminal]?.add ?? [])]);
+        const own = new Set(prsOf(leads));
+        const urls = prsOf(mine.filter((p) => !orch.has(p.terminal))).filter((u) => !own.has(u));
+        let dirty = false;
+        for (const lead of new Set(leads.map((p) => p.terminal))) {
+          const { seen, notes } = prNotes(seenPrs[lead] ?? {}, urls, checks.revs, checks.bases);
+          if (JSON.stringify(seen) !== JSON.stringify(seenPrs[lead] ?? {})) { seenPrs[lead] = seen; dirty = true; }
+          for (const note of notes) hc(["send", lead, note]).catch(() => {}); // waits out a working turn: not awaited
+        }
+        if (dirty) localStorage.setItem("orchestrator-prs", JSON.stringify(seenPrs));
+      };
       const pollSpace = async (space, ctx) => {
         const tabs = new Set(space.tabs.map((tab) => tab.id));
         const mine = panes().filter((p) => tabs.has(p.tab));
@@ -153,7 +174,9 @@ export default class Agents extends View {
           ...Object.values(shared("project-board.attached") ?? {}).map((k) => String(k).toUpperCase()),
           ...(globalThis.projectBoardKept?.spaces?.[space.id]?.tasks ?? []).map((task) => String(task.key).toUpperCase()),
         ]);
-        return loadChecks([...mine.map((p) => p.cwd), space.folder], extra, wanted, ctx);
+        const checks = await loadChecks([...mine.map((p) => p.cwd), space.folder], extra, wanted, ctx);
+        if (checks) noteOrchestrators(mine, links, checks);
+        return checks;
       };
       const load = () => cx.spawn(async () => {
         if (busy) return;
@@ -174,7 +197,7 @@ export default class Agents extends View {
             done[space.id] = Date.now();
             if (aborted) { last[space.id] = before; delete done[space.id]; continue; } // retried after the shown one
             if (!checks) continue; // no repo, offline or rate-limited: keep the last known
-            const { revs, pending: running, ...states } = checks;
+            const { revs, bases, pending: running, ...states } = checks;
             pend[space.id] = running;
             const ids = new Set(spaces().map((s) => s.id)); // a closed space's go, and one closed mid-poll isn't written
             if (!ids.has(space.id)) continue;
