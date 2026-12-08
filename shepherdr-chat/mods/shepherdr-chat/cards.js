@@ -132,6 +132,11 @@ function user(it, c) {
   const exit = it.source === "external" && /^(t\w+(?: \S+)?) exited \(exit (-?\d+|signal \w+)\)/.exec(raw ?? "");
   if (exit) return notice({ ...it, level: exit[2] === "0" ? "info" : "warning",
     text: raw.replace(/\s*Read: hc read \S+\s*$/, "").replace(/\(exit 0\)\.?/, "").trim() }, c);
+  // Local edit: an orchestrator's merge or close note (agents-sidebar pr-checks.js prNotes): a PR card.
+  const pr = it.source === "external" && /^\[PR (https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)) (?:merged into (.+)|(closed) without merging)\]$/.exec((raw ?? "").trim());
+  if (pr) return prNote(it, { url: pr[1], repo: pr[2], num: pr[3], base: pr[4], closed: Boolean(pr[5]) }, c);
+  // Local edit: any other outside message gets the report card, as a message from an agent does.
+  if (it.source === "external") return report(it, "outside", raw, c);
   // Comments and fix requests sent with it: chips under the text, as the composer showed them.
   const att = splitAttachments(raw);
   const text = att.text;
@@ -143,7 +148,6 @@ function user(it, c) {
   const attBody = atts.flatMap((a, i) => (c.expanded.has(attKey(i)) ? [attachmentBody(it, a, i, c)] : []));
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
-  else if (it.source === "external") tags.push(div().child("from outside"));
   else if (it.source === "extension") tags.push(div().child("from an extension"));
   else if (it.source === "queued") tags.push(div().child("queued"));
   if (it.images) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
@@ -172,6 +176,25 @@ function user(it, c) {
       .children(attBody)
       .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)))
     .child(actions(it, null, c, { align: "end", text: typedText(it, raw) }));
+}
+
+// Local edit: "[PR <url> merged into main]" as a card: the merge icon, "#1027 merged into main", the repo;
+// a click opens the PR. Closed unmerged: the closed icon, in red.
+function prNote(it, p, c) {
+  const t = c.t;
+  const color = p.closed ? t.ansi1 : t.ansi5;
+  return hoverable(v_flex(), it, c)
+    .child(h_flex().id(`pr-note-${it.id}`).w_full().h(40).px(12).gap(10).items_center().rounded(10).border_1().border_color(t.border).bg(t.surface)
+      .cursor_pointer().map((h) => hov(h, `pr-note-${it.id}`, (s) => s.bg(t.hover))).tooltip(p.url).on_click((_e, cx) => cx.open_url(p.url))
+      .child(h_flex().flex_none().w(24).h(24).items_center().justify_center().rounded(6).bg(alpha(color, 0.14)).text_color(color)
+        .child(icon(p.closed ? "git-pull-request-closed" : "git-merge", 13)))
+      .child(h_flex().flex_1().min_w(0).gap(6).items_center().text_size(13)
+        .child(div().flex_none().font_medium().text_color(t.foreground).child(`#${p.num}`))
+        .child(div().flex_none().text_color(t.muted).child(p.closed ? "closed without merging" : "merged into"))
+        .when(!p.closed, (e) => e.child(div().min_w(0).truncate().font_family(c.mono).text_size(12).text_color(t.foreground).child(p.base))))
+      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(p.repo.split("/")[1]))
+      .child(div().flex_none().text_color(t.dim).child(icon("external-link", 11)))
+      .child(h_flex().flex_none().on_click((_e, cx) => cx.stop_propagation()).child(actions(it, null, c, { text: it.text }))));
 }
 
 // An opened attachment: the text the agent got for it, then a link to where it came from.
