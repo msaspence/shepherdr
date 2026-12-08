@@ -7,7 +7,7 @@ import { drawerFade, sidebarIdle } from "./drawer.js";
 import { openArchive } from "./archive.js";
 import { labelOf } from "./labels.js";
 import { PR_KEY, PR_LOOK, REVS_KEY, TASK_ID, check as checkPr, loadChecks } from "./pr-checks.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking, appHome, readTextFile } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, props, window, layout, home, checking, appHome, readTextFile, exec } from "herdr";
 
 // A static status mark (idle ring, done dot) the size of the 12px spinner's ring: 11px across, 1.6px stroke.
 const mark11 = () => div().size(11).rounded_full();
@@ -114,7 +114,7 @@ export default class Agents extends View {
     // Open PRs' states, as the project board shows them, for the shown space only (others keep their last known),
     // so switching spaces never shows another space's. One copy loads (the drawer's peek copies read it).
     // Every 30s while a check is running, else 120s, and 300s once the window's been in the background 10 minutes;
-    // at once on switching spaces.
+    // at once on switching spaces or a push, then every 15s for 5 minutes after the push.
     else if (!props()?.peek) {
       let last = 0, busy = false, active = Date.now(), pending = false, polled = null;
       const load = () => cx.spawn(async () => {
@@ -153,11 +153,25 @@ export default class Agents extends View {
         }
       });
       load();
-      cx.timer.every(5000, () => {
+      // A push from the shown space (a folder's upstream ref moved, read with git, so free): look at once, then every
+      // 15s for 5 minutes, as GitHub takes a while to start the new commit's checks (till then it looks unchanged).
+      let refs = null, pushed = 0;
+      const upstreams = async () => {
+        const space = spaces().find((s) => s.active && !s.machine);
+        if (!space) return null;
+        const tabs = new Set(space.tabs.map((tab) => tab.id));
+        const dirs = [...new Set([...panes().filter((p) => tabs.has(p.tab)).map((p) => p.cwd), space.folder].filter(Boolean))];
+        const r = await exec("sh", ["-c", 'for d; do git -C "$d" rev-parse @{u} 2>/dev/null; done', "_", ...dirs]).catch(() => null);
+        return `${space.id} ${r?.stdout ?? ""}`;
+      };
+      cx.timer.every(5000, () => cx.spawn(async () => {
         if (window()?.active) active = Date.now();
-        const every = Date.now() - active > 600000 ? 300000 : pending ? 30000 : 120000;
-        if (Date.now() - last >= every || spaces().find((s) => s.active)?.id !== polled) load();
-      });
+        const now = await upstreams();
+        if (refs !== null && now !== null && now !== refs && now.split(" ")[0] === refs.split(" ")[0]) pushed = Date.now();
+        if (now !== null) refs = now;
+        const every = Date.now() - pushed < 300000 ? 15000 : Date.now() - active > 600000 ? 300000 : pending ? 30000 : 120000;
+        if (Date.now() - last >= every || pushed > last || spaces().find((s) => s.active)?.id !== polled) load();
+      }));
     }
   }
 
