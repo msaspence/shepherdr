@@ -1801,16 +1801,14 @@ export default class ProjectBoard extends View {
     return [s, { x: mx, y: s.y }, { x: mx, y: t.y }, t];
   }
 
-  // A polyline in screen points, with a head on its last segment and one at each join ({ x, y, d }: where it
-  // comes onto another arrow, pointing the way they run on together).
+  // A polyline in screen points, with a head on its last segment and one at each join ({ x, y, d }: its tip where
+  // two arrows meet, on the one coming in from the side, pointing its way in).
   arrow(pts, color, joins = []) {
     const z = this.view.z;
     const [p, q] = pts.slice(-2);
     const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
-    const tips = [[q.x, q.y, (q.x - p.x) / len, (q.y - p.y) / len], ...joins.map((j) => {
-      const [ux, uy] = [[1, 0], [-1, 0], [0, 1], [0, -1]][j.d];
-      return [j.x + ux * 8 * z, j.y + uy * 8 * z, ux, uy]; // just past the join, so the head points into the shared run
-    })];
+    const tips = [[q.x, q.y, (q.x - p.x) / len, (q.y - p.y) / len],
+      ...joins.map((j) => [j.x, j.y, ...[[1, 0], [-1, 0], [0, 1], [0, -1]][j.d]])];
     let line = PathBuilder.stroke(Math.max(1, 1.5 * z)).move_to(pts[0].x, pts[0].y);
     for (const r of pts.slice(1)) line = line.line_to(r.x, r.y);
     let heads = PathBuilder.fill();

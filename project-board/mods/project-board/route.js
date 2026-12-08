@@ -45,12 +45,13 @@ export function segments(pts, id) {
   return out;
 }
 
-// Where a path joins an earlier one (`lines`) and runs on with it the same way: { x, y, d } for a head there.
+// Where a path joins an earlier one (`lines`) and runs on with it the same way: { x, y, d } for a head with its tip
+// there, on the one of the two that comes in from the side (turning onto the shared run), pointing its way in.
 // Not where both leave the same side together, nor at a corner both turn together.
 export function joins(pts, lines) {
-  const out = [];
+  const out = [], segs = segments(pts);
   let prev = []; // ids still alongside at the end of the last segment
-  segments(pts).forEach((s, k) => {
+  segs.forEach((s, k) => {
     const fwd = s.d === 0 || s.d === 2, start = fwd ? s.lo : s.hi, end = fwd ? s.hi : s.lo, now = [];
     for (const l of lines) {
       if (l.d !== s.d || l.c !== s.c) continue;
@@ -59,8 +60,12 @@ export function joins(pts, lines) {
       const from = fwd ? lo : hi, to = fwd ? hi : lo;
       if (to === end) now.push(l.id);
       if (from === start && (k === 0 || prev.includes(l.id))) continue;
-      const p = s.d < 2 ? { x: from, y: s.c, d: s.d } : { x: s.c, y: from, d: s.d };
-      if (!out.some((o) => o.x === p.x && o.y === p.y)) out.push(p);
+      const p = s.d < 2 ? { x: from, y: s.c } : { x: s.c, y: from };
+      // This path turns here (its last segment comes in from the side), or runs straight on and the earlier one
+      // turns here (its segment ending here comes in from the side).
+      const side = from === start ? segs[k - 1] : lines.find((m) => m.id === l.id && (m.d < 2) !== (s.d < 2)
+        && m.c === (m.d < 2 ? p.y : p.x) && (m.d % 2 ? m.lo : m.hi) === (m.d < 2 ? p.x : p.y));
+      if (!out.some((o) => o.x === p.x && o.y === p.y)) out.push({ ...p, d: (side ?? s).d });
     }
     prev = now;
   });
@@ -234,7 +239,10 @@ if (typeof process !== "undefined" && import.meta.url === `file://${process.argv
   if (segments(b2).some((s) => lines.some((l) => l.c === s.c && l.d === s.d && Math.min(l.hi, s.hi) > Math.max(l.lo, s.lo)))) throw new Error(`shares a line it could avoid: ${JSON.stringify(b2)}`);
   // Joining: a head where a path comes onto an earlier one, none where both leave together.
   const jn = joins([{ x: 100, y: -100 }, { x: 100, y: 0 }, { x: 300, y: 0 }], [{ id: 1, d: 0, c: 0, lo: 0, hi: 300 }]);
-  if (jn.length !== 1 || jn[0].x !== 100 || jn[0].d !== 0) throw new Error(`join is wrong: ${JSON.stringify(jn)}`);
+  if (jn.length !== 1 || jn[0].x !== 100 || jn[0].d !== 2) throw new Error(`join is wrong: ${JSON.stringify(jn)}`);
+  // Running straight on where the earlier one turns in from the right: the head is on the earlier one, pointing left.
+  const st = joins([{ x: 100, y: -200 }, { x: 100, y: 200 }], [{ id: 1, d: 1, c: 0, lo: 100, hi: 300 }, { id: 1, d: 2, c: 100, lo: 0, hi: 200 }]);
+  if (st.length !== 1 || st[0].y !== 0 || st[0].d !== 1) throw new Error(`straight join is wrong: ${JSON.stringify(st)}`);
   if (joins([{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 50 }], [{ id: 1, d: 0, c: 0, lo: 0, hi: 300 }]).length) throw new Error("a fork gets a join head");
   console.log("ok", JSON.stringify(q));
 }
