@@ -228,11 +228,12 @@ function attachmentList(it, atts, c) {
 }
 
 // Joined to a chip's right: opens the attachment where it came from in the context panel (main.js revealAttachment).
+// The chip draws the edge they share, so this hovers with a fill: an accent border would stop short on its left.
 function revealButton(id, a, c) {
   const t = c.t;
-  return h_flex().id(id).flex_none().h(26).px(7).items_center().rounded_r(6).border_1().border_color(t.border).bg(t.raised)
+  return h_flex().id(id).flex_none().h(26).px(7).items_center().rounded_r(6).border_1().border_l_0().border_color(t.border).bg(t.raised)
     .text_color(t.muted).cursor_pointer().tooltip("Show in the panel")
-    .map((h) => hov(h, id, (s) => s.text_color(t.foreground).border_color(t.accent)))
+    .map((h) => hov(h, id, (s) => s.text_color(t.foreground).bg(t.hover)))
     .on_click((_e, cx) => c.revealAttachment(a, cx)).child(icon("panel-right", 12));
 }
 

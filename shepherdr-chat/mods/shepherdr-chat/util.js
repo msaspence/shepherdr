@@ -282,11 +282,12 @@ export function hov(el, key, style) {
 }
 
 // open: true/false shows a chevron (a sent message's chip opens in place); undefined: none.
-// joined: a button sits against its right edge (cards.js revealButton): square corners there, no right border.
+// joined: a button sits against its right edge (cards.js revealButton): square corners there. The chip keeps the
+// shared border, so its hover outline is whole; the button has no left border.
 export function attachmentChip(id, t, a, { onClick, onRemove, open, joined } = {}) {
   const fix = Boolean(a.prompt), prc = LOCAL_KINDS.includes(a.kind);
   return h_flex().id(id).flex_none().max_w(320).h(26).pl(8).pr(onRemove ? 6 : 8).gap(6).items_center().border_1().border_color(t.border)
-    .map((e) => (joined ? e.rounded_l(6).border_r_0() : e.rounded(6)))
+    .map((e) => (joined ? e.rounded_l(6) : e.rounded(6)))
     .bg(t.raised).text_size(11.5).text_color(t.muted).tooltip(fix ? a.prompt : `${commentWhere(a)}\n${a.text}`)
     .when(Boolean(onClick), (el) => el.cursor_pointer().map((h) => hov(h, id, (s) => s.border_color(t.accent))).on_click(onClick))
     // The square bubble: code comments' icon across the mods (Changes, Files, the PR tab).
