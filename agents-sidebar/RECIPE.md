@@ -240,7 +240,7 @@ own VS Code and its extensions.
 
 **changes-shepherdr** (`mods/changes-shepherdr`, tab "Changes", `fill`): the agent's changed files and the
 selected one's diff. A toolbar over the files: the scope dropdown (left; its menu 4px below the trigger), and at the right end (before
-the fold button) a 28px search icon button. Clicked, or ⌘K (`agents-sidebar-context-panel.find`, which also
+the fold button) a 28px search icon button. Clicked, or ⌘F (`agents-sidebar-context-panel.find`, which also
 shows the tab), it widens leftwards (`transition("width")`) over the scope trigger to the column's start as an
 input (made the first time) that filters the files; Enter opens the first, Escape leaves it. With a filter set
 and the box closed, the icon is `accent`. From

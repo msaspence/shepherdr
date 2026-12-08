@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Search",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 640, "height": 0.8 },
+  "palette": [{ "title": "Search spaces, agents, PRs and tasks", "command": "mod.open", "args": { "name": "agents-sidebar-search" }, "words": "find go to" }]
+}

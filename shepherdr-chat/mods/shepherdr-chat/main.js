@@ -86,6 +86,27 @@ async function newWorktree(cwd, name) {
   return path;
 }
 
+// Local edit: a worktree on an existing branch (a PR's head: agents-sidebar-search's props.checkout), fetched from
+// origin first, in the same folder newWorktree would use. A branch already checked out somewhere (the repo's own
+// folder included) isn't checked out twice: that folder is used.
+async function checkoutWorktree(cwd, branch) {
+  const list = await exec("git", ["worktree", "list", "--porcelain"], { cwd });
+  if (list.code !== 0) throw new Error((list.stderr || list.stdout).trim());
+  const at = list.stdout.split(/\n\n/).find((b) => b.split("\n").includes(`branch refs/heads/${branch}`));
+  if (at) return at.split("\n")[0].replace(/^worktree /, "");
+  const fetched = await exec("git", ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { cwd, timeout: 120_000 });
+  const local = (await exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd })).code === 0;
+  if (fetched.code !== 0 && !local) throw new Error(`couldn't fetch ${branch} from origin: ${(fetched.stderr || fetched.stdout).trim()}`);
+  const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+  if (common.code !== 0) throw new Error((common.stderr || common.stdout).trim());
+  const repo = common.stdout.trim().split("/").slice(-2, -1)[0];
+  const dir = String(settings()?.worktrees?.directory ?? "~/.herdr/worktrees").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
+  const path = `${dir}/${repo}/${branch}`;
+  const r = await exec("git", ["worktree", "add", ...(local ? [path, branch] : ["--track", "-b", branch, path, `origin/${branch}`])], { cwd, timeout: 600_000 });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+  return path;
+}
+
 // Local edit: /fork's carry-over. Everything uncommitted in `src` (staged, unstaged, deletions and untracked files
 // git doesn't ignore) applied to the worktree `dst` as uncommitted changes. A throwaway index keeps src's own as it was.
 async function copyChanges(src, dst) {
@@ -305,6 +326,7 @@ export default class HerdrChat extends View {
     // from discovery.sh status (<spec>.status), drives the Discovery Mode box, as a task's draft-status does.
     this.discovery = p.discovery ?? null;
     this.branch = p.branch ?? null; // the task's worktree branch, if the Worktree box is on
+    this.checkout = p.checkout ?? null; // local edit: an existing branch for the worktree instead (checkoutWorktree)
     this.seedText = p.text ?? "";
     if (p.text) this.composer.set(p.text);
     // What's on file already: renderChat saves only an edit. A sent chat reopened is held until its registry entry is
@@ -335,7 +357,7 @@ export default class HerdrChat extends View {
     if (!this.cwd) this.cwd = p.cwd ?? null;
     // Local edit: until the first message (launch), the box's choice, what's been picked (op → args, as for the
     // host), and what earlier hosts said (this.pre, loadPrefill) in the store's place. worktreeOf: the folder launch left.
-    this.worktreeWanted = false;
+    this.worktreeWanted = Boolean(this.checkout);
     this.worktreeOf = null;
     this.picks = {};
     this.pre = null;
@@ -353,7 +375,7 @@ export default class HerdrChat extends View {
       if (last.thinking) seed.set_thinking = { level: last.thinking };
       if (last.permissionMode && !this.readOnly) seed.set_permission_mode = { mode: last.permissionMode };
       this.picks = { ...seed, ...this.picks };
-      if (worktree != null && !this.readOnly) this.worktreeWanted = worktree;
+      if (worktree != null && !this.readOnly && !this.checkout) this.worktreeWanted = worktree;
       const chosen = Object.fromEntries(Object.entries(last).filter(([, x]) => x != null));
       this.store.state = { ...this.store.state, capabilities: this.pre.caps ?? null, commands: this.pre.commands?.[this.cwd] ?? [], ...this.pre.defaults, ...chosen };
       this.debug.mark();
@@ -1785,9 +1807,14 @@ export default class HerdrChat extends View {
     try {
       if (this.worktreeWanted) {
         step("Making a new worktree…");
-        const path = await newWorktree(this.cwd, this.branch);
-        this.worktreeOf = this.cwd;
-        this.cwd = this.conn.o.cwd = path;
+        // A branch that can't be checked out (a fork's PR, not on origin): the chat starts in its folder instead.
+        const path = this.checkout
+          ? await checkoutWorktree(this.cwd, this.checkout).catch((e) => void notify({ title: `No worktree on ${this.checkout}`, body: message(e), level: "warning" }))
+          : await newWorktree(this.cwd, this.branch);
+        if (path && path !== this.cwd) {
+          this.worktreeOf = this.cwd;
+          this.cwd = this.conn.o.cwd = path;
+        }
       }
       step(`Starting ${this.providerName()}${this.worktreeOf ? " in the worktree" : ""}…`);
       this.launched = true;

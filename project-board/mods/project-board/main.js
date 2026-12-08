@@ -8,7 +8,7 @@ import { branchFor, checkBranch } from "./branch.js";
 import { clear, joins, route, segments } from "./route.js";
 import { ADDED_KEY, ATTACHED, AttachDialog, addToBoard, configsFor, crumbs, headerOpen, historyOf, rememberRemoved, check as checkPanel, shownKey, statusPill, taskMenu, taskPage, taskSig } from "./panel.js"; // also registers the context panel's Task tab
 import { DRAFTS, moveToImplementation, addDraft, draftHost, check as checkDraft, draftPage, draftSig, draftTasks, isDraft, openDraft, removeDrafts, startConversion, implementArgs, openDraftAgent, watchDrafts } from "./draft.js";
-import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
+import { agents, spaces, panes, terminals, theme, run, exec, home, appHome, readTextFile, writeTextFile, shared, setShared, checking, openOverlay, closeOverlay, props, settings } from "herdr";
 
 // Each space's project is in setup.js's CONFIG; a space without an entry gets a call to set one up.
 const LINK_LOG = "/tmp/herdr-agent-links.jsonl";
@@ -46,6 +46,16 @@ const MAX_ZOOM = 2.5;
 const TASK_ID = /\b([A-Z]{2}-\d+)\b/i;
 const GREEN = "#3fb950";
 const CACHE = "mods/project-board/.cache";
+// Each space's tasks as its board last loaded them, for agents-sidebar-search: { at, tasks: [{ key, title, status, url }] }.
+const TASK_CACHE = () => `${appHome()}/data/project-board/tasks`;
+async function writeTaskCache(space, tasks) {
+  const path = `${TASK_CACHE()}/${space}.json`;
+  const text = JSON.stringify({ at: Date.now(), tasks: tasks.map((t) => ({ key: t.key, title: t.title, status: t.status?.name ?? null, url: t.url ?? null })) });
+  try {
+    await exec("mkdir", ["-p", TASK_CACHE()]);
+    await writeTextFile(path, text, await readTextFile(path).catch(() => null));
+  } catch {} // the search just finds this space's tasks older, or not at all
+}
 const REQUESTS = () => `${appHome()}/data/project-board/requests`; // board.sh's: <id>.go in, <id>.result out // hidden, so downloads don't hot-reload the mod
 
 // A space's card positions (task key -> { x, y }). Positions, removed cards, the view and the frozen grid are kept
@@ -104,9 +114,9 @@ function mix(a, b, amount) {
 // title, the ID being what the implement-notion-task skill picks up) but not sent, so the model and other settings
 // can be changed first. `open`: a chat already open for the task with nothing sent,
 // gone back to rather than a second one.
-function startAgent(task, open) {
+function startAgent(task, open, spaceId) {
   if (open && panes().some((p) => p.pane === open)) return run("pane.focus", { pane: open });
-  const space = spaces().find((s) => s.active);
+  const space = spaces().find((s) => (spaceId ? s.id === spaceId : s.active));
   const name = `${task.key} ${task.title}`;
   const chat = `c-${Math.random().toString(16).slice(2, 10)}`;
   // branch: the worktree's branch and folder name, if the chat's Worktree box is on (branch.js's format).
@@ -122,7 +132,15 @@ function startAgent(task, open) {
 
 // A drafting chat's Make It So (shepherdr-chat's Discovery Mode box), on globalThis as mods can't import each other:
 // works with the board closed. The task as the board last loaded it, else as its draft knows it.
-globalThis.projectBoard = { ...globalThis.projectBoard, implement: (key, tab) => moveToImplementation(key, tab, (fallback) => startAgent(
+// startAgent and agentsForTask (a task's agents in a space, most pressing first, and its unsent chat's pane) are
+// agents-sidebar-search's, so a task found there starts or finds its agent the board's way.
+globalThis.projectBoard = { ...globalThis.projectBoard, startAgent,
+  agentsForTask: (key, space) => {
+    const scratch = {}; // agentsByTask only keeps unsentChats on its view
+    const out = ProjectBoard.prototype.agentsByTask.call(scratch, space);
+    return { agents: out[key] ?? [], unsent: scratch.unsentChats[key] ?? null };
+  },
+  implement: (key, tab) => moveToImplementation(key, tab, (fallback) => startAgent(
   Object.values(globalThis.projectBoardKept?.spaces ?? {}).flatMap((s) => s.tasks ?? []).find((x) => x.key === key) ?? fallback)) };
 
 class SidePanel extends View {
@@ -297,6 +315,7 @@ export default class ProjectBoard extends View {
         if (config && !provider) throw new Error(`no provider called "${config.provider}" (have: ${Object.keys(providers).join(", ")})`);
         const tasks = provider ? await provider.load({ config, added: shared(ADDED_KEY)?.[space?.id] ?? [] }) : [];
         tasks.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
+        if (space) writeTaskCache(space.id, tasks);
         if (space?.id !== this.space) {
           // Switched away meanwhile: keep it, so going back shows it at once (the shown load then handles leavers).
           globalThis.projectBoardKept.spaces[space?.id] = { tasks, provider, unconfigured: !config };
@@ -674,11 +693,11 @@ export default class ProjectBoard extends View {
     setShared(SPAWN_KEY, { ...(shared(SPAWN_KEY) ?? {}), [this.space]: { x: Math.round(x), y: Math.round(y) } });
   }
 
-  agentsByTask() {
+  // `here`: the space whose tasks they are (the board's, the active space; agentsForTask's, any).
+  agentsByTask(here = spaces().find((s) => s.active)?.id) {
     const branch = Object.fromEntries(spaces().map((s) => [s.id, s.branch ?? ""]));
     const out = {};
     const attached = shared(ATTACHED) ?? {};
-    const here = spaces().find((s) => s.active)?.id; // the board shows the active space's project
     const allPanes = panes(); // once: render runs every pan/zoom frame
     const terminalOf = Object.fromEntries(allPanes.map((p) => [p.pane, p.terminal]));
     // Archived (as the agents list does it): the agent's tab is settled.

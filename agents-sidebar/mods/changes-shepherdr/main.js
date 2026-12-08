@@ -791,7 +791,7 @@ class Changes {
         .w(open ? Math.max(28, colW - pad - right) : 28).transition("width", { duration: 160, easing: "ease-out" })
         .overflow_hidden().px(7).gap(6).items_center().rounded(7).border_1()
         .border_color(open ? t.accent : "#00000000").when(open, (el) => el.bg(t.chrome).cursor_text())
-        .when(!open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Filter files (⌘K)"))
+        .when(!open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Filter files (⌘F)"))
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.find(cx); })
         .on_key_down((e, cx) => { if (e.key === "escape") { this.input?.blur(); cx.stop_propagation(); } })
         .child(svg(CHROME("search")).size(13).flex_none().text_color(this.query.trim() && !open ? t.accent : open ? t.muted : t.foreground))
@@ -1544,7 +1544,7 @@ function revealComment(tab, c) {
   actionHit, cardAction, updateComment, replyComment, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, formHit, lineSpan,
   resolvedToggle, submitComment, reanchor, // the Files tab's comments (files.js)
   badge: (ctx) => { trackTurn(ctx); return null; },
-  // The panel's key commands: "find" (⌘K) shows this tab with the keyboard in its search box.
+  // The panel's key commands: "find" (⌘F) shows this tab with the keyboard in its search box.
   command: (name, ctx) => {
     if (name !== "find") return false;
     if (!(ctx.state.view instanceof Changes)) ctx.state.view = new Changes(ctx.tab, (ctx.state.sizes ??= {}), ctx.prefs);

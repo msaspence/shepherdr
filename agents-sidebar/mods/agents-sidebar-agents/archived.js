@@ -169,22 +169,27 @@ function pick(view, e, cx) {
   });
 }
 
-// As Cmd-Z: the chat as a tab in this space, from its saved session; then off the list.
+// As Cmd-Z: the chat as a tab in `spaceId` (default: the active space), from its saved session; then off the list.
+async function restoreArchived(e, spaceId) {
+  await stopPreviews();
+  const space = spaces().find((s) => s.id === spaceId) ?? spaces().find((s) => s.active);
+  run("tab.new", {
+    name: e.name ?? undefined, space: space?.id, mod: "shepherdr-chat",
+    props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: e.provider, ...(e.cwd ? { cwd: e.cwd } : {}), session: e.session },
+  });
+  await forgetArchived(e.session);
+}
+// agents-sidebar-search's, which restores into the space it was archived from (mods can't import each other).
+globalThis.agentsSidebar = { ...globalThis.agentsSidebar, restoreArchived };
+
 function restore(view, e) {
   if (view.restoring) return;
   view.restoring = true;
-  const pv = view.preview;
   (async () => {
     try {
-      await stopPreviews();
-      const space = spaces().find((s) => s.active);
-      run("tab.new", {
-        name: e.name ?? undefined, space: space?.id, mod: "shepherdr-chat",
-        props: { chat: `c-${Math.random().toString(16).slice(2, 10)}`, provider: e.provider, ...(e.cwd ? { cwd: e.cwd } : {}), session: e.session },
-      });
+      await restoreArchived(e);
       view.sel = null;
       view.preview = null;
-      await forgetArchived(e.session);
     } catch (err) {
       notify({ title: "Couldn't restore it", body: String(err?.message ?? err), level: "error" });
     } finally {
