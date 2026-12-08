@@ -258,7 +258,7 @@ export class Composer {
 
   // What the text asks for: "/cmd" alone (every command), "/name" being
   // typed anywhere else (skills only: the rest need the whole message), or
-  // "@query" at the end.
+  // "@query" or "#task" at the end.
   wanted() {
     const v = this.value;
     const inPill = (at) => this.tokens().some((t) => t.range.start <= at && t.range.end > at);
@@ -272,6 +272,8 @@ export class Composer {
     }
     const at = /(^|\s)@([^\s@]*)$/.exec(v);
     if (at) return { kind: "files", query: at[2] };
+    const hash = /(^|\s)#([^\s#]*)$/.exec(v);
+    if (hash) return { kind: "tasks", query: hash[2] };
     return null;
   }
 

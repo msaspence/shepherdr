@@ -99,9 +99,10 @@ function mix(a, b, amount) {
 // The side panel's page, its own view so the board's renders (one a frame while panning) don't rebuild it: the
 // whole task page each frame made panning jerky. Nothing else re-renders it, so once a second it checks whether
 // its task or draft changed, or is due a refetch (sideSig).
-// A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the task ID and
-// title (the ID is what the implement-notion-task skill picks up) in its composer from the start but not sent, so
-// the model and other settings can be changed first. `open`: a chat already open for the task with nothing sent,
+// A Claude chat tab (shepherdr-chat) named after the task, so its agent shows on this card, with the task attached
+// to its composer from the start (shepherdr-chat's task attachment: a card in the feed, sent as the task ID and
+// title, the ID being what the implement-notion-task skill picks up) but not sent, so the model and other settings
+// can be changed first. `open`: a chat already open for the task with nothing sent,
 // gone back to rather than a second one.
 function startAgent(task, open) {
   if (open && panes().some((p) => p.pane === open)) return run("pane.focus", { pane: open });
@@ -114,7 +115,8 @@ function startAgent(task, open) {
     space: space?.id,
     mod: "shepherdr-chat",
     // The space's folder: shared "space.dirs" (its menu's Folder…), else where it was made.
-    props: { chat, provider: "claude", task: task.key, text: name, branch, agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
+    props: { chat, provider: "claude", task: task.key, branch,
+      attach: [{ id: `task:${task.key}`, kind: "task", label: name, url: task.url || null, prompt: name }], agentArgs: implementArgs(task), ...(space ? { cwd: shared("space.dirs")?.[space.id] || space.folder } : {}) },
   }));
 }
 

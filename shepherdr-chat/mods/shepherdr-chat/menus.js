@@ -80,6 +80,11 @@ export function menuView(menu, t, o) {
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(it.description ?? ""))
         .when(Boolean(key), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(key)))
         .when(Boolean(SOURCE[it.source]), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(SOURCE[it.source])));
+    } else if (menu.kind === "tasks") {
+      row = row.child(icon("list-checks", 12).text_color(t.dim))
+        .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(it.key))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(it.title ?? ""))
+        .when(Boolean(it.status?.name), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(it.status.name)));
     } else {
       const slash = it.lastIndexOf("/");
       row = row.child(icon("file-text", 12).text_color(t.dim))
@@ -90,8 +95,8 @@ export function menuView(menu, t, o) {
   });
   const more = menu.items.length > ROWS ? ` · ${start + 1}–${start + list.length} of ${menu.items.length}` : "";
   const footer = h_flex().px(10).pt(4).gap(10).text_size(10.5).text_color(t.dim)
-    .child(div().flex_1().child(`${plural(menu.items.length, menu.kind === "files" ? "file" : menu.skillsOnly ? "skill" : "command")}${more}`))
-    .child("↑↓ choose · Enter " + (menu.kind === "slash" && !menu.skillsOnly ? "run" : "insert") + (menu.skillsOnly ? "" : " · Tab complete") + " · Esc close");
+    .child(div().flex_1().child(`${plural(menu.items.length, menu.kind === "files" ? "file" : menu.kind === "tasks" ? "task" : menu.skillsOnly ? "skill" : "command")}${more}`))
+    .child("↑↓ choose · Enter " + (menu.kind === "slash" && !menu.skillsOnly ? "run" : menu.kind === "tasks" ? "attach" : "insert") + (menu.skillsOnly || menu.kind === "tasks" ? "" : " · Tab complete") + " · Esc close");
   return card(t, { id: "menu-card", onWheel: (dy, cx) => o.onWheel(dy, cx), onOutside: o.onOutside })
     .child(v_flex().gap(1).children(rows)).child(footer);
 }

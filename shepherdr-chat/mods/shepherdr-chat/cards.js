@@ -141,7 +141,9 @@ function user(it, c) {
   const att = splitAttachments(raw);
   const text = att.text;
   // A click opens one in place: what the agent got, with a link to its source (the check, or the comment's line).
-  const atts = [...att.fixes, ...att.comments];
+  // Board tasks are cards of their own above the bubble (taskCard); the rest chips in it.
+  const all = [...att.fixes, ...att.comments];
+  const tasks = all.filter((a) => a.kind === "task"), atts = all.filter((a) => a.kind !== "task");
   const chips = attachmentList(it, atts, c);
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
@@ -159,18 +161,38 @@ function user(it, c) {
   // else under them (as the bubble's own rows: a nested column sizes the text too narrow).
   const pills = () => h_flex().gap(6).flex_wrap().items_center().children(skills.map((s, i) => skillPill(it, s, i, c)));
   let content;
-  if (!skills.length) content = text || !atts.length ? [body("")] : [];
+  if (!skills.length) content = text || (!atts.length && !tasks.length) ? [body("")] : [];
   else if (!text) content = [pills(), ...skillBody];
   // One pill sits beside a short line; several wrap as a row of their own (beside the text, it can't size itself).
   else if (skills.length === 1 && !text.includes("\n") && text.length <= 80) content = [h_flex().gap(8).items_center().child(skillPill(it, skills[0], 0, c)).child(body("-i").flex_1().min_w(0)), ...skillBody];
   else content = [pills(), ...skillBody, body("-s")];
+  const bubble = content.length > 0 || atts.length > 0 || tags.length > 0 || Boolean(it.imagePaths?.length);
   return hoverable(v_flex().gap(SPACE.slotGap).items_end(), it, c)
-    .child(v_flex().max_w("85%").gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.raised)
+    .children(tasks.map((a, i) => taskCard(`task-card-${it.id}-${i}`, a, c)))
+    .when(bubble, (e) => e.child(v_flex().max_w("85%").gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.raised)
       .when(tags.length > 0, (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
       .children(content)
       .when(atts.length > 0, (e) => e.child(chips))
-      .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean)))
+      .children([images(it.imagePaths, it.imageSizes, it.id, c)].filter(Boolean))))
     .child(actions(it, null, c, { align: "end", text: typedText(it, raw) }));
+}
+
+// A project board task sent with a message: its ID, title and (from the board, when it's loaded) status. A click
+// shows it in the panel's Task tab when it's this agent's task, else opens it in Notion (main.js revealAttachment).
+function taskCard(id, a, c) {
+  const t = c.t;
+  const key = /^\S+/.exec(a.label)?.[0] ?? a.label, title = a.label.slice(key.length).trim();
+  const live = Object.values(globalThis.projectBoardKept?.spaces ?? {}).flatMap((s) => s.tasks ?? []).find((x) => x.key === key);
+  const status = live?.status?.name;
+  return h_flex().id(id).w("85%").h(40).px(12).gap(10).items_center().rounded(10).border_1().border_color(t.border).bg(t.surface)
+    .cursor_pointer().map((h) => hov(h, id, (s) => s.bg(t.hover))).tooltip(a.url ?? a.label)
+    .on_click((_e, cx) => (c.revealAttachment ? c.revealAttachment(a, cx) : a.url && cx.open_url(a.url)))
+    .child(h_flex().flex_none().w(24).h(24).items_center().justify_center().rounded(6).bg(alpha(t.accent, 0.14)).text_color(t.accent)
+      .child(icon("list-checks", 13)))
+    .child(div().flex_none().font_medium().text_size(13).text_color(t.foreground).child(key))
+    .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(live?.title ?? title))
+    .when(Boolean(status), (e) => e.child(div().flex_none().text_size(11.5).text_color(t.dim).child(status)))
+    .child(div().flex_none().text_color(t.dim).child(icon("panel-right", 12)));
 }
 
 // Local edit: "[PR <url> merged into main]" as a card: the merge icon, "#1027 merged into main", the repo;
@@ -221,7 +243,7 @@ function attachmentBody(it, a, i, c) {
   const gh = fix && a.url && /^https:\/\/github\.com\//.test(a.url);
   const label = a.kind === "instructions" ? null
     : a.kind === "pr-comment" ? a.url && "View the comment on GitHub"
-    : a.kind === "task-comment" ? a.url && "View the task in Notion"
+    : a.kind === "task-comment" || a.kind === "task" ? a.url && "View the task in Notion"
     : fix ? (a.url && (gh ? "View the check on GitHub" : "View the check's details")) : "Show in Changes";
   const go = fix ? (a.url && ((_e, cx) => cx.open_url(a.url))) : c.revealComment && ((_e, cx) => c.revealComment(a, cx));
   // A fix prompt is plain lines (github-pr's fixPrompt): each its own paragraph, as markdown would join them.

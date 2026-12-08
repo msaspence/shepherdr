@@ -45,7 +45,7 @@ import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
 import { branchChip, emptyState, footerControls, footerTier, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
-import { COMMENTS, Composer, FILE_COMMENTS, withComments } from "./composer.js";
+import { COMMENTS, Composer, FILE_COMMENTS, rank, withComments } from "./composer.js";
 const PR_LOCAL = "agents-sidebar.pr-local"; // github-pr's local threads on PR comments: thread id -> { …, replies }
 const TASK_LOCAL = "project-board.task-local"; // project-board's local comments on a task's lines: id -> { task, text, replies }
 const BOOKLET_LOCAL = "build-booklet.local"; // build-booklet's comments on a booklet's parts: id -> { file, where, text, replies }
@@ -56,7 +56,7 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, RowView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
-import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, splitReplies, tildePath, typedText, unwrapHc } from "./util.js";
+import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, darken, homeRel, icon, message, monoFont, plural, relTime, scrollHover, spansText, skillsOf, uiScale, spinner, splitAttachments, splitReplies, taskAttachment, tildePath, typedText, unwrapHc } from "./util.js";
 
 const COL_MAX = 800;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
@@ -297,7 +297,9 @@ export default class HerdrChat extends View {
       skills: () => this.commandList().filter((c) => c.source === "skill").map((c) => ({ command: c.name, name: c.name.replace(/^skill:/, "") })),
     });
     // Typed in but not sent (project-board's startAgent). Its draft is the task's (draftKey), not the folder's.
-    this.seeded = Boolean(p.text);
+    this.seeded = Boolean(p.text || p.attach?.length);
+    // Attachments it starts with, queued but not sent (project-board's startAgent: the task as a card).
+    this.seedAttach = p.attach ?? [];
     this.task = p.task ?? null;
     // Local edit: a board-free discovery agent (agents-sidebar-agents' New discovery agent): its spec file. Its stage,
     // from discovery.sh status (<spec>.status), drives the Discovery Mode box, as a task's draft-status does.
@@ -479,7 +481,9 @@ export default class HerdrChat extends View {
     const first = this.store.items.find((it) => it.kind === "user" && (it.text?.trim() || skillsOf(it).length))
       ?? this.pendingSends.find((it) => it.text?.trim());
     if (first) {
-      const line = (first.text.trim() ? first.text : typedText(first)).replace(/<hc [^>]*>|<\/hc>/g, "").trim().split("\n")[0].replace(/\s+/g, " ");
+      const att = splitAttachments(first.text);
+      const own = att.text.trim() || [...att.fixes, ...att.comments][0]?.label || "";
+      const line = (own.trim() ? own : typedText(first)).replace(/<hc [^>]*>|<\/hc>/g, "").trim().split("\n")[0].replace(/\s+/g, " ");
       return line.length > 120 ? line.slice(0, 119).trimEnd() + "…" : line;
     }
     return "New chat";
@@ -614,7 +618,13 @@ export default class HerdrChat extends View {
     if (!a.prompt) return reg["changes-shepherdr"]?.revealComment?.(me?.tab, a);
     // The panel's agent: the tab's terminal pane (the chat's own pane has none).
     const term = me && panes().find((p) => p.tab === me.tab && p.terminal)?.terminal;
-    const tab = a.kind === "task-comment" ? "project-board" : a.kind === "booklet-comment" ? "build-booklet" : null;
+    // A task card: the panel's Task tab shows only this agent's own task; another opens in Notion.
+    if (a.kind === "task") {
+      const key = /^\S+/.exec(a.label)?.[0];
+      const mine = this.task ?? /^[A-Z][A-Z0-9]*-\d+\b/.exec(this.displayName())?.[0];
+      if (key !== mine || !term || !reg["project-board"]) return a.url && cx.open_url(a.url);
+    }
+    const tab = a.kind === "task-comment" || a.kind === "task" ? "project-board" : a.kind === "booklet-comment" ? "build-booklet" : null;
     if (tab && term && reg[tab]) {
       setShared("agents-sidebar.changes-goto", { agent: term, tab, at: Date.now() });
       return globalThis.contextPanelShow?.(me.tab);
@@ -760,7 +770,10 @@ export default class HerdrChat extends View {
     this.log(`to the front: task ${this.task} hold ${this.conn.hold} launching ${Boolean(this.launching)} text ${JSON.stringify(this.composer.value)} chips ${this.composer.chips.length}`);
     // A task's held chat emptied and opened again (the project board's avatar): back to the task's ID and title.
     // Nothing sent yet, held or not: a host can start before the first message (a request launch can't answer offline).
-    if (this.task && !this.sentAny() && !this.composer.value.trim() && !this.composer.chips.length) this.composer.set(this.seedText);
+    if (this.task && !this.sentAny() && !this.composer.value.trim() && !this.composer.chips.length) {
+      this.composer.set(this.seedText);
+      if (!this.comments().length) this.seedAttached = false;
+    }
     this.refocus(cx);
     return true;
   }
@@ -782,6 +795,15 @@ export default class HerdrChat extends View {
     }
     // A task's ID and title, put in the composer by every open (the tab's props keep them): once the chat turns out
     // to be sent (reopened, restarted, reloaded), gone for good unless it's been edited.
+    // Its starting attachments, queued once it has a queue (its pane), and again as above, until it's sent.
+    if (this.seedAttach.length && !this.seedAttached && this.queueKey()) {
+      this.seedAttached = true;
+      if (!this.sentAny()) {
+        const have = new Set(this.comments().map((q) => q.id));
+        const add = this.seedAttach.filter((a) => !have.has(a.id));
+        if (add.length) { this.setComments([...this.comments(), ...add]); cx.notify(); }
+      }
+    }
     if (this.seedText && this.sentAny()) {
       if (this.composer.value === this.seedText) this.composer.clear();
       this.seedText = "";
@@ -1525,6 +1547,16 @@ export default class HerdrChat extends View {
       this.composer.menu = items.length ? { kind: "slash", query: w.query, items, sel, start: w.start, skillsOnly: Boolean(w.skillsOnly) } : null;
       return;
     }
+    // # picks a project board task (the board's, as it last loaded them) to attach.
+    if (w.kind === "tasks") {
+      const seen = new Set(), all = Object.values(globalThis.projectBoardKept?.spaces ?? {}).flatMap((s) => s.tasks ?? [])
+        .filter((x) => !x.draft && x.key && !seen.has(x.key) && seen.add(x.key));
+      const items = all.map((x) => ({ x, r: rank(`${x.key} ${x.title}`, w.query) })).filter((e) => e.r > 0)
+        .sort((a, b) => b.r - a.r).slice(0, 50).map((e) => e.x);
+      const sel = prev?.kind === "tasks" && prev.query === w.query ? Math.min(prev.sel, Math.max(0, items.length - 1)) : 0;
+      this.composer.menu = items.length ? { kind: "tasks", query: w.query, items, sel } : null;
+      return;
+    }
     if (prev?.kind === "files" && prev.query === w.query) return;
     const menu = { kind: "files", query: w.query, items: prev?.kind === "files" ? prev.items : [], sel: 0, loading: true };
     this.composer.menu = menu;
@@ -1561,6 +1593,11 @@ export default class HerdrChat extends View {
     if (!it) return;
     if (m.kind === "files") {
       this.composer.insertFile(it);
+    } else if (m.kind === "tasks") {
+      this.composer.set(this.composer.value.replace(/(^|\s)#[^\s#]*$/, "$1"));
+      this.composer.menu = null;
+      const a = taskAttachment(it);
+      if (!this.comments().some((q) => q.id === a.id)) this.setComments([...this.comments(), a]);
     } else if (it.source === "skill") { // a pill; the person goes on typing
       this.composer.insertSkill({ command: it.name, name: it.name.replace(/^skill:/, "") });
     } else if (complete || /^</.test(it.args ?? "")) { // required args: complete, let the person type them
