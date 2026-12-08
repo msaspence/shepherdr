@@ -265,6 +265,17 @@ function collapsedCard(t, c, { w, ml, bar }) {
     .child(svg(ICON("chevrons-up-down")).size(12).flex_none().text_color(t.dim))));
 }
 
+// A PR review thread (github-pr's) as a comment, for collapsed, collapsedCard and cardAction.
+export const threadComment = (th) => ({ id: `gh:${th.id}`, start: th.start ?? th.line, end: th.line, old: th.side === "LEFT",
+  resolved: th.resolved, text: th.comments[0]?.snippet ?? "", replies: th.comments.slice(1) });
+// A PR thread's list rows (github-pr's threadListItems): resolved, it collapses as a resolved comment does: one line
+// (a click opens it) while collapsed, and a click on its header collapses it again.
+export function prThreadItems(gh, store, pr, th, opts) {
+  const c = threadComment(th), toggle = (cx) => { cardAction(null, c, "toggle"); cx.notify(); };
+  if (collapsed(c)) return [{ key: `g${th.id}`, el: (t) => collapsedCard(t, c, { w: opts.w, ml: opts.ml ?? 0, bar: false }), click: toggle }];
+  return gh.threadListItems(store, pr, th, { ...opts, onHead: th.resolved ? toggle : null });
+}
+
 // Which of a card's actions `x` is on: "edit", "remove" (its header's right end), "reply", "resolve" (its bottom right),
 // "toggle" (a resolved one: collapsed, anywhere; open, its header) or null. `y` (from the row's top, when the view
 // knows it) must be on that row of buttons too; `h`: the row's measured height. Without `y`, a click on an open
@@ -301,8 +312,9 @@ export function updateComment(abs, id, text) {
 }
 
 // The views' header switch: "Expand resolved (n)" / "Collapse resolved" (showResolved), or null when the file has none resolved.
-export function resolvedToggle(t, abs, id) {
-  const n = fileComments(abs).filter((c) => c.resolved).length;
+// `more`: the file's resolved PR threads.
+export function resolvedToggle(t, abs, id, more = 0) {
+  const n = fileComments(abs).filter((c) => c.resolved).length + more;
   if (!n) return null;
   return div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(6).cursor_pointer().text_size(11.5).text_color(t.muted)
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -318,10 +330,15 @@ export function checkComments() {
     || formHit(400 - 22 - btnW("Save") - GAP - 4, 400, "Save") !== "cancel" || formHit(400 - 22 - 4, 400, "Save") !== "send"
     || formHit(400 - 22 - 4, 400, "Reply") !== "send" || formHit(400 - 22 - btnW("Reply") - BTN_ICON - BTN_ICON_GAP - GAP - 4, 400, "Reply") !== "cancel")
     throw new Error("formHit");
-  if (actionHit({ sent: true }, 400 - 30, 400) !== "resolve" || actionHit({ sent: true }, 100, 400) || actionHit({}, 400 - 30, 400) !== "remove"
-    || actionHit({}, 400 - 22 - 24 - 4 - 10, 400) !== "edit" || actionHit({}, 400 - 22 - 26, 400)
-    || actionHit({ sent: true }, 290, 400) !== "reply" || actionHit({ sent: true, resolved: true }, 290, 400) !== "toggle"
+  if (actionHit({ sent: true, text: "x" }, 400 - 30, 400) !== "resolve" || actionHit({ sent: true, text: "x" }, 100, 400) || actionHit({ text: "x" }, 400 - 30, 400) !== "remove"
+    || actionHit({ text: "x" }, 400 - 22 - 24 - 4 - 10, 400) !== "edit" || actionHit({ text: "x" }, 400 - 22 - 26, 400)
+    || actionHit({ sent: true, text: "x" }, 290, 400) !== "reply" || actionHit({ sent: true, resolved: true, text: "x" }, 290, 400) !== "toggle"
     || actionHit({ sent: true, text: "x" }, 400 - 30, 400, 20) || actionHit({ sent: true, text: "x" }, 400 - 30, 400, cardHeight({ sent: true, text: "x" }, 400) - 25) !== "resolve"
     || actionHit({ text: "x" }, 400 - 30, 400, 20) !== "remove") throw new Error("actionHit");
   if (textLines("a\nb", 400) !== 2 || textLines("x".repeat(200), 400) < 3) throw new Error("textLines");
+  // A resolved PR thread: one collapsed row while the switch is off (else github-pr's rows, its header collapsing it).
+  const gh = { threadListItems: (_s, _p, _th, o) => [{ key: "x", onHead: o.onHead }] };
+  const th = (resolved) => ({ id: "chk", resolved, line: 3, comments: [{ snippet: "a" }, { snippet: "b" }] });
+  const [r] = prThreadItems(gh, {}, {}, th(true), { w: 400 }), [u] = prThreadItems(gh, {}, {}, th(false), { w: 400 });
+  if (r.key !== (showResolved() ? "x" : "gchk") || (r.key === "x" && !r.onHead) || u.key !== "x" || u.onHead) throw new Error("prThreadItems");
 }

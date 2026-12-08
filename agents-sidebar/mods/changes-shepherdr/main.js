@@ -14,7 +14,7 @@ import { View, div, list, svg } from "gpui-kit";
 import { h_flex, v_flex, h_resizable, v_resizable, resizable_panel, Input, InputState, Popover, Scrollbar, TextView, v_virtual_list, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { langOf, markChanges, tokenize } from "./syntax.js";
 import { actionHit, cardAction, updateComment, checkComments, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, reanchor, reanchorUnder,
-  formHeights, formHit, formTextProbe, lineSpan, replyComment, resolvedToggle, showResolved, submitComment, toggleShowResolved } from "./comments.js";
+  formHeights, formHit, formTextProbe, lineSpan, prThreadItems, replyComment, resolvedToggle, showResolved, submitComment, threadComment, toggleShowResolved } from "./comments.js";
 import { checking, exec, home, panes, settings, setShared, shared, spaces, theme } from "herdr";
 
 const MOD = "changes-shepherdr";
@@ -838,16 +838,17 @@ class Changes {
   // Each as [{ path, c: { id, start, end, old, text, resolved, who } }]; `who`: a thread's author.
   navComments() {
     if (!this.root) return [];
-    const gh = globalThis.contextPanel?.["github-pr"], agent = this.agent();
-    const prUrl = this.options.find((o) => o.id === this.scope)?.pr?.url;
     const all = showResolved();
     return this.listRows().filter((r) => r.file).flatMap(({ file: { path } }) => [
       ...fileComments(`${this.root}/${path}`, { shown: true }),
-      ...((agent && gh?.threadsOn?.(agent.cwd, agent.branch, agent.terminal, path, prUrl)) || [])
-        .filter(({ th }) => all || !th.resolved)
-        .map(({ th }) => ({ id: `gh:${th.id}`, start: th.start ?? th.line, end: th.line, old: th.side === "LEFT", resolved: th.resolved,
-          text: th.comments[0]?.snippet ?? "", who: th.comments[0]?.login })),
+      ...this.prThreads(path).filter(({ th }) => all || !th.resolved).map(({ th }) => ({ ...threadComment(th), who: th.comments[0]?.login })),
     ].map((c) => ({ path, c })).sort((a, b) => (a.c.end ?? -1) - (b.c.end ?? -1)));
+  }
+
+  // The PR's review threads on a file, [{ pr, th }] (github-pr's): a PR scope's, else the agent's branch PRs'.
+  prThreads(path) {
+    const gh = globalThis.contextPanel?.["github-pr"], agent = this.agent();
+    return (agent && gh?.threadsOn?.(agent.cwd, agent.branch, agent.terminal, path, this.options.find((o) => o.id === this.scope)?.pr?.url)) || [];
   }
 
   // The next (dir 1) or previous (-1) comment's file, at its last line; from the one last jumped to, else the ends.
@@ -934,7 +935,7 @@ class Changes {
       .child(div().flex_1().min_w(0).truncate().text_size(12).child(file?.path ?? ""))
       .when(Boolean(file?.add), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
       .when(Boolean(file?.del), (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
-      .children([file && this.root ? resolvedToggle(t, `${this.root}/${file.path}`, "changes-resolved") : null].filter(Boolean))
+      .children([file && this.root ? resolvedToggle(t, `${this.root}/${file.path}`, "changes-resolved", this.prThreads(file.path).filter(({ th }) => th.resolved).length) : null].filter(Boolean))
       // A comment on the whole file, not its lines: the form opens above the diff.
       .when(Boolean(file && this.root), (el) => el.child(div().id("changes-file-comment").size(24).flex_none().flex().items_center()
         .justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Comment on this file")
@@ -1142,8 +1143,7 @@ class Changes {
     // text laying out later changes a height. With every height known the diff is one virtual list whatever it holds,
     // so hover, dragging and jumps to a line work with threads too.
     const gh = globalThis.contextPanel?.["github-pr"], agent = this.agent();
-    const scopePr = this.options.find((o) => o.id === this.scope)?.pr;
-    const found = (agent && gh?.threadsOn?.(agent.cwd, agent.branch, agent.terminal, file.path, scopePr?.url)) || [];
+    const found = this.prThreads(file.path);
     const store = (this.replies ??= {});
     // A PR thread's rows carry the blue comment bar too (as comments.js's rows do): the bar's 5px come off the card's
     // width, and off the x its clicks are placed by.
@@ -1155,7 +1155,7 @@ class Changes {
     const extraH = (key) => (key === "form" ? fh.top : key === "form-btns" ? fh.buttons : undefined);
     const seq = found.length ? threadItems(rows, found) : rows.map((row, i) => ({ row, i }));
     const extraItem = (key) => ({ key, el: () => extra(key), click: (cx, _x, y) => extraClick(key, cx, y), h: extraH(key) });
-    const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? gh.threadListItems(store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
+    const items = [...after(-1).map(extraItem), ...seq.flatMap((it) => (it.th ? prThreadItems(gh, store, it.pr, it.th, { w: W - 5, ml, agent: agent?.terminal }).map(barred)
       : [{ key: String(it.i), i: it.i, mk: mdKey(rows[it.i]), el: () => mdRow(rows[it.i], it.i, null, "changes-md-measure"),
         click: rows[it.i].gap && ((cx, x) => this.expandAt(rows[it.i].gap, x, cx)) }, ...after(it.i).map(extraItem)]))];
     // Measured heights, by key, for this width (a new width measures again). Until a row is measured at the new width
@@ -1542,7 +1542,7 @@ function revealComment(tab, c) {
   fill: true,
   langOf, tokenize, // the Files tab's (files.js) syntax colors for a file with PR comments
   actionHit, cardAction, updateComment, replyComment, commentCard, commentDraft, commentForm, commentFormButtons, fileComments, formHit, lineSpan,
-  resolvedToggle, submitComment, reanchor, // the Files tab's comments (files.js)
+  resolvedToggle, submitComment, reanchor, prThreadItems, // the Files tab's comments (files.js)
   badge: (ctx) => { trackTurn(ctx); return null; },
   // The panel's key commands: "find" (⌘F) shows this tab with the keyboard in its search box.
   command: (name, ctx) => {

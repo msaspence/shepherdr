@@ -530,8 +530,9 @@ function replyHeight(r, w) {
   const lines = (r.draft.value() || "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 6.8) / room)), 0);
   return Math.min(8, Math.max(2, lines)) * REPLY_LINE + 12 + 2; // its py(6) and border
 }
-// agent: the agent's terminal, for Fix.
-export function threadListItems(store, pr, th, { w = 640, ml = 0, agent = null } = {}) {
+// agent: the agent's terminal, for Fix. onHead: called on a click on the first comment's header, off its time (an
+// open resolved thread collapses).
+export function threadListItems(store, pr, th, { w = 640, ml = 0, agent = null, onHead = null } = {}) {
   const r = store[th.id], ui = settings().ui_font ?? "Geist";
   // One slice of the card: top (rounded, open below), middle, or bottom (rounded, open above).
   const slice = (t, part, inner) => div().w_full().child(div().ml(ml).w(w).px(CARD_PAD).font_family(ui).text_size(12.5)
@@ -544,7 +545,10 @@ export function threadListItems(store, pr, th, { w = 640, ml = 0, agent = null }
   const items = th.comments.map((c, i) => ({ key: `t${th.id}-${c.id}`,
     // `at`: where the pointer is in this row ({ x, y }), when the list says (rows can't hover by themselves).
     el: (t, at) => slice(t, i ? "mid" : "top", div().when(i > 0, (e) => e.pt(10)).child(commentRow(t, c, Boolean(at && agoAt(c, at.x, at.y, i ? 10 : 15))))),
-    click: (cx, x, y) => { if (agoAt(c, x, y, i ? 10 : 15)) cx.open_url(c.url); } }));
+    click: (cx, x, y) => {
+      if (agoAt(c, x, y, i ? 10 : 15)) cx.open_url(c.url);
+      else if (!i && onHead && y != null && y >= 13 && y <= 15 + HEAD_H + 2) onHead(cx);
+    } }));
   // The local thread's replies, after GitHub's comments (drawn only: list rows take no handlers).
   for (const lr of localReplies(th)) items.push({ key: `l${th.id}-${lr.key}`, el: (t) => slice(t, "mid", div().pt(10).child(localRow(t, lr, `card-local-${lr.key}`))) });
   // The buttons, left to right, each [icon, label, onClick (null: dimmed), chat-styled].

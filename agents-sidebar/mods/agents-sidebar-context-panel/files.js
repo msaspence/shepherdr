@@ -147,7 +147,7 @@ export default class FilesWithComments extends Files {
       else if (hit === "cancel") this.endPick(cx);
     };
     const items = this.items(this.code.value(), found).flatMap((it) => {
-      if (it.th) return gh ? gh.threadListItems(store, it.pr, it.th, { w: W, agent: this.agent()?.terminal }) : [];
+      if (it.th) return gh ? ch.prThreadItems(gh, store, it.pr, it.th, { w: W, agent: this.agent()?.terminal }) : [];
       // A reply's form closes its comment's card (comments.js `joined`), right under it.
       const joined = Boolean(pk && this.replying);
       const after = shown.filter((c) => !c.old && c.end === it.n && !(pk && c.id === this.editing)).map((c) => ({ key: `c${c.id}`, id: c.id,
@@ -172,7 +172,7 @@ export default class FilesWithComments extends Files {
         .when(Boolean(kind), (e) => e.text_color(SYNTAX(t)[kind])).child(s)));
     const id = `files-lines-${this.file}`;
     const inPick = (n) => Boolean(pk) && n >= Math.min(pk.a, pk.b) && n <= Math.max(pk.a, pk.b);
-    const toggle = ch?.resolvedToggle?.(t, abs, "files-resolved");
+    const toggle = ch?.resolvedToggle?.(t, abs, "files-resolved", found.filter(({ th }) => th.resolved).length);
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←"))
