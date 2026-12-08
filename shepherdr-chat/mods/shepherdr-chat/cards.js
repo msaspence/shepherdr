@@ -149,7 +149,6 @@ function user(it, c) {
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
   else if (it.source === "extension") tags.push(div().child("from an extension"));
-  else if (it.source === "queued") tags.push(div().child("queued"));
   if (it.images) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
   // The actions sit under the bubble, right-aligned (space.js counts the row as its slot).
   const b = SPACE.bubble;
