@@ -120,8 +120,12 @@ function unsentChat() {
   return panes().find((p) => p.mod === "shepherdr-chat" && unsent[p.pane] && !unsent[p.pane].discovery && space?.tabs.some((t) => t.id === p.tab));
 }
 // Whether a tab holds an unsent chat: New agent's selected state, however it was opened (a space can have several).
-const unsentTab = (tab) => Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "shepherdr-chat"
-  && (shared("chat.unsent")?.[p.pane] || shared(NEW_CHAT)?.pane === p.pane));
+// With `discovery`, an unsent board-free discovery chat instead: New discovery agent's.
+const unsentTab = (tab, discovery = false) => Boolean(tab) && panes().some((p) => {
+  if (p.tab !== tab || p.mod !== "shepherdr-chat") return false;
+  const u = shared("chat.unsent")?.[p.pane];
+  return u ? Boolean(u.discovery) === discovery : !discovery && shared(NEW_CHAT)?.pane === p.pane;
+});
 
 // New agent's row, as stepping onto it: the space's unsent chat, else start one.
 function toNewAgent() {
@@ -564,7 +568,7 @@ export default class SideAgents extends Agents {
   // agent (with shepherdr-chat installed: a board-free one is its chat).
   extraRows(t, collapsed) {
     return [this.navRow(t, collapsed, "new-agent", "plus", "New agent", unsentTab(focused()?.tab), () => newAgent()).mt(4),
-      ...(boardItem() || hasMod("shepherdr-chat") ? [this.navRow(t, collapsed, "new-discovery", "mods/agents-sidebar-agents/compass.svg", "New discovery agent", false, newDiscovery)] : [])];
+      ...(boardItem() || hasMod("shepherdr-chat") ? [this.navRow(t, collapsed, "new-discovery", "mods/agents-sidebar-agents/compass.svg", "New discovery agent", unsentTab(focused()?.tab, true), newDiscovery)] : [])];
   }
 
   // Archived agents (its tab: archived.js), held at the bottom of the list's box whatever its scroll.
