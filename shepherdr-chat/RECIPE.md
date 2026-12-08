@@ -39,7 +39,9 @@ Marked `Local edit:` in the code.
 - **New chat:** agents start in the space's folder; no upstream release check (its Update
   installs herdr-chat, not the fork).
 - **Host (`host.patch`):** reads `mods/shepherdr-chat/config.json`, longer startup timeouts, plan
-  limits passed to the footer, no cost estimate; `serve --fork-from <session> [--fork-at <message>]` (Claude
+  limits passed to the footer, no cost estimate; a run a plan limit stopped carries on by itself a minute after the
+  limit resets (Claude Code's rejected `rate_limit_event` gives the time; a "from plan limit" message, sent once,
+  called off if a request goes through first or the chat is busy); `serve --fork-from <session> [--fork-at <message>]` (Claude
   Code) and the `/rewind` command; Claude Code runs with file checkpoints on and Artifacts on (`CLAUDE_CODE_ARTIFACT=1`; `-p` leaves the `claude-artifacts` MCP off), and `fork` takes `files` (Claude Code's
   `rewind_files`, a dry run first). Sub-agents (`run`) as Claude Code's Agent tool: an `agent=<type>` label
   (`hc run --label agent=reviewer claude-chat …`) starts Claude Code with `--agent <type>` (`.claude/agents`); a turn
