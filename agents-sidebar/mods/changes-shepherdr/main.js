@@ -1522,6 +1522,7 @@ function goto(terminal, prUrl, path, line, side = null) {
   if (!terminal) return;
   gotos.set(terminal, { scope: `pr:${prUrl}`, path, line, side: side === "LEFT" ? "old" : "new", scroll: VirtualListScrollHandle.new(), xscroll: ScrollHandle.new() });
   setShared(GOTO, { agent: terminal, tab: MOD, at: Date.now() });
+  globalThis.contextPanelShow?.(panes().find((p) => p.terminal === terminal)?.tab); // a chat's button: open a shut panel
 }
 
 // A chat's comment chip clicked (shepherdr-chat): this tab in the chat's panel (opened if it's shut), at the comment's
