@@ -79,7 +79,7 @@ async function newWorktree(cwd, name) {
   const repo = common.stdout.trim().split("/").slice(-2, -1)[0]; // the folder its .git (or a hidden .bare) sits in
   let branch = name || `chat-${randomBytes(4).toString("hex")}`;
   for (let n = 2; name && (await exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd })).code === 0; n++) branch = `${name}-${n}`;
-  const dir = String(settings()?.worktrees?.directory ?? "~/.herdr/worktrees").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
+  const dir = worktreesDir();
   const path = `${dir}/${repo}/${branch}`;
   const r = await exec("git", ["worktree", "add", "-b", branch, path, "HEAD"], { cwd, timeout: 600_000 });
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
@@ -100,11 +100,30 @@ async function checkoutWorktree(cwd, branch) {
   const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
   if (common.code !== 0) throw new Error((common.stderr || common.stdout).trim());
   const repo = common.stdout.trim().split("/").slice(-2, -1)[0];
-  const dir = String(settings()?.worktrees?.directory ?? "~/.herdr/worktrees").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
+  const dir = worktreesDir();
   const path = `${dir}/${repo}/${branch}`;
   const r = await exec("git", ["worktree", "add", ...(local ? [path, branch] : ["--track", "-b", branch, path, `origin/${branch}`])], { cwd, timeout: 600_000 });
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
   return path;
+}
+
+const worktreesDir = () => String(settings()?.worktrees?.directory ?? "~/.herdr/worktrees").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
+
+// Local edit: a worktree newWorktree or checkoutWorktree made (<worktrees>/<repo>/<branch>) and archiving removed, back
+// on its branch (checkoutWorktree: the local one, else origin's). The repo: a space's folder (the chat's own first)
+// whose repo has that name.
+async function restoreWorktree(gone, spaceId) {
+  const dir = worktreesDir();
+  const [repo, ...branch] = gone.startsWith(`${dir}/`) ? gone.slice(dir.length + 1).split("/") : [];
+  if (!branch.length) throw new Error(`${gone} isn't a worktree a chat made, so there's no branch to restore it from.`);
+  const dirs = shared("space.dirs") ?? {};
+  const local = spaces().filter((s) => !s.machine);
+  const folders = new Set([local.find((s) => s.id === spaceId), ...local].filter(Boolean).map((s) => dirs[s.id] || s.folder).filter(Boolean));
+  for (const f of folders) {
+    const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: f }).catch(() => null);
+    if (common?.code === 0 && common.stdout.trim().split("/").slice(-2, -1)[0] === repo) return checkoutWorktree(f, branch.join("/"));
+  }
+  throw new Error(`No space's folder is in the ${repo} repo.`);
 }
 
 // Local edit: /fork's carry-over. Everything uncommitted in `src` (staged, unstaged, deletions and untracked files
@@ -1013,6 +1032,28 @@ export default class HerdrChat extends View {
     else kill();
   }
 
+  // Local edit: the bar's Restore worktree (a chat whose folder is gone): the worktree again, then a new host in it on
+  // the same session in place of the one standing in from the app's folder.
+  restoreWorktree(cx) {
+    const gone = this.conn.gone;
+    if (!gone || this.restoring) return;
+    this.restoring = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.cwd = this.conn.o.cwd = await restoreWorktree(gone, this.spaceId());
+        this.conn.gone = null;
+        const term = this.conn.hostTerminal();
+        if (term) this.replaceHost(term, "worktree", cx);
+        else this.conn.restart();
+      } catch (e) {
+        notify({ title: "Couldn't restore the worktree", body: message(e), level: "error" });
+      }
+      this.restoring = false;
+      cx.notify();
+    });
+  }
+
   // A replacement host is on its way (replaceHost): the old one's bye and welcome are ours.
   replacing() {
     return Boolean(this.healing && !this.healing.restarted);
@@ -1337,9 +1378,10 @@ export default class HerdrChat extends View {
       this.store.snapshot(rec);
       this.loadedAt = Date.now();
       // Local edit: the host's folder wins. After a mod reload this.cwd is the props' folder, not the worktree launch
-      // made; worktreeOf gets back the folder it was made from.
+      // made; worktreeOf gets back the folder it was made from. Not a host in the app's folder: one standing in for a
+      // folder that's gone (connection.js).
       const ran = this.store.state.cwd;
-      if (ran && ran !== this.cwd) {
+      if (ran && ran !== this.cwd && ran !== appHome()) {
         if (this.cwd) this.worktreeOf ??= this.cwd;
         this.cwd = this.conn.o.cwd = ran;
       }
@@ -3295,17 +3337,20 @@ export default class HerdrChat extends View {
     // Its height is in the dump: an open menu must not change it (an overlay, not the flow).
     const trays = [widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean);
     // Local edit: a preview's bar in the composer's place: what it was (preview.title, preview.detail, the model) and Restore.
+    // A chat whose folder is gone (connection.js) gets the same bar, with Restore worktree: no prompt until it's back.
     // In a wrapper: column() sets its own side padding on what it's given, which would replace the box's.
     // px 14: the text is a little taller than the button, so 14 to its sides matches the ~14 above and below it.
-    const bottom = this.preview ? div().id("chat-bottom").w_full().child(h_flex().w_full().mb(8).px(14).py(12).gap(12).items_center()
+    const bar = this.preview ?? (this.conn.gone ? { title: "Its worktree was removed", detail: tildePath(this.conn.gone, home()),
+      label: this.restoring ? "Restoring…" : "Restore worktree", restore: (cx) => this.restoreWorktree(cx) } : null);
+    const bottom = bar ? div().id("chat-bottom").w_full().child(h_flex().w_full().mb(8).px(14).py(12).gap(12).items_center()
       .rounded(14).border_1().border_color(t.input).bg(t.surface)
       .on_size_change((sz) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(13).text_color(t.foreground).child(this.preview.title ?? "Archived"))
+        .child(div().truncate().text_size(13).text_color(t.foreground).child(bar.title ?? "Archived"))
         .child(div().truncate().text_size(11.5).text_color(t.dim)
-          .child([this.preview.detail, s.model?.name ?? s.model?.id].filter(Boolean).join(" · "))))
+          .child([bar.detail, s.model?.name ?? s.model?.id].filter(Boolean).join(" · "))))
       .child(h_flex().id("chat-restore").flex_none().h(30).px(14).rounded(6).items_center().cursor_pointer().bg(t.accent).text_color(t.background)
-        .text_size(13).font_semibold().hover((st) => st.opacity(0.9)).on_click(() => this.preview.restore()).child(this.preview.label ?? "Restore")))
+        .text_size(13).font_semibold().hover((st) => st.opacity(0.9)).on_click((_e, cx) => bar.restore(cx)).child(bar.label ?? "Restore")))
       : v_flex().id("chat-bottom").w_full().gap(8)
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))

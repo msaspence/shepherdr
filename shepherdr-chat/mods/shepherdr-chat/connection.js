@@ -1,4 +1,4 @@
-import { appHome, hc, readTextFile } from "herdr";
+import { appHome, exec, hc, readTextFile } from "herdr";
 import { terminals } from "./reads.js";
 import { openLink } from "./transport.js";
 import { DEFAULT_PROVIDER, MOD, message } from "./util.js";
@@ -98,6 +98,7 @@ export class Connection {
     this.entry = null; // the chat's registry entry as of the last connection attempt (hostTerminal)
     this.started = null; // {address, at}: the host this connection started last (address null while hc run is out)
     this.welcome = null;
+    this.gone = null; // local edit: the chat's folder when it's gone (the host then runs in the app's: ensureHost)
     this.connects = 0;
     // Start a host when none runs: on open, and after Restart. Once a host
     // answered, its going away shows "host stopped" instead (main.js).
@@ -301,6 +302,14 @@ export class Connection {
     // Local edit: the registry's session resumes in the folder it ran in (a worktree launch made), not the props'
     // folder: claude --resume only finds a session from its own folder, and the agent belongs in its worktree.
     if (!this.o.session && entry?.sessionFile && entry.cwd) this.o.cwd = entry.cwd;
+    // Local edit: a folder that's gone (an archived agent's removed worktree): the host starts in the app's folder, so
+    // the conversation still loads (claude --resume finds a session from any folder), and main.js swaps the composer for
+    // Restore worktree. The session is pinned, so a later start doesn't take the registry's folder (the app's) from it.
+    if ((await exec("test", ["-d", this.o.cwd]).catch(() => null))?.code !== 0) {
+      this.gone = this.o.cwd;
+      this.o.cwd = appHome();
+      this.o.session ??= session;
+    }
     const args = [
       // No --name: the registry and the herdr-chat.chat label identify it, and
       // Herdr's toasts then show the title the host sets (OSC 0). No herdr.*

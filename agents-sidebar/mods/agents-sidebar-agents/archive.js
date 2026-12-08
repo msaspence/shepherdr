@@ -81,8 +81,9 @@ export async function undoArchive() {
   if (!rec?.session) return;
   forgetArchived(rec.session);
   const there = async (flag, path) => (await exec("test", [flag, path]).catch(() => null))?.code === 0;
-  if (!(await there("-f", rec.session)) || (rec.cwd && !(await there("-d", rec.cwd)))) {
-    return notify({ title: "Can't bring it back", body: `${rec.name ?? "The agent"}'s ${rec.cwd ? "folder or " : ""}session is gone.`, level: "error" });
+  // A folder that's gone (its worktree removed) is fine: the chat offers Restore worktree in its composer's place.
+  if (!(await there("-f", rec.session))) {
+    return notify({ title: "Can't bring it back", body: `${rec.name ?? "The agent"}'s session is gone.`, level: "error" });
   }
   run("tab.new", {
     name: rec.name ?? undefined,
