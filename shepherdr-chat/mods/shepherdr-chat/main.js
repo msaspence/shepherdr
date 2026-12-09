@@ -2882,9 +2882,13 @@ export default class HerdrChat extends View {
   }
 
   // A terminal's name for a card's head ("from t1nx"): its title or name, else its tab (the last part of `where`).
+  // A background Agent call's id (its hand-back): the call's description, from the result that names the id
+  // ('delivered to you as a message from "<id>"').
   termName(addr) {
-    const k = terminals().find((x) => x.address === addr);
-    return k?.labels?.title || k?.name || k?.labels?.where?.split(" / ").pop() || null;
+    const k = /^t\w+$/.test(addr) && terminals().find((x) => x.address === addr);
+    if (k) return k.labels?.title || k.name || k.labels?.where?.split(" / ").pop() || null;
+    const call = this.store.items.find((it) => it.detail?.type === "agent" && it.output?.includes(addr));
+    return call?.title?.replace(/^Agent\s+/, "") || null;
   }
 
   subKey() {

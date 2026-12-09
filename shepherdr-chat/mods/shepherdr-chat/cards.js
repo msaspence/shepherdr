@@ -129,7 +129,7 @@ function user(it, c) {
   // name). A sub-agent's brief from its parent also drops the claude-chat template's paragraph ("You are a
   // sub-agent: …"), which goes in the agent card over it with the rest of what it was told.
   if (from) {
-    const who = /^t\w+$/.test(from) ? c.termName?.(from) ?? from : from;
+    const who = c.termName?.(from) ?? from;
     const body = raw.replace(/^\[(Report|Message) from [^\n]*\]\n+/, "");
     if (!/^\[Message from the agent that started you /.test(raw)) return report(it, who, body, c);
     const rules = /^You are a sub-agent:[^\n]*/.exec(body)?.[0] ?? null;

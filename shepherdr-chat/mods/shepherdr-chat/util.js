@@ -321,8 +321,12 @@ export function shortPath(p, cwd) {
 
 // `<hc from="t7 name">text</hc>` → {from, text} (hc send's envelope).
 export function unwrapHc(text) {
-  const m = /^\s*<hc from="([^"]*)"[^>]*>([\s\S]*?)<\/hc>\s*$/.exec(text ?? "");
-  return m ? { from: m[1], text: m[2] } : { from: null, text: text ?? "" };
+  const m = /^\s*<(hc|agent-message) from="([^"]*)"[^>]*>([\s\S]*?)<\/\1>\s*$/.exec(text ?? "");
+  if (!m) return { from: null, text: text ?? "" };
+  // Local edit: Claude Code's hand-back from a background Agent call (from: its agent id): a frame line for the model,
+  // then the report with every line indented two spaces.
+  if (m[1] === "agent-message") return { from: m[2], text: m[3].replace(/^\s*\[Subagent hand-back\][^\n]*\n/, "").replace(/^ {2}/gm, "") };
+  return { from: m[2], text: m[3] };
 }
 
 // Local edit: who sent a message another agent typed in ("t7" or "t7 name"), or null for the person's own. The host's
