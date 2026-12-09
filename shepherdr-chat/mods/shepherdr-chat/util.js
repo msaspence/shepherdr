@@ -339,10 +339,19 @@ export function senderOf(it) {
     .exec(env.text)?.slice(1).find(Boolean) ?? null;
 }
 
-// A user message shown as a bubble (cards.js user): not an hc report card or an hc exit notice.
+// Local edit: Claude Code's note that a background task (a command, an agent, an MCP call) finished:
+// `<task-notification>` with <status>, <summary> and sometimes <result> → {status, summary, result}, or null.
+export function taskNote(text) {
+  const m = /^\s*<task-notification>([\s\S]*)<\/task-notification>\s*$/.exec(text ?? "");
+  if (!m) return null;
+  const tag = (k) => new RegExp(`<${k}>([\\s\\S]*?)</${k}>`).exec(m[1])?.[1].trim() ?? "";
+  return { status: tag("status"), summary: tag("summary"), result: tag("result") };
+}
+
+// A user message shown as a bubble (cards.js user): not an hc report card, an hc exit notice or a task note.
 export function isBubble(it) {
   const env = unwrapHc(it?.text);
-  if (senderOf(it)) return false;
+  if (senderOf(it) || taskNote(it?.text)) return false;
   return !(it?.source === "external" && /^(t\w+(?: \S+)?) exited \(exit (-?\d+|signal \w+)\)/.test(env.text));
 }
 

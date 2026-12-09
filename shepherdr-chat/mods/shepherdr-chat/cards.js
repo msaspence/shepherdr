@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc, isBubble, senderOf } from "./util.js";
+import { absTime, alpha, count, duration, fileChip, icon, money, plural, relTime, hov, shortPath, skillsOf, spinner, splitAttachments, attachmentChip, commentWhere, thumbnail, typedText, unwrapHc, isBubble, senderOf, taskNote } from "./util.js";
 import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
@@ -136,6 +136,11 @@ function user(it, c) {
     const card = report(it, who, rules ? body.slice(rules.length).trimStart() : body, c, "brief from");
     return c.agentDef || rules ? v_flex().gap(8).child(agentDefCard(it, c.agentDef, rules, c)).child(card) : card;
   }
+  // Local edit: Claude Code's note that a background task finished: a notice line with its summary (a failed or
+  // killed one a warning), or a report card when it carries the task's result.
+  const task = taskNote(it.text);
+  if (task?.result) return report(it, "background task", task.result, c);
+  if (task) return notice({ ...it, level: task.status === "completed" ? "info" : "warning", text: task.summary || `Background task ${task.status}` }, c);
   // Local edit: hc's note that a terminal this agent started has exited ("t17 name exited (exit 0). Read: hc read t17",
   // a failure with its last lines too): a notice line, not a message bubble. Its "Read:" hint is for the agent.
   const exit = it.source === "external" && /^(t\w+(?: \S+)?) exited \(exit (-?\d+|signal \w+)\)/.exec(raw ?? "");
