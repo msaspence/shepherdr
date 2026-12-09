@@ -3500,7 +3500,11 @@ export default class HerdrChat extends View {
     const key = this.rowKey(r, c.children);
     if (key === null) return this.column(row(r, c));
     const v = this.rowViews.get(r.id);
-    if (v && v.key === key) {
+    if (v && v.key !== key) this.rowStale.set(r.id, key);
+    if (v) {
+      // A stale view stays in place for the frame until syncRows updates it: drawn inline instead, its
+      // elements would have new ids, and a long bubble's TextView, laid out again from nothing, comes out
+      // the wrong height for a frame (one measured 72 px, then 2704 px), throwing the scroll position off.
       v.used = this.renders;
       return v.entity;
     }

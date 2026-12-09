@@ -162,6 +162,9 @@ export class Timeline {
       if (old !== undefined && Math.abs(old - h) < 0.01) return;
       const was = this.h(it); // the height it was laid out with: its last measure, else the estimate
       this.heights.set(it.id, h);
+      // total too, not only at the next view(): a wheel in between compares top with it (scrollBy), and a stale
+      // total re-stuck the view to the bottom or let it go far from it.
+      this.total += h - was;
       this.heightsSeen?.add(it.id, Math.round(h));
       // A row above the viewport changed size: keep the view still. The rows
       // after it move by as much, so their offsets (a prepend's anchor) do too.
